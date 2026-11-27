@@ -167,6 +167,10 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
   const st = props.state;
   const [name, setName] = useState(p?.name ?? "");
   const [contextId, setContextId] = useState<string>(p?.context_id ?? "");
+  // Sidebar list: "" = Manual connections, "__new" = new list, otherwise an inventory id.
+  const [listId, setListId] = useState<string>(p?.list_id && st.inventories.some((i) => i.id === p.list_id) ? p.list_id : "");
+  const [newList, setNewList] = useState("");
+  const listInv = st.inventories.find((i) => i.id === listId);
   const [address, setAddress] = useState(p?.address ?? "");
   const [port, setPort] = useState(String(p?.port ?? st.settings.default_port));
   const [username, setUsername] = useState(p?.username ?? "");
@@ -188,6 +192,8 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         auth,
         sudo,
         login_key: JSON.stringify(loginKey) === JSON.stringify(p?.login_key ?? null) ? undefined : loginKey,
+        list_id: listId && listId !== "__new" ? listId : null,
+        new_list_name: listId === "__new" ? newList.trim() || null : null,
       });
       props.onClose();
     } catch (e) {
@@ -218,8 +224,25 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         <Field label="Name">
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="optional" />
         </Field>
-        <Field label="Context (password-manager scope)">
-          <select value={contextId} onChange={(e) => setContextId(e.target.value)}>
+        <Field label="Show in list">
+          <select value={listId} onChange={(e) => setListId(e.target.value)}>
+            <option value="">Manual connections</option>
+            {st.inventories.map((i) => (
+              <option key={i.id} value={i.id}>
+                {i.name}
+                {st.contexts.length > 1 ? ` · ${st.contexts.find((c) => c.id === i.context_id)?.name ?? ""}` : ""}
+              </option>
+            ))}
+            <option value="__new">New list…</option>
+          </select>
+        </Field>
+        {listId === "__new" && (
+          <Field label="New list name">
+            <input value={newList} onChange={(e) => setNewList(e.target.value)} placeholder="e.g. Client B" />
+          </Field>
+        )}
+        <Field label="Context (password-manager scope)" hint={listInv ? "Taken from the list." : undefined}>
+          <select value={listInv ? listInv.context_id : contextId} disabled={!!listInv} onChange={(e) => setContextId(e.target.value)}>
             <option value="">None (all managers)</option>
             {st.contexts.map((c) => (
               <option key={c.id} value={c.id}>
@@ -364,7 +387,9 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       <div className="actions">
         <button
           className="primary"
-          disabled={!address || (!username && auth.type !== "search" && auth.type !== "provider_ref")}
+          disabled={
+            !address || (!username && auth.type !== "search" && auth.type !== "provider_ref") || (listId === "__new" && !newList.trim())
+          }
           onClick={save}
         >
           Save

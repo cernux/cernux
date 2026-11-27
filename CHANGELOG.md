@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+
+## 0.1.17 — 2026-11-27
+* Source files: files imported by path (drag & drop on the window or picker) are kept in sync
+  automatically while unlocked; Settings > Source files lists path, IP count, last sync, errors,
+  with Sync and Remove per file. New addresses are added; hosts no longer in any file are marked
+  with a purple dot and reviewed (Remove / Keep), never deleted silently.
+* Manual connections can be shown in a list: "Manual connections" (default), a new list, or an
+  existing list (including lists from files; the connection takes that list's context).
 * Manual connections show the green dot when connected; selects and placeholders follow the theme;
   "Remember this choice" only shown when entries were found; accurate text about stored master passwords.
 

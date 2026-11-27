@@ -1,21 +1,24 @@
 import { useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import type { ImportReport, StateView } from "../types";
 import { Field, Modal } from "./ui";
 
 /**
- * Import text files (any extension) or pasted text. Content is parsed by the backend as
- * untrusted data: nothing is executed, nothing is sent over the network, only IP
- * addresses are kept. The original files are never modified.
+ * Import text files (any extension) or pasted text. Files are imported by path and become
+ * synced sources of the inventory (Settings > Source files). Content is parsed by the backend
+ * as untrusted data: nothing is executed or sent, only IP addresses are kept, and the original
+ * files are never modified. Files dropped on the window while this dialog is open are added.
  */
 export default function ImportDialog(props: {
   state: StateView;
-  initialFiles: File[];
+  paths: string[];
+  setPaths: (p: string[]) => void;
   onClose: () => void;
   toast: (k: "info" | "error" | "ok", t: string) => void;
 }) {
   const st = props.state;
-  const [files, setFiles] = useState<File[]>(props.initialFiles);
+  const { paths, setPaths } = props;
   const [pasted, setPasted] = useState("");
   const [ctxMode, setCtxMode] = useState<string>(st.contexts[0]?.id ?? "__new");
   const [newCtx, setNewCtx] = useState("");
@@ -26,8 +29,13 @@ export default function ImportDialog(props: {
   const [reports, setReports] = useState<ImportReport[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const cancelled = useRef(false);
-  const fileInput = useRef<HTMLInputElement>(null);
-  const limit = st.settings.max_import_mib * 1024 * 1024;
+  const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+
+  const choose = async () => {
+    const r = await open({ multiple: true, directory: false, title: "Choose files to import" });
+    const list = Array.isArray(r) ? r : typeof r === "string" ? [r] : [];
+    if (list.length) setPaths([...paths, ...list.filter((p) => !paths.includes(p))]);
+  };
 
   const run = async () => {
     setBusy(true);
@@ -35,34 +43,30 @@ export default function ImportDialog(props: {
     setReports([]);
     setErrors([]);
     let inventoryId: string | null = invMode === "__new" ? null : invMode;
-    const items: { name: string; bytes: () => Promise<Uint8Array>; size: number }[] = files.map((f) => ({
-      name: f.name,
-      size: f.size,
-      bytes: async () => new Uint8Array(await f.arrayBuffer()),
-    }));
-    if (pasted.trim()) {
-      const b = new TextEncoder().encode(pasted);
-      items.push({ name: "Pasted text", size: b.length, bytes: async () => b });
-    }
+    const total = paths.length + (pasted.trim() ? 1 : 0);
+    const metaFor = (name: string) => ({
+      inventory_id: inventoryId,
+      context_id: inventoryId ? null : ctxMode === "__new" ? null : ctxMode,
+      new_context_name: ctxMode === "__new" ? newCtx || null : null,
+      inventory_name: inventoryId ? null : invName || (total > 1 ? null : name),
+      replace: replace && total === 1,
+    });
     const errs: string[] = [];
     const reps: ImportReport[] = [];
-    for (const it of items) {
+    for (const p of paths) {
       if (cancelled.current) break;
-      if (it.size > limit) {
-        errs.push(`${it.name}: larger than ${st.settings.max_import_mib} MiB (limit configurable in Settings).`);
-        continue;
-      }
       try {
-        const r = await api.importFile(await it.bytes(), {
-          file_name: it.name,
-          inventory_id: inventoryId,
-          context_id: inventoryId ? null : ctxMode === "__new" ? null : ctxMode,
-          new_context_name: ctxMode === "__new" ? newCtx || null : null,
-          inventory_name: inventoryId ? null : invName || (items.length > 1 ? null : it.name),
-          replace: replace && items.length === 1,
-        });
-        // Multiple files with a single inventory name go into the same inventory.
-        if (!inventoryId && invName) inventoryId = r.inventory_id;
+        const r = await api.importPath(p, metaFor(baseName(p)));
+        if (!inventoryId && invName) inventoryId = r.inventory_id; // several files, one named list
+        reps.push(r);
+        setReports([...reps]);
+      } catch (e) {
+        errs.push(errorMessage(e));
+      }
+    }
+    if (pasted.trim() && !cancelled.current) {
+      try {
+        const r = await api.importFile(new TextEncoder().encode(pasted), { file_name: "Pasted text", ...metaFor("Pasted text") });
         reps.push(r);
         setReports([...reps]);
       } catch (e) {
@@ -80,7 +84,7 @@ export default function ImportDialog(props: {
         r.inventory_id,
         r.missing.map((m) => m.host_id),
       );
-      props.toast("ok", `${r.missing.length} host(s) removed from the inventory.`);
+      props.toast("ok", `${r.missing.length} host(s) removed from the list.`);
       setReports((rs) => rs.map((x) => (x === r ? { ...x, missing: [] } : x)));
     } catch (e) {
       props.toast("error", errorMessage(e));
@@ -93,26 +97,21 @@ export default function ImportDialog(props: {
     <Modal title="Import hosts from text" onClose={busy ? undefined : props.onClose} wide>
       {!done && (
         <>
-          <div
-            className="dropzone"
-            onClick={() => fileInput.current?.click()}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setFiles((f) => [...f, ...e.dataTransfer.files]);
-            }}
-          >
-            {files.length ? files.map((f) => <div key={f.name + f.size}>{f.name}</div>) : "Drop files here or click to choose (TXT, YAML, INI, JSON, CSV, HCL, logs…; Bitvise .tlp experimental)"}
-            <input
-              ref={fileInput}
-              type="file"
-              multiple
-              hidden
-              onChange={(e) => setFiles((f) => [...f, ...(e.target.files ? [...e.target.files] : [])])}
-            />
+          <div className="dropzone" onClick={choose}>
+            {paths.length ? (
+              paths.map((p) => (
+                <div key={p} className="mono small" title={p}>
+                  {baseName(p)}
+                </div>
+              ))
+            ) : (
+              <>
+                Drop files on the window or click to choose (TXT, YAML, INI, JSON, CSV, HCL, logs, Bitvise .tlp…)
+                <div className="small">Imported files are kept in sync (Settings → Source files).</div>
+              </>
+            )}
           </div>
-          <Field label="…or paste text">
+          <Field label="…or paste text (not synced)">
             <textarea rows={4} value={pasted} onChange={(e) => setPasted(e.target.value)} spellCheck={false} />
           </Field>
           <div className="row">
@@ -133,9 +132,9 @@ export default function ImportDialog(props: {
             )}
           </div>
           <div className="row">
-            <Field label="Inventory">
+            <Field label="List">
               <select value={invMode} onChange={(e) => setInvMode(e.target.value)}>
-                <option value="__new">New inventory</option>
+                <option value="__new">New list</option>
                 {st.inventories
                   .filter((i) => i.context_id === ctxMode)
                   .map((i) => (
@@ -146,7 +145,7 @@ export default function ImportDialog(props: {
               </select>
             </Field>
             {invMode === "__new" ? (
-              <Field label="Inventory name (default: file name)">
+              <Field label="List name (default: file name)">
                 <input value={invName} onChange={(e) => setInvName(e.target.value)} />
               </Field>
             ) : (
@@ -161,7 +160,7 @@ export default function ImportDialog(props: {
             but never expanded.
           </p>
           <div className="actions">
-            <button className="primary" disabled={busy || (!files.length && !pasted.trim())} onClick={run}>
+            <button className="primary" disabled={busy || (!paths.length && !pasted.trim())} onClick={run}>
               {busy ? "Importing…" : "Import"}
             </button>
             {busy ? (

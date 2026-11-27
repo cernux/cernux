@@ -118,11 +118,39 @@ pub struct Inventory {
     pub id: String,
     pub context_id: String,
     pub name: String,
-    /// Original file names (no full paths are kept; the file is never written to).
+    /// Original file names (display; the file is never written to).
     #[serde(default)]
     pub sources: Vec<String>,
     pub created_at: u64,
     pub updated_at: u64,
+    /// Files imported by path, kept in sync (path stored encrypted, spec section 3.2).
+    #[serde(default)]
+    pub source_files: Vec<SourceFile>,
+    /// Addresses kept although no source file lists them (pasted text, or kept on review).
+    #[serde(default)]
+    pub kept: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceFile {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    /// Usable addresses found at the last sync (what "IPs from this file" counts).
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    pub last_sync: u64,
+    /// File modification time and size at the last sync (change detection).
+    #[serde(default)]
+    pub mtime: u64,
+    #[serde(default)]
+    pub size: u64,
+    /// Last problem reading the file (e.g. not found), shown in Settings.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Number of usable addresses at the last sync (the UI does not receive `addresses`).
+    #[serde(default)]
+    pub ip_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -209,6 +237,9 @@ pub struct Host {
     /// Title of the password-manager entry last used for this host (display only).
     #[serde(default)]
     pub entry_title: Option<String>,
+    /// No longer present in any synced source file of its inventories (awaiting review).
+    #[serde(default)]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -352,6 +383,9 @@ pub struct Profile {
     /// entry is then used for sudo). Remembered after the first successful login.
     #[serde(default)]
     pub login_key: Option<LoginKey>,
+    /// Sidebar list (an inventory id); None = "Manual connections".
+    #[serde(default)]
+    pub list_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

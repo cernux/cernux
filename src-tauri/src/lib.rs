@@ -9,6 +9,7 @@ mod error;
 mod model;
 mod providers;
 mod secret;
+mod sources;
 mod ssh;
 mod state;
 mod vault;
@@ -35,6 +36,7 @@ pub fn run() {
             providers::bitwarden::cleanup_runtime(&st.runtime_dir());
             let _ = st.app.set(app.handle().clone());
             st.spawn_auto_lock();
+            sources::spawn_watcher(st.clone());
             app.manage(st);
             Ok(())
         })
@@ -62,6 +64,10 @@ pub fn run() {
             commands::context_update,
             commands::context_delete,
             commands::inventory_import,
+            commands::inventory_import_path,
+            commands::source_sync,
+            commands::source_remove,
+            commands::hosts_keep,
             commands::inventory_rename,
             commands::inventory_delete,
             commands::inventory_remove_hosts,

@@ -32,6 +32,15 @@ export interface Context {
   allowed_providers: string[] | null;
 }
 
+export interface SourceFile {
+  id: string;
+  path: string;
+  name: string;
+  ip_count: number;
+  last_sync: number;
+  error: string | null;
+}
+
 export interface Inventory {
   id: string;
   context_id: string;
@@ -39,6 +48,17 @@ export interface Inventory {
   sources: string[];
   created_at: number;
   updated_at: number;
+  source_files: SourceFile[];
+}
+
+export interface SyncReport {
+  inventory_id: string;
+  inventory_name: string;
+  file_name: string;
+  added: number;
+  missing: number;
+  ip_count: number;
+  error: string | null;
 }
 
 export interface Association {
@@ -77,6 +97,8 @@ export interface Host {
   login_key: LoginKey | null;
   /** Title of the password-manager entry last used (display only). */
   entry_title: string | null;
+  /** No longer in any synced source file (awaiting review). */
+  missing: boolean;
 }
 
 export type ProfileAuth =
@@ -96,6 +118,8 @@ export interface Profile {
   auth: ProfileAuth;
   sudo: SudoConfig;
   login_key: LoginKey | null;
+  /** Sidebar list (inventory id); null = Manual connections. */
+  list_id: string | null;
 }
 
 export interface ProviderView {

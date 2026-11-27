@@ -17,6 +17,7 @@
   --bad: #e5534b;
   --term: #0d1117;
   --term-text: #d1d7e0;
+  --missing: #a371f7;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
@@ -33,6 +34,7 @@
   --bad: #cf222e;
   --term: #fbfcfd;
   --term-text: #1f2328;
+  --missing: #8250df;
   color-scheme: light;
 }
 :root[data-theme="midnight"] {
@@ -49,6 +51,7 @@
   --bad: #ff757f;
   --term: #0f1424;
   --term-text: #c8d3f5;
+  --missing: #c099ff;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -117,6 +120,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .dot.associated { background: var(--accent); border-color: var(--accent); }
 .dot.connected { background: var(--ok); border-color: var(--ok); }
 .dot.error { background: var(--warn); border-color: var(--warn); }
+.dot.missing { background: var(--missing); border-color: var(--missing); }
 .side-actions { display: flex; justify-content: space-around; padding: 8px; border-top: 1px solid var(--border); }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 34px; padding: 0; background: none; border: 1px solid transparent; color: var(--muted); }
 .icon-btn:hover:not(:disabled) { color: var(--text); background: var(--hover); border-color: transparent; }
@@ -164,6 +168,9 @@ table.details td { word-break: break-word; }
 .drop-hint { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--accent); color: #fff; padding: 8px 16px; border-radius: 20px; pointer-events: none; }
 .report { border-bottom: 1px solid var(--border); padding: 6px 0; }
 .settings-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
+.source-row { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--border); padding-top: 6px; min-width: 0; }
+.source-row .grow { min-width: 0; overflow: hidden; }
+.source-row .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-tabs button.active { border-color: var(--accent); }
 .chip { display: inline-flex; align-items: center; background: var(--panel2); border-radius: 10px; padding: 0 6px; margin: 2px; }
 table { border-collapse: collapse; width: 100%; }

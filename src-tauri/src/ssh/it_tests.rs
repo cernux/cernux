@@ -56,6 +56,7 @@ async fn harness(addr: &str, port: u16, user: &str) -> H {
             sudo: SudoConfig::default(),
             login_key: None,
             entry_title: None,
+            missing: false,
         });
         Ok(())
     })

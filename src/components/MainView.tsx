@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errorMessage } from "../api";
 import { t } from "../i18n";
 import { compareAddress, filterHosts, hostBadge } from "../logic";
-import type { Host, Profile, SessionInfo, StateView } from "../types";
+import type { Host, Profile, SessionInfo, StateView, SyncReport } from "../types";
 import ConnectFlow, { FlowSpec } from "./ConnectFlow";
 import ImportDialog from "./ImportDialog";
 import { HostEditor, ProfileEditor } from "./Editors";
@@ -29,7 +30,7 @@ export default function MainView(props: { version: string }) {
   const [active, setActive] = useState<string | null>(null);
   const [flows, setFlows] = useState<FlowSpec[]>([]);
   const [menu, setMenu] = useState<Menu | null>(null);
-  const [importFiles, setImportFiles] = useState<File[] | null>(null);
+  const [importPaths, setImportPaths] = useState<string[] | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [editHost, setEditHost] = useState<Host | null>(null);
   const [editProfile, setEditProfile] = useState<Profile | "new" | null>(null);
@@ -72,10 +73,31 @@ export default function MainView(props: { version: string }) {
         setActive(s.id);
       });
     });
+    // Source files changed on disk and were synced in the background.
+    const unSync = listen<SyncReport[]>("sources-synced", (e) => {
+      reload();
+      for (const r of e.payload) {
+        if (r.error) toast("error", `${r.file_name}: ${r.error}`);
+        else if (r.added || r.missing)
+          toast("info", `${r.inventory_name}: ${r.added} new host(s)${r.missing ? `, ${r.missing} no longer in ${r.file_name} (review in Settings)` : ""}.`);
+      }
+    });
+    // Native file drag & drop (gives real paths, needed to keep files in sync).
+    const unDrop = getCurrentWebview().onDragDropEvent((ev) => {
+      const p = ev.payload;
+      if (p.type === "enter" || p.type === "over") setDragging(true);
+      else if (p.type === "leave") setDragging(false);
+      else if (p.type === "drop") {
+        setDragging(false);
+        if (p.paths.length) setImportPaths((cur) => [...(cur ?? []), ...p.paths.filter((x) => !(cur ?? []).includes(x))]);
+      }
+    });
     return () => {
       un.then((f) => f());
+      unSync.then((f) => f());
+      unDrop.then((f) => f());
     };
-  }, [reload]);
+  }, [reload, toast]);
 
   // Activity heartbeat for the backend inactivity lock (throttled).
   useEffect(() => {
@@ -169,6 +191,30 @@ export default function MainView(props: { version: string }) {
 
   const filtered = useMemo(() => (st ? filterHosts(st.hosts, st.inventories, query) : []), [st, query]);
   const connectedTitles = new Set(tabs.filter((t) => !t.closed).map((t) => t.hostKey));
+  const profilesShown = (st?.profiles ?? []).filter(
+    (p) => !query || `${p.name} ${p.address} ${p.username}`.toLowerCase().includes(query.toLowerCase()),
+  );
+  const renderProfile = (p: Profile) => (
+    <div
+      key={p.id}
+      className="host"
+      onClick={() => connectProfile(p)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenu({ x: e.clientX, y: e.clientY, profile: p });
+      }}
+      title={`${p.username ? `${p.username}@` : ""}${p.address}:${p.port}`}
+    >
+      <span className={`dot ${connectedTitles.has(`p:${p.id}`) ? "connected" : "never"}`} />
+      <span className="host-text">
+        <span className="host-name">{p.name}</span>
+        <span className="host-sub mono">
+          {p.address}
+          {p.port !== 22 ? `:${p.port}` : ""}
+        </span>
+      </span>
+    </div>
+  );
 
   const hostAction = async (fn: () => Promise<unknown>) => {
     try {
@@ -179,27 +225,10 @@ export default function MainView(props: { version: string }) {
     }
   };
 
-  const onDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    const files = [...e.dataTransfer.files];
-    if (files.length) setImportFiles(files);
-  };
-
   if (!st) return <div className="center muted">Loading…</div>;
 
   return (
-    <div
-      className={dragging ? "layout dragging" : "layout"}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDragging(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragging(false);
-      }}
-      onDrop={onDrop}
-    >
+    <div className={dragging ? "layout dragging" : "layout"}>
       <aside className="sidebar" style={{ width: sideWidth }}>
         <input className="search" placeholder={t("main.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="tree">
@@ -208,7 +237,8 @@ export default function MainView(props: { version: string }) {
             if (!invs.length) return null;
             return invs.map((inv) => {
               const hosts = filtered.filter((h) => h.inventory_ids.includes(inv.id)).sort((a, b) => compareAddress(a.address, b.address));
-              if (query && !hosts.length) return null;
+              const listProfiles = profilesShown.filter((p) => p.list_id === inv.id);
+              if (query && !hosts.length && !listProfiles.length) return null;
               const c = collapsed[inv.id];
               return (
                 <div key={inv.id} className="group">
@@ -228,7 +258,7 @@ export default function MainView(props: { version: string }) {
                             e.preventDefault();
                             setMenu({ x: e.clientX, y: e.clientY, host: h });
                           }}
-                          title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}`}
+                          title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in the source file (review in Settings > Source files)" : ""}`}
                         >
                           <span className={`dot ${badge}`} />
                           {(() => {
@@ -246,6 +276,7 @@ export default function MainView(props: { version: string }) {
                         </div>
                       );
                     })}
+                  {!c && listProfiles.map(renderProfile)}
                 </div>
               );
             });
@@ -254,29 +285,7 @@ export default function MainView(props: { version: string }) {
             <div className="group-head">
               <b>{t("main.manual")}</b>
             </div>
-            {st.profiles
-              .filter((p) => !query || `${p.name} ${p.address} ${p.username}`.toLowerCase().includes(query.toLowerCase()))
-              .map((p) => (
-                <div
-                  key={p.id}
-                  className="host"
-                  onClick={() => connectProfile(p)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setMenu({ x: e.clientX, y: e.clientY, profile: p });
-                  }}
-                  title={`${p.username ? `${p.username}@` : ""}${p.address}:${p.port}`}
-                >
-                  <span className={`dot ${connectedTitles.has(`p:${p.id}`) ? "connected" : "never"}`} />
-                  <span className="host-text">
-                    <span className="host-name">{p.name}</span>
-                    <span className="host-sub mono">
-                      {p.address}
-                      {p.port !== 22 ? `:${p.port}` : ""}
-                    </span>
-                  </span>
-                </div>
-              ))}
+            {profilesShown.filter((p) => !p.list_id || !st.inventories.some((i) => i.id === p.list_id)).map(renderProfile)}
           </div>
           {!st.hosts.length && !st.profiles.length && <p className="muted small pad">{t("main.empty")}</p>}
         </div>
@@ -284,7 +293,7 @@ export default function MainView(props: { version: string }) {
           <button className="icon-btn" title="Add a manual connection" aria-label={t("main.add")} onClick={() => setEditProfile("new")}>
             <IconPlus />
           </button>
-          <button className="icon-btn" title="Import hosts from files" aria-label={t("main.import")} onClick={() => setImportFiles([])}>
+          <button className="icon-btn" title="Import hosts from files" aria-label={t("main.import")} onClick={() => setImportPaths([])}>
             <IconImport />
           </button>
           <button className="icon-btn" title="Settings" aria-label={t("main.settings")} onClick={() => setShowSettings(true)}>
@@ -358,6 +367,11 @@ export default function MainView(props: { version: string }) {
               <button onClick={() => (setMenu(null), connectHost(menu.host!, "pick"))}>{t("menu.otherCredential")}</button>
               <button onClick={() => (setMenu(null), connectHost(menu.host!, "all"))}>{t("menu.searchAll")}</button>
               <hr />
+              {menu.host.missing && (
+                <button onClick={() => (setMenu(null), hostAction(() => api.hostsKeep([menu.host!.id])))}>
+                  Keep (no longer in the source file)
+                </button>
+              )}
               <button onClick={() => (setMenu(null), hostAction(() => api.hostClearAssociations(menu.host!.id)))}>{t("menu.clear")}</button>
               <button onClick={() => (setMenu(null), setEditHost(menu.host!))}>{t("menu.edit")}</button>
               <button
@@ -449,7 +463,15 @@ export default function MainView(props: { version: string }) {
           <p className="muted small">Passwords and keys are never shown or stored; only where they came from.</p>
         </Modal>
       )}
-      {importFiles && <ImportDialog state={st} initialFiles={importFiles} onClose={() => (setImportFiles(null), reload())} toast={toast} />}
+      {importPaths && (
+        <ImportDialog
+          state={st}
+          paths={importPaths}
+          setPaths={setImportPaths}
+          onClose={() => (setImportPaths(null), reload())}
+          toast={toast}
+        />
+      )}
       {showSettings && <SettingsDialog state={st} version={props.version} reload={reload} toast={toast} onClose={() => setShowSettings(false)} />}
       {editHost && <HostEditor host={editHost} state={st} onClose={() => (setEditHost(null), reload())} toast={toast} />}
       {editProfile && (
