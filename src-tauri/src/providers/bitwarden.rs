@@ -97,6 +97,61 @@ pub fn system_ca_bundle() -> Option<&'static str> {
     .find(|p| std::path::Path::new(p).is_file())
 }
 
+const CERT_EXTENSIONS: &[&str] = &["crt", "cer", "pem", "der", "p7b", "p12", "pfx", "key"];
+
+fn extension(p: &str) -> String {
+    std::path::Path::new(p).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// The "bw executable" field must point to the CLI (or a folder containing it).
+pub fn check_cli_path(p: &str) -> Result<(), String> {
+    if p.chars().any(|c| c.is_control()) || p.len() > 1024 {
+        return Err("Invalid path to the bw executable.".into());
+    }
+    let ext = extension(p);
+    if CERT_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(format!(
+            "\"{p}\" is a certificate, not the Bitwarden CLI. Put it in \"CA certificate file\" and leave \"Path to bw executable\" empty (or point it to bw.exe)."
+        ));
+    }
+    let path = std::path::Path::new(p);
+    if !path.exists() {
+        return Err(format!("The bw executable was not found at \"{p}\"."));
+    }
+    if cfg!(windows) && path.is_file() && !["exe", "cmd", "bat"].contains(&ext.as_str()) {
+        return Err(format!("\"{p}\" is not an executable (expected bw.exe or bw.cmd)."));
+    }
+    Ok(())
+}
+
+/// Read a CA certificate file in PEM, or DER (common for .crt/.cer on Windows), and return
+/// PEM text. Certificates are public data.
+pub fn read_ca_as_pem(p: &str) -> Result<String, String> {
+    let bytes = std::fs::metadata(p)
+        .ok()
+        .filter(|m| m.is_file() && m.len() <= 10 * 1024 * 1024)
+        .and_then(|_| std::fs::read(p).ok())
+        .ok_or_else(|| format!("Cannot read the CA certificate file \"{p}\"."))?;
+    if let Ok(t) = std::str::from_utf8(&bytes) {
+        if t.contains("-----BEGIN CERTIFICATE-----") {
+            return Ok(t.to_string());
+        }
+    }
+    // DER-encoded X.509 starts with a SEQUENCE (0x30) with a long-form length.
+    if bytes.len() > 64 && bytes[0] == 0x30 && (bytes[1] == 0x82 || bytes[1] == 0x81) {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+        for chunk in b64.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+            pem.push('\n');
+        }
+        pem.push_str("-----END CERTIFICATE-----\n");
+        return Ok(pem);
+    }
+    Err(format!("\"{p}\" is not an X.509 certificate (PEM or DER)."))
+}
+
 /// Node.js TLS verification failures as printed by the CLI.
 pub fn is_tls_error(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
@@ -186,8 +241,8 @@ impl BitwardenProvider {
     pub fn new(inst: &ProviderInstance, client_id: Option<Sensitive>, client_secret: Option<Sensitive>, runtime_dir: PathBuf) -> Self {
         BitwardenProvider {
             server_url: inst.server_url.clone().filter(|s| !s.trim().is_empty()),
-            cli_path: inst.cli_path.clone().filter(|s| !s.trim().is_empty()),
-            ca_cert_path: inst.ca_cert_path.clone().filter(|s| !s.trim().is_empty()),
+            cli_path: inst.cli_path.as_deref().and_then(crate::model::clean_path),
+            ca_cert_path: inst.ca_cert_path.as_deref().and_then(crate::model::clean_path),
             use_system_ca: inst.use_system_ca,
             client_id,
             client_secret,
@@ -263,7 +318,19 @@ impl BitwardenProvider {
     }
 
     async fn run(&self, args: &[&str], env: &[(&str, &str)], session: Option<&str>) -> Result<BwOut, BwErr> {
+        // Also catches configurations saved by older versions (e.g. a certificate in the CLI path).
+        self.validate_config().map_err(BwErr::Failed)?;
         self.ensure_runtime_dir()?;
+        // Node reads NODE_EXTRA_CA_CERTS as PEM: write a PEM copy inside the isolated dir.
+        let ca_pem_path = match &self.ca_cert_path {
+            Some(p) => {
+                let pem = read_ca_as_pem(p).map_err(BwErr::Failed)?;
+                let dest = self.runtime_dir.join("extra-ca.pem");
+                std::fs::write(&dest, pem).map_err(|_| BwErr::Failed("cannot prepare the CA file".into()))?;
+                Some(dest)
+            }
+            None => None,
+        };
         for exe in self.executables() {
             let mut cmd = tokio::process::Command::new(&exe);
             cmd.args(args)
@@ -291,7 +358,7 @@ impl BitwardenProvider {
                 }
             }
             // Trust for self-hosted servers (documented by Bitwarden: NODE_EXTRA_CA_CERTS).
-            if let Some(ca) = &self.ca_cert_path {
+            if let Some(ca) = &ca_pem_path {
                 cmd.env("NODE_EXTRA_CA_CERTS", ca);
             } else if self.use_system_ca && std::env::var_os("NODE_EXTRA_CA_CERTS").is_none() {
                 if let Some(bundle) = system_ca_bundle() {
@@ -438,19 +505,10 @@ impl CredentialProvider for BitwardenProvider {
             }
         }
         if let Some(p) = &self.cli_path {
-            if p.chars().any(|c| c.is_control()) || p.len() > 1024 {
-                return Err("Invalid CLI path.".into());
-            }
+            check_cli_path(p)?;
         }
         if let Some(p) = &self.ca_cert_path {
-            let pem = std::fs::metadata(p)
-                .ok()
-                .filter(|m| m.is_file() && m.len() <= 10 * 1024 * 1024)
-                .and_then(|_| std::fs::read_to_string(p).ok());
-            match pem {
-                Some(t) if t.contains("-----BEGIN CERTIFICATE-----") => {}
-                _ => return Err("The CA file must be a readable PEM file (-----BEGIN CERTIFICATE-----). Export DER/.cer files as Base-64.".into()),
-            }
+            read_ca_as_pem(p)?;
         }
         Ok(())
     }
@@ -724,7 +782,7 @@ esac
         }
         assert!(argv.contains("config server https://vault.example.test"));
         let ca = std::fs::read_to_string(d.path().join("rt").join("ca.log")).unwrap();
-        assert!(ca.lines().all(|l| l.ends_with("ca.pem 1")), "{ca}");
+        assert!(ca.lines().all(|l| l.ends_with("extra-ca.pem 1")), "{ca}");
         assert!(p.validate_config().is_ok());
     }
 
@@ -753,6 +811,28 @@ esac
         let o = p.authenticate(AuthInput::MasterPassword(Sensitive::new("master-pw".into()))).await;
         let m = o.message.unwrap_or_default();
         assert!(m.contains("could not start") && m.contains("chmod +x"), "{m}");
+    }
+
+    #[test]
+    fn certificate_in_cli_path_is_rejected_with_hint() {
+        let d = tempfile::tempdir().unwrap();
+        let crt = d.path().join("vaultwarden.crt");
+        std::fs::write(&crt, "x").unwrap();
+        let e = check_cli_path(&crt.to_string_lossy()).unwrap_err();
+        assert!(e.contains("CA certificate file"), "{e}");
+    }
+
+    #[test]
+    fn der_certificate_is_converted_to_pem() {
+        let d = tempfile::tempdir().unwrap();
+        let der = d.path().join("ca.crt");
+        let mut bytes = vec![0x30, 0x82, 0x01, 0x00];
+        bytes.extend(std::iter::repeat(7u8).take(256));
+        std::fs::write(&der, &bytes).unwrap();
+        let pem = read_ca_as_pem(&der.to_string_lossy()).unwrap();
+        assert!(pem.starts_with("-----BEGIN CERTIFICATE-----\n") && pem.trim_end().ends_with("-----END CERTIFICATE-----"));
+        std::fs::write(&der, b"not a cert").unwrap();
+        assert!(read_ca_as_pem(&der.to_string_lossy()).is_err());
     }
 
     #[test]

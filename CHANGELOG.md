@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.3 — 2026-11-27
+* Fix (Windows): paths pasted with quotes ("Copy as path") are cleaned in every path field.
+* A certificate placed in "Path to the bw executable" is rejected with a hint (also for
+  configurations already saved); Browse button for bw.exe.
+* CA certificate file may be PEM or DER (.crt/.cer); DER is converted to PEM for the CLI.
+
 ## 0.1.2 — 2026-11-27
 * KeePassXC/KeePassNatMsg: entries are now also found when their URL is `ssh://ip:port`,
   `ip:port`, `http://ip` or the bare IP (KeePassXC requires the port and, with "match URL

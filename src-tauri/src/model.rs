@@ -364,6 +364,18 @@ pub fn validate_username(u: &str) -> AppResult<()> {
     }
 }
 
+/// Clean a user-entered file path: trims spaces and the surrounding quotes added by
+/// Windows "Copy as path" (`"C:\\...\\file"`). Returns None if empty.
+pub fn clean_path(p: &str) -> Option<String> {
+    let mut s = p.trim();
+    for q in ['"', '\'', '\u{201c}', '\u{201d}'] {
+        s = s.strip_prefix(q).unwrap_or(s);
+        s = s.strip_suffix(q).unwrap_or(s);
+    }
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
 /// Accepts an IP address (normalized) or a DNS hostname (RFC 1123 labels).
 pub fn normalize_address(a: &str) -> AppResult<String> {
     let a = a.trim();
@@ -400,6 +412,14 @@ mod tests {
         assert!(normalize_address("-oProxyCommand=x").is_err());
         assert!(normalize_address("a b").is_err());
         assert!(normalize_address("host;rm").is_err());
+    }
+
+    #[test]
+    fn path_cleaning() {
+        assert_eq!(clean_path(" \"C:\\Users\\x\\bw.exe\" ").unwrap(), "C:\\Users\\x\\bw.exe");
+        assert_eq!(clean_path("'/home/x/.ssh/id_rsa'").unwrap(), "/home/x/.ssh/id_rsa");
+        assert_eq!(clean_path("/usr/bin/bw").unwrap(), "/usr/bin/bw");
+        assert!(clean_path(" \"\" ").is_none());
     }
 
     #[test]

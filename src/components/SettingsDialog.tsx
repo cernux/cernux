@@ -234,7 +234,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
             bw CLI built on Node.js ≥ 22.19 — if it still fails, select the CA file below.
           </small>
           <div className="row">
-            <Field label="CA certificate file (PEM, optional)" hint="The CA that signed your Vaultwarden certificate (or the self-signed certificate itself), Base-64/PEM format.">
+            <Field label="CA certificate file (optional)" hint="The CA that signed your Vaultwarden certificate, or the self-signed certificate itself (.crt/.cer/.pem, PEM or DER).">
               <input value={caPath} onChange={(e) => setCaPath(e.target.value)} className="mono" />
             </Field>
             <button
@@ -251,9 +251,23 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
               Browse…
             </button>
           </div>
-          <Field label="Path to bw executable (optional)">
-            <input value={cliPath} onChange={(e) => setCliPath(e.target.value)} className="mono" />
-          </Field>
+          <h3>Bitwarden CLI</h3>
+          <div className="row">
+            <Field
+              label="Path to the bw executable (optional)"
+              hint="Leave empty to find it automatically. Windows: bw.exe (or bw.cmd if installed with npm). Not the certificate."
+            >
+              <input value={cliPath} onChange={(e) => setCliPath(e.target.value)} className="mono" placeholder="auto" />
+            </Field>
+            <button
+              onClick={async () => {
+                const f = await open({ multiple: false, directory: false, title: "Select the bw executable" });
+                if (typeof f === "string") setCliPath(f);
+              }}
+            >
+              Browse…
+            </button>
+          </div>
           <p className="muted small">An API key login is not equivalent to two-factor authentication.</p>
         </>
       )}
