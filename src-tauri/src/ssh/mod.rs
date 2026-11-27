@@ -4,6 +4,7 @@
 
 pub mod connect;
 pub mod legacy_pem;
+pub mod passphrase;
 pub mod sudo;
 #[cfg(test)]
 mod it_tests;

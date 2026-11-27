@@ -176,6 +176,13 @@ export default function ConnectFlow(props: {
         if (host && rememberSudoRef.current && pickedRef.current && (asRootRef.current !== host.sudo.enabled || asRootRef.current)) {
           api.hostSetSudo(host.id, { enabled: asRootRef.current, source: sudoSrcRef.current }).then(props.reload).catch(() => {});
         }
+        const keyEntry = chosen.current?.type === "key_file" ? chosen.current.entry : null;
+        if (host && keyEntry) {
+          api
+            .associationConfirm(host.id, keyEntry.provider_id, keyEntry.credential_ref, chosenTitle.current, rememberChoiceRef.current)
+            .then(props.reload)
+            .catch(() => {});
+        }
         if (host && chosen.current?.type === "provider_ref") {
           api
             .associationConfirm(
@@ -491,11 +498,16 @@ export default function ConnectFlow(props: {
           <button onClick={() => ((pickedRef.current = true), startConnect({ type: "ask_password" }))}>Type password</button>
           <button onClick={() => ((pickedRef.current = true), startConnect({ type: "agent", fingerprint: null }))}>SSH agent</button>
           <button
+            title={selected ? "Log in with a key file; the selected entry gives the username, passphrase and sudo password" : "Log in with a key file"}
             onClick={async () => {
               const p = await open({ multiple: false, directory: false, title: "Select private key" });
               if (typeof p === "string") {
                 pickedRef.current = true;
-                startConnect({ type: "key_file", path: p });
+                // Use the selected entry (or the only one found) for username, passphrase and sudo.
+                const all = search?.results.flatMap((r) => r.candidates.map((c) => ({ provider_id: r.provider_id, credential_ref: c.credential_ref }))) ?? [];
+                const entry = selected ?? (all.length === 1 ? all[0] : null);
+                chosenTitle.current = entry ? titleOf(search?.results, entry.provider_id, entry.credential_ref) : null;
+                startConnect({ type: "key_file", path: p, entry });
               }
             }}
           >

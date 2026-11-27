@@ -9,6 +9,9 @@ ssh-keygen -q -t ed25519 -N "key-pass-123" -C "sshclient-it" -f "$IT/id_it"
 ssh-keygen -q -t rsa -b 2048 -m PKCS8 -N "key-pass-123" -C "sshclient-it-pkcs8" -f "$IT/id_it_pkcs8"
 cat "$IT/id_it.pub" "$IT/id_it_pkcs8.pub" > "$IT/keys/alice.pub"
 cp "$IT/id_it.pub" "$IT/keys/carol.pub"
+# Key whose passphrase "Passe çã€ 1" was encoded in CP850/858 (as a Windows console may do).
+ssh-keygen -q -t ed25519 -N $'Passe \x87\xc6\xd5 1' -C "sshclient-it-cp850" -f "$IT/id_it_cp850"
+cat "$IT/id_it_cp850.pub" >> "$IT/keys/alice.pub"
 mkdir -p "$IT/home/.ssh" && cp "$IT/id_it" "$IT/home/.ssh/id_ed25519"
 # Legacy OpenSSL "traditional" encrypted PEM keys.
 openssl genrsa -aes256 -traditional -passout pass:key-pass-123 -out "$IT/rsa_pem_aes256" 2048 2>/dev/null
@@ -25,12 +28,12 @@ docker run -d --rm --name sshclient-it-sshd --network host -v "$IT/keys:/keys:ro
 trap 'docker rm -f sshclient-it-sshd >/dev/null 2>&1 || true' EXIT
 sleep 1
 if command -v cargo >/dev/null 2>&1; then
-  export SSHC_IT_ADDR=127.0.0.1:2222 SSHC_IT_KEY="$IT/id_it" SSHC_IT_KEY2="$IT/id_it_pkcs8" SSHC_PEM_DIR="$IT" SSHC_IT_HOME="$IT/home"
+  export SSHC_IT_ADDR=127.0.0.1:2222 SSHC_IT_KEY="$IT/id_it" SSHC_IT_KEY2="$IT/id_it_pkcs8" SSHC_PEM_DIR="$IT" SSHC_IT_HOME="$IT/home" SSHC_IT_KEY_CP850="$IT/id_it_cp850"
   cd "$ROOT/src-tauri" && cargo test --lib -- --ignored --test-threads=1 ssh_it openssl_generated_keys
 else
   # Use the reproducible build container (build/docker/Dockerfile).
   docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" -w /work/src-tauri \
     -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo \
-    -e SSHC_IT_ADDR=127.0.0.1:2222 -e SSHC_IT_KEY=/work/.cache/it/id_it -e SSHC_IT_KEY2=/work/.cache/it/id_it_pkcs8 -e SSHC_PEM_DIR=/work/.cache/it -e SSHC_IT_HOME=/work/.cache/it/home \
+    -e SSHC_IT_ADDR=127.0.0.1:2222 -e SSHC_IT_KEY=/work/.cache/it/id_it -e SSHC_IT_KEY2=/work/.cache/it/id_it_pkcs8 -e SSHC_PEM_DIR=/work/.cache/it -e SSHC_IT_HOME=/work/.cache/it/home -e SSHC_IT_KEY_CP850=/work/.cache/it/id_it_cp850 \
     ssh-client-build:local cargo test --lib -- --ignored --test-threads=1 ssh_it openssl_generated_keys
 fi
