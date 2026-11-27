@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## 0.1.8 — 2026-11-27
+* Clearer, accurate risk warning for "Remember the master password".
+
 ## 0.1.7 — 2026-11-27
 * Optional (off by default) "Remember the Bitwarden/Vaultwarden master password": stored encrypted in
   the app vault after a successful unlock, used to unlock on demand after each start; forgotten if
