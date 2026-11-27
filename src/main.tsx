@@ -5,6 +5,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import App from "./components/App";
+import { initPrefs } from "./prefs";
 import DetachedApp from "./components/DetachedApp";
 
 // Never navigate the privileged WebView anywhere (links, drops, window.open).
@@ -36,6 +37,9 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
   }
 });
+
+// Theme and scale apply to every window, including the lock screen and detached terminals.
+initPrefs();
 
 const label = getCurrentWebviewWindow().label;
 

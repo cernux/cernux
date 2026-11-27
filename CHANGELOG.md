@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+* Manual connections show the green dot when connected; selects and placeholders follow the theme;
+  "Remember this choice" only shown when entries were found; accurate text about stored master passwords.
+
+## 0.1.16 — 2026-11-27
+* Themes: Light, Dark and Midnight (Settings > General > Appearance), including terminal colours.
+* Interface scale with Ctrl + / Ctrl - / Ctrl 0 (also in Settings), in every window.
+* Resizable sidebar (drag its edge; double-click resets).
+* Sidebar actions are icons with tooltips; tab buttons are icons; context name only shown when
+  there is more than one context; general visual clean-up.
+* Middle click on a tab closes it immediately.
+* Detached terminal window: no toolbar, a small floating re-attach button; the window's X asks and
+  then disconnects.
 
 ## 0.1.15 — 2026-11-27
 * The browser engine's default context menu (Share, Print, Save as, Reload...) is disabled

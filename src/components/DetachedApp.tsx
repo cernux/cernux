@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api } from "../api";
 import TerminalView from "./TerminalView";
+import { IconReattach } from "./icons";
 
-/** A detached terminal window. It only displays one backend session. */
+/**
+ * A detached terminal window showing one backend session. No toolbar: a small floating button
+ * re-attaches it to the main window; the window's own X disconnects (after confirmation).
+ */
 export default function DetachedApp() {
   const [sid, setSid] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [closed, setClosed] = useState(false);
+  const closed = useRef(false);
 
   useEffect(() => {
     api
@@ -16,31 +20,38 @@ export default function DetachedApp() {
       .catch(() => setErr("Locked."));
   }, []);
 
+  useEffect(() => {
+    if (!sid) return;
+    const win = getCurrentWebviewWindow();
+    const un = win.onCloseRequested(async (event) => {
+      if (closed.current) {
+        // Session already ended: remove it so it does not come back as a dead tab.
+        await api.sessionClose(sid).catch(() => {});
+        return;
+      }
+      if (!confirm("Disconnect this SSH session?")) {
+        event.preventDefault();
+        return;
+      }
+      await api.sessionClose(sid).catch(() => {});
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, [sid]);
+
   if (err) return <div className="center muted">{err}</div>;
   if (!sid) return <div className="center muted">Loading…</div>;
   return (
     <div className="detached">
-      <div className="detached-bar">
-        <button onClick={() => api.windowReattach()}>Re-attach to main window</button>
-        {!closed && (
-          <button
-            className="danger"
-            onClick={async () => {
-              if (confirm("Disconnect this SSH session?")) {
-                await api.sessionClose(sid).catch(() => {});
-                getCurrentWebviewWindow().close();
-              }
-            }}
-          >
-            Disconnect
-          </button>
-        )}
-      </div>
+      <button className="reattach" title="Re-attach to the main window" aria-label="Re-attach" onClick={() => api.windowReattach()}>
+        <IconReattach />
+      </button>
       <TerminalView
         sessionId={sid}
         visible
-        onClosed={() => setClosed(true)}
-        onLocked={() => getCurrentWebviewWindow().close()}
+        onClosed={() => (closed.current = true)}
+        onLocked={() => getCurrentWebviewWindow().destroy()}
       />
     </div>
   );

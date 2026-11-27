@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { getTheme, getZoom, setTheme, setZoom, THEMES, ThemeName, ZOOM_MAX, ZOOM_MIN } from "../prefs";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import { passwordStrength } from "../logic";
@@ -78,8 +79,8 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
   return (
     <div>
       <p className="muted small">
-        SSH Client never stores the master passwords of your password managers and never copies your vaults. Only references to entries are
-        remembered.
+        SSH Client never copies your vaults: only references to entries are remembered. Master passwords are not stored (except the
+        Bitwarden/Vaultwarden one, only if you enable “Remember the master password”).
       </p>
       {props.state.providers.length === 0 && <p>No password manager configured yet.</p>}
       {props.state.providers.map((p) => {
@@ -394,11 +395,62 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
   );
 }
 
+function Appearance() {
+  const [theme, setThemeState] = useState<ThemeName>(getTheme());
+  const [zoom, setZoomState] = useState(getZoom());
+  useEffect(() => {
+    // Ctrl +/- may change the scale while Settings is open.
+    const t = window.setInterval(() => setZoomState(getZoom()), 500);
+    return () => window.clearInterval(t);
+  }, []);
+  const z = (v: number) => {
+    setZoom(v);
+    setZoomState(getZoom());
+  };
+  return (
+    <div className="provider-block">
+      <b className="small">Appearance (this computer)</b>
+      <div className="row">
+        <Field label="Theme">
+          <select
+            value={theme}
+            onChange={(e) => {
+              setTheme(e.target.value as ThemeName);
+              setThemeState(e.target.value as ThemeName);
+            }}
+          >
+            {THEMES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Interface scale (Ctrl + / Ctrl - / Ctrl 0)">
+          <div className="row">
+            <button onClick={() => z(zoom - 0.1)} disabled={zoom <= ZOOM_MIN}>
+              −
+            </button>
+            <span className="mono">{Math.round(zoom * 100)}%</span>
+            <button onClick={() => z(zoom + 0.1)} disabled={zoom >= ZOOM_MAX}>
+              +
+            </button>
+            <button className="link" onClick={() => z(1)}>
+              Reset
+            </button>
+          </div>
+        </Field>
+      </div>
+    </div>
+  );
+}
+
 function General(props: { state: StateView; reload: () => void; toast: ToastFn }) {
   const [s, setS] = useState<Settings>(props.state.settings);
   const num = (k: keyof Settings) => (e: React.ChangeEvent<HTMLInputElement>) => setS({ ...s, [k]: Number(e.target.value.replace(/\D/g, "")) });
   return (
     <div>
+      <Appearance />
       <div className="row">
         <Field label="Auto-lock after inactivity (minutes)">
           <input value={s.auto_lock_minutes} onChange={num("auto_lock_minutes")} />

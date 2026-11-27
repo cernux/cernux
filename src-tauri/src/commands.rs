@@ -1269,7 +1269,8 @@ pub async fn window_reattach(app: AppHandle, w: WebviewWindow, st: S<'_>) -> App
         st.sessions.detach_window(w.label());
         let _ = app.emit_to(MAIN, "session-reattach", ReattachEvent { session_id: sid });
     }
-    let _ = w.close();
+    // destroy(): no close-requested event, so the "disconnect?" prompt is not shown.
+    let _ = w.destroy();
     Ok(())
 }
 

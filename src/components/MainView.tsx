@@ -10,6 +10,8 @@ import { HostEditor, ProfileEditor } from "./Editors";
 import SettingsDialog from "./SettingsDialog";
 import TerminalView from "./TerminalView";
 import { Modal, Toast, Toasts } from "./ui";
+import { IconClose, IconDetach, IconImport, IconInfo, IconLock, IconPlus, IconSettings } from "./icons";
+import { getSidebarWidth, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN } from "../prefs";
 
 interface Tab {
   sessionId: string;
@@ -35,6 +37,7 @@ export default function MainView(props: { version: string }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dragging, setDragging] = useState(false);
   const [info, setInfo] = useState<SessionInfo | null>(null);
+  const [sideWidth, setSideWidth] = useState(getSidebarWidth());
   const termArea = useRef<HTMLDivElement>(null);
   const lastPing = useRef(0);
 
@@ -120,8 +123,29 @@ export default function MainView(props: { version: string }) {
       asRoot: asRoot || p.sudo.enabled,
     });
 
-  const closeTab = async (tab: Tab) => {
-    if (!tab.closed && !confirm(`Disconnect ${tab.title}?`)) return;
+  // Drag the sidebar edge to resize (saved locally; double-click resets).
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sideWidth;
+    let w = startW;
+    const move = (ev: MouseEvent) => {
+      w = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startW + ev.clientX - startX));
+      setSideWidth(w);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      document.body.classList.remove("resizing");
+      setSidebarWidth(w);
+    };
+    document.body.classList.add("resizing");
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+
+  const closeTab = async (tab: Tab, ask = true) => {
+    if (ask && !tab.closed && !confirm(`Disconnect ${tab.title}?`)) return;
     await api.sessionClose(tab.sessionId).catch(() => {});
     setTabs((ts) => {
       const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
@@ -176,7 +200,7 @@ export default function MainView(props: { version: string }) {
       }}
       onDrop={onDrop}
     >
-      <aside className="sidebar">
+      <aside className="sidebar" style={{ width: sideWidth }}>
         <input className="search" placeholder={t("main.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="tree">
           {st.contexts.map((ctx) => {
@@ -189,7 +213,8 @@ export default function MainView(props: { version: string }) {
               return (
                 <div key={inv.id} className="group">
                   <div className="group-head" onClick={() => setCollapsed((x) => ({ ...x, [inv.id]: !c }))} title={inv.sources.join(", ")}>
-                    <span>{c ? "▸" : "▾"}</span> <b>{inv.name}</b> <span className="muted small">{ctx.name}</span>
+                    <span className="caret">{c ? "▸" : "▾"}</span> <b>{inv.name}</b>
+                    {st.contexts.length > 1 && <span className="muted small"> · {ctx.name}</span>}
                   </div>
                   {!c &&
                     hosts.map((h) => {
@@ -242,7 +267,7 @@ export default function MainView(props: { version: string }) {
                   }}
                   title={`${p.username ? `${p.username}@` : ""}${p.address}:${p.port}`}
                 >
-                  <span className="dot never" />
+                  <span className={`dot ${connectedTitles.has(`p:${p.id}`) ? "connected" : "never"}`} />
                   <span className="host-text">
                     <span className="host-name">{p.name}</span>
                     <span className="host-sub mono">
@@ -256,22 +281,41 @@ export default function MainView(props: { version: string }) {
           {!st.hosts.length && !st.profiles.length && <p className="muted small pad">{t("main.empty")}</p>}
         </div>
         <div className="side-actions">
-          <button onClick={() => setEditProfile("new")}>+ {t("main.add")}</button>
-          <button onClick={() => setImportFiles([])}>{t("main.import")}</button>
-          <button onClick={() => setShowSettings(true)}>{t("main.settings")}</button>
-          <button onClick={() => api.vaultLock()} title="Lock now">
-            {t("main.lock")}
+          <button className="icon-btn" title="Add a manual connection" aria-label={t("main.add")} onClick={() => setEditProfile("new")}>
+            <IconPlus />
+          </button>
+          <button className="icon-btn" title="Import hosts from files" aria-label={t("main.import")} onClick={() => setImportFiles([])}>
+            <IconImport />
+          </button>
+          <button className="icon-btn" title="Settings" aria-label={t("main.settings")} onClick={() => setShowSettings(true)}>
+            <IconSettings />
+          </button>
+          <button className="icon-btn" title="Lock now" aria-label={t("main.lock")} onClick={() => api.vaultLock()}>
+            <IconLock />
           </button>
         </div>
       </aside>
+      <div className="splitter" onMouseDown={startResize} onDoubleClick={() => (setSideWidth(280), setSidebarWidth(280))} title="Drag to resize" />
 
       <main className="content">
         <div className="tabs">
           {tabs.map((tab) => (
-            <div key={tab.sessionId} className={tab.sessionId === active ? "tab active" : "tab"} onClick={() => setActive(tab.sessionId)}>
+            <div
+              key={tab.sessionId}
+              className={tab.sessionId === active ? "tab active" : "tab"}
+              onClick={() => setActive(tab.sessionId)}
+              // Middle click closes the tab immediately.
+              onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  closeTab(tab, false);
+                }
+              }}
+            >
               <span className={tab.closed ? "muted" : ""}>{tab.title}</span>
               <button
-                className="icon info"
+                className="icon"
                 title="Connection details"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -281,13 +325,13 @@ export default function MainView(props: { version: string }) {
                     .catch((err) => toast("error", errorMessage(err)));
                 }}
               >
-                i
+                <IconInfo />
               </button>
-              <button className="icon" title="Open in new window" onClick={(e) => (e.stopPropagation(), detach(tab))}>
-                ⇗
+              <button className="icon" title="Open in a new window" onClick={(e) => (e.stopPropagation(), detach(tab))}>
+                <IconDetach />
               </button>
-              <button className="icon" title="Close" onClick={(e) => (e.stopPropagation(), closeTab(tab))}>
-                ×
+              <button className="icon" title="Close (middle click: close without asking)" onClick={(e) => (e.stopPropagation(), closeTab(tab))}>
+                <IconClose />
               </button>
             </div>
           ))}
@@ -358,7 +402,7 @@ export default function MainView(props: { version: string }) {
           reload={reload}
           providerName={(id) => st.providers.find((p) => p.id === id)?.name ?? "a password manager"}
           onConnected={(sid, title) => {
-            setTabs((ts) => [...ts, { sessionId: sid, title, closed: false, hostKey: f.host?.id }]);
+            setTabs((ts) => [...ts, { sessionId: sid, title, closed: false, hostKey: f.host?.id ?? (f.profile ? `p:${f.profile.id}` : undefined) }]);
             setActive(sid);
           }}
           onDone={() => setFlows((fs) => fs.filter((x) => x.key !== f.key))}

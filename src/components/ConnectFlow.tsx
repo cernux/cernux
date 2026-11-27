@@ -448,10 +448,12 @@ export default function ConnectFlow(props: {
             <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="from the credential" />
           </label>
         </div>
+        {total > 0 && (
         <label className="check small">
           <input type="checkbox" checked={rememberChoice} onChange={(e) => setRememberChoice(e.target.checked)} /> Remember this choice
           {host ? " for this host" : " for this connection"} (next time it connects directly; if it fails you choose again)
         </label>
+        )}
         <div className="row">
           <label className="check">
             <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root with sudo -i after login
