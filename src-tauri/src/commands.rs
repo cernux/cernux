@@ -126,6 +126,7 @@ pub struct ProviderView {
     #[serde(flatten)]
     inst: ProviderInstance,
     has_api_key: bool,
+    has_master_password: bool,
     paired_databases: usize,
 }
 
@@ -155,7 +156,8 @@ pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
                 let sec = s.provider_secrets.get(&p.id);
                 ProviderView {
                     inst: p.clone(),
-                    has_api_key: matches!(sec, Some(ProviderSecret::Bitwarden { client_id, client_secret }) if !client_id.is_empty() && !client_secret.is_empty()),
+                    has_api_key: matches!(sec, Some(ProviderSecret::Bitwarden { client_id, client_secret, .. }) if !client_id.is_empty() && !client_secret.is_empty()),
+                    has_master_password: matches!(sec, Some(ProviderSecret::Bitwarden { master_password: Some(_), .. })),
                     paired_databases: match sec {
                         Some(ProviderSecret::Keepass { associations }) => associations.len(),
                         _ => 0,
@@ -847,6 +849,8 @@ pub struct ProviderInput {
     ca_cert_path: Option<String>,
     #[serde(default = "yes")]
     use_system_ca: bool,
+    #[serde(default)]
+    remember_master_password: bool,
     /// Bitwarden personal API key; `None`/empty keeps the stored value.
     client_id: Option<String>,
     client_secret: Option<String>,
@@ -871,6 +875,7 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
         cli_path: trim(input.cli_path),
         ca_cert_path: trim(input.ca_cert_path),
         use_system_ca: input.use_system_ca,
+        remember_master_password: input.remember_master_password && input.kind == ProviderKind::Bitwarden,
     };
     inst_tmp.normalize();
     // Static validation through the connector itself.
@@ -897,17 +902,22 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
                 }
             };
             if inst_tmp.kind == ProviderKind::Bitwarden {
-                let (old_id, old_sec) = match s.provider_secrets.get(&id) {
-                    Some(ProviderSecret::Bitwarden { client_id, client_secret }) => (Some(client_id.clone()), Some(client_secret.clone())),
-                    _ => (None, None),
+                let (old_id, old_sec, old_master) = match s.provider_secrets.get(&id) {
+                    Some(ProviderSecret::Bitwarden { client_id, client_secret, master_password }) => {
+                        (Some(client_id.clone()), Some(client_secret.clone()), master_password.clone())
+                    }
+                    _ => (None, None, None),
                 };
+                // Turning "remember" off deletes the stored master password.
+                let master = old_master.filter(|_| inst_tmp.remember_master_password);
                 if let (Some(cid), Some(cs)) = (client_id.or(old_id), client_secret.or(old_sec)) {
                     if !cid.expose().starts_with("user.") {
                         return Err(AppError::invalid(
                             "Use a *personal* API key (client_id starts with \"user.\"), not an organization key.",
                         ));
                     }
-                    s.provider_secrets.insert(id.clone(), ProviderSecret::Bitwarden { client_id: cid, client_secret: cs });
+                    s.provider_secrets
+                        .insert(id.clone(), ProviderSecret::Bitwarden { client_id: cid, client_secret: cs, master_password: master });
                 }
             }
             Ok(id)

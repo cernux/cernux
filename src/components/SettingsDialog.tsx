@@ -161,6 +161,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
   const [cliPath, setCliPath] = useState(existing?.cli_path ?? "");
   const [caPath, setCaPath] = useState(existing?.ca_cert_path ?? "");
   const [systemCa, setSystemCa] = useState(existing?.use_system_ca ?? true);
+  const [rememberMaster, setRememberMaster] = useState(existing?.remember_master_password ?? false);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
 
@@ -176,6 +177,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
         cli_path: cliPath || null,
         ca_cert_path: caPath || null,
         use_system_ca: systemCa,
+        remember_master_password: kind === "bitwarden" && rememberMaster,
         client_id: clientId || null,
         client_secret: clientSecret || null,
       });
@@ -269,6 +271,19 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
             </button>
           </div>
           <p className="muted small">An API key login is not equivalent to two-factor authentication.</p>
+          <h3>Master password</h3>
+          <label className="check">
+            <input type="checkbox" checked={rememberMaster} onChange={(e) => setRememberMaster(e.target.checked)} />
+            Remember the Bitwarden/Vaultwarden master password in SSH Client (not recommended)
+          </label>
+          {rememberMaster && (
+            <p className="warn-text small">
+              The master password is stored encrypted in SSH Client's vault and used to unlock automatically when needed. Anyone who
+              learns SSH Client's master password — or uses this computer while SSH Client is unlocked — can unlock your whole
+              Bitwarden vault, and with the API key also stored, access the account from other devices. It is saved after the next
+              successful unlock{existing?.has_master_password ? " (currently saved)" : ""}. Unticking deletes it.
+            </p>
+          )}
         </>
       )}
       <div className="actions">

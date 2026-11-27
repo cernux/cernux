@@ -302,6 +302,7 @@ async fn ssh_it_key_passphrase_from_password_manager() {
                 cli_path: None,
                 ca_cert_path: None,
                 use_system_ca: true,
+                remember_master_password: false,
             });
             Ok(())
         })
@@ -342,6 +343,7 @@ async fn ssh_it_key_only_login_with_entry_password_for_sudo() {
                 cli_path: None,
                 ca_cert_path: None,
                 use_system_ca: true,
+                remember_master_password: false,
             });
             Ok(())
         })
