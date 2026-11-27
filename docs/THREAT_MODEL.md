@@ -36,7 +36,7 @@
 | Fake KeePass socket (other user) | Unix: socket must be owned by the current uid | Windows named-pipe squatting by same-user malware |
 | KeePass protocol spoofing/replay | NaCl box with per-session keys; response nonce verified | Same-user malware can talk to KeePassXC too |
 | `bw` secrets on command line / logs | Env vars of the child only (`--passwordenv`, `BW_SESSION`, `BW_CLIENT*`); no shell; stdout parsed then wiped | Same-user processes/admins can read a child's environment while it runs |
-| Remembered Bitwarden master password (opt-in, D18) | Off by default; only inside the encrypted vault; used on demand; forgotten when rejected; deleted when the option is unticked | App master password compromise ⇒ whole Bitwarden vault and account (with the API key) — accepted by the owner when enabled |
+| Remembered Bitwarden master password (opt-in, D18) | Off by default; only inside the encrypted vault; used on demand; forgotten when rejected; deleted when the option is unticked | Copy of the data file + app master password ⇒ Bitwarden master password recovered ⇒ whole vault and account (with the API key) — accepted by the owner when enabled. Memory-reading malware while unlocked (same as when typed) |
 | `bw` data at rest | Isolated dir 0700, `lock`+`logout`+delete on lock/exit/startup | Data present on disk while unlocked; crash leaves it until next start |
 | Secrets crossing to the UI | Backend returns metadata only; candidate lists exclude secrets | Prompts typed in the UI transit the WebView once |
 | Lock bypass via another window | Every command checks lock + window label; detached windows closed on lock | — |

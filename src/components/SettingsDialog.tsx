@@ -278,10 +278,12 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
           </label>
           {rememberMaster && (
             <p className="warn-text small">
-              The master password is stored encrypted in SSH Client's vault and used to unlock automatically when needed. Anyone who
-              learns SSH Client's master password — or uses this computer while SSH Client is unlocked — can unlock your whole
-              Bitwarden vault, and with the API key also stored, access the account from other devices. It is saved after the next
-              successful unlock{existing?.has_master_password ? " (currently saved)" : ""}. Unticking deletes it.
+              Your Bitwarden/Vaultwarden master password will be kept inside SSH Client's encrypted data and used to unlock Bitwarden
+              automatically when a credential is needed. SSH Client never displays it. Risk: someone who gets a copy of SSH Client's
+              data file <b>and</b> knows or guesses SSH Client's master password could recover your Bitwarden master password and,
+              with the API key also stored here, sign in to your Bitwarden account from anywhere. Use a strong SSH Client master
+              password. It is saved after the next successful unlock{existing?.has_master_password ? " (currently saved)" : ""};
+              unticking deletes it.
             </p>
           )}
         </>
