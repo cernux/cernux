@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
-import { autoPick } from "../logic";
+import { autoPick, rememberedCredential } from "../logic";
 import type {
   ConnectEvent,
   ConnectRequest,
@@ -56,7 +56,9 @@ export default function ConnectFlow(props: {
   const searchTarget: SearchTarget = host
     ? { type: "host", host_id: host.id }
     : { type: "address", address: profile!.address, context_id: profile!.context_id };
-  const searchFirst = !!host || profile?.auth.type === "search" || spec.mode !== "auto";
+  // Remembered entry: connect directly; if it fails, fall back to the normal search/choice.
+  const remembered = rememberedCredential(spec.mode, host, profile);
+  const searchFirst = !remembered && (!!host || profile?.auth.type === "search" || spec.mode !== "auto");
   const subjectLabel = host ? (host.label ?? host.address) : (profile?.name ?? "");
   const [phase, setPhase] = useState<"searching" | "picking" | "connecting" | "failed">(searchFirst ? "searching" : "connecting");
   const [search, setSearch] = useState<SearchResult | null>(null);
@@ -67,6 +69,7 @@ export default function ConnectFlow(props: {
   const [asRoot, setAsRoot] = useState(spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot));
   const [sudoSrc, setSudoSrc] = useState<SudoSource>(host?.sudo.source ?? spec.profile?.sudo.source ?? { type: "same_password" });
   const [rememberSudo, setRememberSudo] = useState(true);
+  const [rememberChoice, setRememberChoice] = useState(true);
   const [unlockPw, setUnlockPw] = useState<Record<string, string>>({});
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [stage, setStage] = useState<string>("connecting");
@@ -80,6 +83,10 @@ export default function ConnectFlow(props: {
   const asRootRef = useRef(asRoot);
   const sudoSrcRef = useRef(sudoSrc);
   const pickedRef = useRef(false);
+  const fastPathRef = useRef(false);
+  const fallbackRef = useRef(false);
+  const rememberChoiceRef = useRef(rememberChoice);
+  rememberChoiceRef.current = rememberChoice;
   rememberSudoRef.current = rememberSudo;
   asRootRef.current = asRoot;
   sudoSrcRef.current = sudoSrc;
@@ -115,7 +122,11 @@ export default function ConnectFlow(props: {
     // StrictMode runs effects twice in development: never start two connections.
     if (initialized.current) return;
     initialized.current = true;
-    if (searchFirst) runSearch();
+    if (remembered) {
+      fastPathRef.current = true;
+      chosenTitle.current = host?.entry_title ?? null;
+      startConnect({ type: "provider_ref", ...remembered });
+    } else if (searchFirst) runSearch();
     else startConnect(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -167,12 +178,18 @@ export default function ConnectFlow(props: {
         }
         if (host && chosen.current?.type === "provider_ref") {
           api
-            .associationConfirm(host.id, chosen.current.provider_id, chosen.current.credential_ref, chosenTitle.current)
+            .associationConfirm(
+              host.id,
+              chosen.current.provider_id,
+              chosen.current.credential_ref,
+              chosenTitle.current,
+              fastPathRef.current || rememberChoiceRef.current,
+            )
             .then(props.reload)
             .catch(() => {});
         }
         // Remember the chosen entry for this manual connection (only a reference, never the secret).
-        if (profile && chosen.current?.type === "provider_ref") {
+        if (profile && chosen.current?.type === "provider_ref" && !fastPathRef.current && rememberChoiceRef.current) {
           const c = chosen.current;
           api
             .profileSave({
@@ -222,11 +239,25 @@ export default function ConnectFlow(props: {
       }
       case "failed":
         setPrompt(null);
+        if (fastPathRef.current && ev.credential_status) {
+          // The remembered entry did not work: normal process (search + your choice).
+          fastPathRef.current = false;
+          fallbackRef.current = true;
+          props.toast("info", `Remembered credential not usable: ${ev.message} Choose again.`);
+          props.reload();
+          runSearch();
+          break;
+        }
         setFailure({ message: ev.message, credential_status: ev.credential_status });
         setPhase("failed");
         props.reload();
         break;
       case "done":
+        if (fallbackRef.current) {
+          // End of the failed fast attempt; the dialog stays open for the choice.
+          fallbackRef.current = false;
+          break;
+        }
         setPrompt(null);
         setPhase((p) => {
           if (p !== "failed") props.onDone();
@@ -410,6 +441,10 @@ export default function ConnectFlow(props: {
             <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="from the credential" />
           </label>
         </div>
+        <label className="check small">
+          <input type="checkbox" checked={rememberChoice} onChange={(e) => setRememberChoice(e.target.checked)} /> Remember this choice
+          {host ? " for this host" : " for this connection"} (next time it connects directly; if it fails you choose again)
+        </label>
         <div className="row">
           <label className="check">
             <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root with sudo -i after login

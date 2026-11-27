@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.11 — 2026-11-27
+* Remembered credential: after the first choice ("Remember this choice", on by default), clicking a
+  host connects directly with that entry, without searching (faster). If it is gone, no longer
+  matches, the manager is locked/unavailable or the server rejects it, the normal search and choice
+  open automatically (never an automatic retry with another credential). Same for manual connections.
+
 ## 0.1.10 — 2026-11-27
 * Terminal: selecting text copies it automatically; right-click pastes (bracketed paste when the
   shell supports it). Ctrl+Shift+C / Ctrl+Shift+V still work.
