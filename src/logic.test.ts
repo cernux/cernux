@@ -1,4 +1,4 @@
-import { autoPick, compareAddress, filterHosts, hostBadge, passwordStrength } from "./logic";
+import { autoPick, compareAddress, filterHosts, hostBadge, passwordStrength, rememberedCredential } from "./logic";
 import type { Host, ProviderResult } from "./types";
 
 const host = (over: Partial<Host>): Host => ({
@@ -84,5 +84,30 @@ describe("hostBadge", () => {
     expect(
       hostBadge(host({ associations: [{ provider_instance_id: "p", credential_ref: "r", status: "stale", last_verified_at: null }] }), false),
     ).toBe("error");
+  });
+});
+
+describe("rememberedCredential", () => {
+  const ref = { provider_id: "kp", credential_ref: "u1" };
+  it("uses the host's remembered entry only on a normal click", () => {
+    expect(rememberedCredential("auto", host({ preferred_reference: ref }))).toEqual(ref);
+    expect(rememberedCredential("pick", host({ preferred_reference: ref }))).toBeNull();
+    expect(rememberedCredential("all", host({ preferred_reference: ref }))).toBeNull();
+    expect(rememberedCredential("auto", host({}))).toBeNull();
+  });
+  it("uses the entry of a manual connection", () => {
+    const p = {
+      id: "p",
+      name: "x",
+      context_id: null,
+      address: "10.0.0.1",
+      port: 22,
+      username: "",
+      auth: { type: "provider_ref" as const, provider_id: "bw", credential_ref: "i1" },
+      sudo: { enabled: false, source: { type: "same_password" as const } },
+      login_key: null,
+    };
+    expect(rememberedCredential("auto", undefined, p)).toEqual({ provider_id: "bw", credential_ref: "i1" });
+    expect(rememberedCredential("auto", undefined, { ...p, auth: { type: "search" } })).toBeNull();
   });
 });

@@ -577,6 +577,7 @@ pub async fn association_confirm(
     provider_id: String,
     credential_ref: String,
     title: Option<String>,
+    remember: Option<bool>,
 ) -> AppResult<()> {
     main_only(&w)?;
     // Display name only: no control characters, bounded length.
@@ -601,7 +602,10 @@ pub async fn association_confirm(
                 last_verified_at: Some(now_secs()),
             }),
         }
-        h.preferred_reference = Some(CredentialRef { provider_id, credential_ref });
+        // Remembered choice: next connections use it directly (falls back to the search if it fails).
+        if remember.unwrap_or(true) {
+            h.preferred_reference = Some(CredentialRef { provider_id, credential_ref });
+        }
         if title.is_some() {
             h.entry_title = title;
         }

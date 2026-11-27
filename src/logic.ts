@@ -1,5 +1,22 @@
 // Pure UI logic (unit-tested in logic.test.ts).
-import type { Association, Host, Inventory, ProviderResult } from "./types";
+import type { Association, Host, Inventory, Profile, ProviderResult } from "./types";
+
+/**
+ * Entry to try directly (no search) when connecting: the host's remembered choice, or the
+ * entry stored on a manual connection. Only for a normal click (mode "auto"); "pick"/"all"
+ * always show the choice.
+ */
+export function rememberedCredential(
+  mode: "auto" | "pick" | "all",
+  host?: Host,
+  profile?: Profile,
+): { provider_id: string; credential_ref: string } | null {
+  if (mode !== "auto") return null;
+  if (host) return host.preferred_reference ?? null;
+  if (profile?.auth.type === "provider_ref" && profile.auth.provider_id && profile.auth.credential_ref)
+    return { provider_id: profile.auth.provider_id, credential_ref: profile.auth.credential_ref };
+  return null;
+}
 
 /** Local-only strength estimate (no external lookups). Returns 0..4. */
 export function passwordStrength(pw: string): { score: number; label: string } {

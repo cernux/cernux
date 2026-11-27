@@ -161,6 +161,8 @@ async fn ssh_it_password_hostkey_and_sudo() {
     // Wrong password: exactly one attempt, no fallback.
     let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![("password", Some("wrong".into()))], false).await;
     assert!(has(&evs, "failed"));
+    // Lets the UI fall back to the normal search/choice (no automatic retry).
+    assert_eq!(evs.iter().find(|e| e["type"] == "failed").unwrap()["credential_status"], "rejected");
     assert_eq!(evs.iter().filter(|e| e["type"] == "input_required").count(), 1);
 
     // Wrong sudo password: sent once, then "rejected"; never retried.

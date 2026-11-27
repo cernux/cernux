@@ -381,7 +381,7 @@ fn resolve_error(e: ResolveError) -> (String, Option<String>) {
     match e {
         ResolveError::Gone => (e.to_string(), Some("gone".into())),
         ResolveError::NotMatching => (e.to_string(), Some("not_matching".into())),
-        ResolveError::Unavailable { message, .. } => (message, None),
+        ResolveError::Unavailable { message, .. } => (message, Some("unavailable".into())),
     }
 }
 
@@ -402,7 +402,12 @@ fn fail(e: AppError) -> Fail {
 
 async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     let app = ctx.app.clone();
-    let plan = make_plan(&app, req).await.map_err(fail)?;
+    let uses_provider = matches!(req.credential, Some(CredentialChoice::ProviderRef { .. }));
+    let plan = make_plan(&app, req).await.map_err(|e| {
+        // e.g. the remembered manager is no longer allowed/configured: let the UI search again.
+        let status = (uses_provider && matches!(e, AppError::Invalid(_) | AppError::NotFound(_))).then(|| "unavailable".to_string());
+        (e.to_string(), status)
+    })?;
     ctx.alive().map_err(fail)?;
 
     // ---- 1. TCP + key exchange + host key verification
@@ -475,7 +480,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     let query = HostQuery { address: plan.address.clone(), port: plan.port };
     if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
         ctx.emit(ConnectEvent::Stage { stage: "fetching_credential".into() });
-        let p = app.provider(provider_id).await.map_err(fail)?;
+        let p = app.provider(provider_id).await.map_err(|e| (e.to_string(), Some("unavailable".into())))?;
         match p.resolve(credential_ref, &query).await {
             Ok(r) => {
                 if username.is_none() {
@@ -614,7 +619,8 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                 "The server rejected the {what} for user '{username}'. Methods the server accepts: {}. No other credential was tried automatically.",
                 if accepted.is_empty() { "none listed".to_string() } else { accepted.join(", ") }
             ),
-            None,
+            // The UI may then offer the normal search/choice (never an automatic retry).
+            Some("rejected".into()),
         ));
     }
     if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
