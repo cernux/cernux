@@ -244,6 +244,17 @@ async fn ssh_it_key_file_auth() {
         .await;
         assert!(has(&evs, "connected"), "cp850 passphrase: {evs:?}");
     }
+    // OpenSSH key encrypted with the legacy 3des-cbc cipher (bcrypt 100 rounds), $ @ , passphrase.
+    if let Ok(k) = std::env::var("SSHC_IT_KEY_3DES") {
+        let evs = drive(
+            &h,
+            req(CredentialChoice::KeyFile { path: k, passphrase_ref: None, entry: None }, None),
+            vec![("key_passphrase", Some("k$y@pass,123".into()))],
+            false,
+        )
+        .await;
+        assert!(has(&evs, "connected"), "3des-cbc OpenSSH key: {evs:?}");
+    }
     // Legacy OpenSSL PEM keys (AES-256-CBC, DES-EDE3-CBC, EC): correct passphrase must work.
     if let Ok(dir) = std::env::var("SSHC_PEM_DIR") {
         for name in ["rsa_pem_aes256", "rsa_pem_des3", "ec_pem_aes256", "ed_pkcs8_sha1_aes", "ed_pkcs8_sha1_des3"] {
