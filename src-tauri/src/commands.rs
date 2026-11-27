@@ -779,9 +779,17 @@ pub struct ProviderInput {
     endpoint: Option<String>,
     server_url: Option<String>,
     cli_path: Option<String>,
+    #[serde(default)]
+    ca_cert_path: Option<String>,
+    #[serde(default = "yes")]
+    use_system_ca: bool,
     /// Bitwarden personal API key; `None`/empty keeps the stored value.
     client_id: Option<String>,
     client_secret: Option<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[tauri::command]
@@ -797,6 +805,8 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
         endpoint: trim(input.endpoint),
         server_url: trim(input.server_url),
         cli_path: trim(input.cli_path),
+        ca_cert_path: trim(input.ca_cert_path),
+        use_system_ca: input.use_system_ca,
     };
     // Static validation through the connector itself.
     crate::providers::build(&inst_tmp, None, &st.runtime_dir())
@@ -945,7 +955,11 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
     let name = clean_name(&input.name, "name")?;
     let address = normalize_address(&input.address)?;
     let username = input.username.trim().to_string();
-    validate_username(&username)?;
+    // The username may come from the password-manager entry.
+    let from_entry = matches!(input.auth, ProfileAuth::Search | ProfileAuth::ProviderRef { .. });
+    if !(username.is_empty() && from_entry) {
+        validate_username(&username)?;
+    }
     if input.port == 0 {
         return Err(AppError::invalid("Invalid port."));
     }

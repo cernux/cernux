@@ -23,6 +23,22 @@
 
 Your personal `bw` login/config (default data dir) is never read or changed.
 
+## Self-hosted server with a self-signed / private-CA certificate
+The CLI is a Node.js program and does not always use the OS certificate store. Bitwarden
+documents `NODE_EXTRA_CA_CERTS` for this case (CLI help, "Using self-signed certificates"). Per
+instance, SSH Client offers:
+* **Trust the certificates installed in the operating system** (default on):
+  * Linux: `NODE_EXTRA_CA_CERTS` = system bundle (`/etc/ssl/certs/ca-certificates.crt`,
+    `/etc/pki/tls/certs/ca-bundle.crt`, …). Install your CA first (`update-ca-certificates` /
+    `update-ca-trust`).
+  * all OSes: `NODE_USE_SYSTEM_CA=1` (Node.js ≥ 22.19 / 24.6). The Node version embedded in the
+    standalone `bw` binary is not documented, so on Windows/macOS this may have no effect.
+* **CA certificate file (PEM)**: the reliable option everywhere. On Windows export the CA from
+  `certmgr.msc` as "Base-64 encoded X.509 (.CER)".
+
+If TLS verification fails, the provider shows a specific "certificate not trusted" message.
+Verification is never disabled (`NODE_TLS_REJECT_UNAUTHORIZED=0` is not used).
+
 ## Not equivalent to 2FA
 Logging in with the API key does not go through the interactive two-step login. Bitwarden
 documents the API key as the recommended CLI method for accounts using FIDO2/Duo; SSH Client does

@@ -86,6 +86,8 @@ export const api = {
     endpoint: string | null;
     server_url: string | null;
     cli_path: string | null;
+    ca_cert_path: string | null;
+    use_system_ca: boolean;
     client_id: string | null;
     client_secret: string | null;
   }) => invoke<string>("provider_save", { input }),

@@ -111,11 +111,11 @@ export default function MainView(props: { version: string }) {
 
   const connectHost = (h: Host, mode: FlowSpec["mode"] = "auto", asRoot = false) =>
     startFlow({ target: { type: "host", host_id: h.id }, host: h, mode, asRoot });
-  const connectProfile = (p: Profile, asRoot = false) =>
+  const connectProfile = (p: Profile, asRoot = false, mode: FlowSpec["mode"] = "auto") =>
     startFlow({
       target: { type: "profile", profile_id: p.id },
       profile: asRoot ? { ...p, sudo: { ...p.sudo, enabled: true } } : p,
-      mode: "auto",
+      mode,
       asRoot: asRoot || p.sudo.enabled,
     });
 
@@ -230,7 +230,7 @@ export default function MainView(props: { version: string }) {
                     e.preventDefault();
                     setMenu({ x: e.clientX, y: e.clientY, profile: p });
                   }}
-                  title={`${p.username}@${p.address}:${p.port}`}
+                  title={`${p.username ? `${p.username}@` : ""}${p.address}:${p.port}`}
                 >
                   <span className="dot never" />
                   {p.name} <span className="muted small mono">{p.address}</span>
@@ -303,6 +303,7 @@ export default function MainView(props: { version: string }) {
             <>
               <button onClick={() => (setMenu(null), connectProfile(menu.profile!))}>{t("menu.connect")}</button>
               <button onClick={() => (setMenu(null), connectProfile(menu.profile!, true))}>{t("menu.connectRoot")}</button>
+              <button onClick={() => (setMenu(null), connectProfile(menu.profile!, false, "pick"))}>{t("menu.searchAll")}</button>
               <hr />
               <button onClick={() => (setMenu(null), setEditProfile(menu.profile!))}>{t("menu.edit")}</button>
               <button onClick={() => (setMenu(null), hostAction(() => api.profileDuplicate(menu.profile!.id)))}>{t("menu.duplicate")}</button>

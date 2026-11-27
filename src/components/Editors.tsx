@@ -97,7 +97,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
   const [address, setAddress] = useState(p?.address ?? "");
   const [port, setPort] = useState(String(p?.port ?? st.settings.default_port));
   const [username, setUsername] = useState(p?.username ?? "");
-  const [auth, setAuth] = useState<ProfileAuth>(p?.auth ?? { type: "ask_password" });
+  const [auth, setAuth] = useState<ProfileAuth>(p?.auth ?? { type: "search" });
   const [sudo, setSudo] = useState<SudoConfig>(p?.sudo ?? { enabled: false, source: { type: "same_password" } });
   const [identities, setIdentities] = useState<AgentIdentityView[] | null>(null);
   const [found, setFound] = useState<ProviderResult[] | null>(null);
@@ -162,7 +162,11 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
           <input value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} />
         </Field>
         <Field label="Username">
-          <input value={username} onChange={(e) => setUsername(e.target.value)} />
+          <input
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder={auth.type === "search" || auth.type === "provider_ref" ? "from the entry" : ""}
+          />
         </Field>
       </div>
       <Field label="Authentication">
@@ -177,16 +181,25 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
                   ? { type: "agent", fingerprint: null }
                   : v === "provider_ref"
                     ? { type: "provider_ref", provider_id: "", credential_ref: "" }
-                    : { type: "ask_password" },
+                    : v === "search"
+                      ? { type: "search" }
+                      : { type: "ask_password" },
             );
           }}
         >
+          <option value="search">Find it in my password managers when connecting (recommended)</option>
+          <option value="provider_ref">A specific password-manager entry</option>
           <option value="ask_password">Ask for the password when connecting (never stored)</option>
-          <option value="provider_ref">Credential from a password manager</option>
           <option value="key_file">Private key file (only its path is stored)</option>
           <option value="agent">SSH agent</option>
         </select>
       </Field>
+      {auth.type === "search" && (
+        <p className="muted small">
+          When you connect, the password managers allowed for the context are searched for {address || "this address"}. You choose the
+          entry; it is then remembered (only a reference, never the password). Right-click → "Search all allowed managers" to change it.
+        </p>
+      )}
       {auth.type === "key_file" && (
         <div className="row">
           <input className="grow mono" value={auth.path} readOnly placeholder="No file selected" />
@@ -252,7 +265,11 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       )}
       <SudoEditor value={sudo} onChange={setSudo} allowSame={auth.type === "ask_password" || auth.type === "provider_ref"} />
       <div className="actions">
-        <button className="primary" disabled={!address || !username} onClick={save}>
+        <button
+          className="primary"
+          disabled={!address || (!username && auth.type !== "search" && auth.type !== "provider_ref")}
+          onClick={save}
+        >
           Save
         </button>
         <button onClick={props.onClose}>Cancel</button>

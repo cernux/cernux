@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import { passwordStrength } from "../logic";
 import type { ProviderKind, ProviderView, Settings, StateView } from "../types";
@@ -158,6 +159,8 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
   const [endpoint, setEndpoint] = useState(existing?.endpoint ?? "");
   const [serverUrl, setServerUrl] = useState(existing?.server_url ?? "");
   const [cliPath, setCliPath] = useState(existing?.cli_path ?? "");
+  const [caPath, setCaPath] = useState(existing?.ca_cert_path ?? "");
+  const [systemCa, setSystemCa] = useState(existing?.use_system_ca ?? true);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
 
@@ -171,6 +174,8 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
         endpoint: endpoint || null,
         server_url: serverUrl || null,
         cli_path: cliPath || null,
+        ca_cert_path: caPath || null,
+        use_system_ca: systemCa,
         client_id: clientId || null,
         client_secret: clientSecret || null,
       });
@@ -218,6 +223,33 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
               <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="user.xxxxxxxx-…" autoComplete="off" />
             </Field>
             <SecretInput label="client_secret" value={clientSecret} onChange={setClientSecret} />
+          </div>
+          <h3>Server certificate (self-hosted)</h3>
+          <label className="check">
+            <input type="checkbox" checked={systemCa} onChange={(e) => setSystemCa(e.target.checked)} />
+            Trust the certificates installed in the operating system
+          </label>
+          <small className="hint">
+            Linux: uses the system bundle (e.g. /etc/ssl/certs/ca-certificates.crt, after update-ca-certificates). Windows/macOS: needs a
+            bw CLI built on Node.js ≥ 22.19 — if it still fails, select the CA file below.
+          </small>
+          <div className="row">
+            <Field label="CA certificate file (PEM, optional)" hint="The CA that signed your Vaultwarden certificate (or the self-signed certificate itself), Base-64/PEM format.">
+              <input value={caPath} onChange={(e) => setCaPath(e.target.value)} className="mono" />
+            </Field>
+            <button
+              onClick={async () => {
+                const f = await open({
+                  multiple: false,
+                  directory: false,
+                  title: "Select CA certificate (PEM)",
+                  filters: [{ name: "Certificates", extensions: ["pem", "crt", "cer"] }],
+                });
+                if (typeof f === "string") setCaPath(f);
+              }}
+            >
+              Browse…
+            </button>
           </div>
           <Field label="Path to bw executable (optional)">
             <input value={cliPath} onChange={(e) => setCliPath(e.target.value)} className="mono" />

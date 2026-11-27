@@ -45,6 +45,8 @@ struct Inner {
 pub struct BitwardenProvider {
     server_url: Option<String>,
     cli_path: Option<String>,
+    ca_cert_path: Option<String>,
+    use_system_ca: bool,
     client_id: Option<Sensitive>,
     client_secret: Option<Sensitive>,
     runtime_dir: PathBuf,
@@ -54,6 +56,8 @@ pub struct BitwardenProvider {
 #[derive(Debug)]
 enum BwErr {
     NotInstalled,
+    /// The server's TLS certificate is not trusted by the CLI (self-signed / private CA).
+    Tls,
     Timeout,
     Failed(String),
     Locked,
@@ -75,6 +79,41 @@ pub fn cleanup_runtime(root: &std::path::Path) {
             }
         }
     }
+}
+
+/// System CA bundle files (Linux distributions). They include locally installed CAs
+/// after `update-ca-certificates` / `update-ca-trust`.
+pub fn system_ca_bundle() -> Option<&'static str> {
+    if cfg!(any(windows, target_os = "macos")) {
+        return None;
+    }
+    [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+    ]
+    .into_iter()
+    .find(|p| std::path::Path::new(p).is_file())
+}
+
+/// Node.js TLS verification failures as printed by the CLI.
+pub fn is_tls_error(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    [
+        "self signed certificate",
+        "self-signed certificate",
+        "unable to verify the first certificate",
+        "unable to get local issuer certificate",
+        "unable_to_verify_leaf_signature",
+        "unable_to_get_issuer_cert",
+        "depth_zero_self_signed_cert",
+        "self_signed_cert_in_chain",
+        "certificate has expired",
+        "err_tls_cert_altname_invalid",
+    ]
+    .iter()
+    .any(|m| t.contains(m))
 }
 
 fn first_line(s: &str) -> String {
@@ -148,6 +187,8 @@ impl BitwardenProvider {
         BitwardenProvider {
             server_url: inst.server_url.clone().filter(|s| !s.trim().is_empty()),
             cli_path: inst.cli_path.clone().filter(|s| !s.trim().is_empty()),
+            ca_cert_path: inst.ca_cert_path.clone().filter(|s| !s.trim().is_empty()),
+            use_system_ca: inst.use_system_ca,
             client_id,
             client_secret,
             runtime_dir,
@@ -184,6 +225,18 @@ impl BitwardenProvider {
                     cmd.env(k, v);
                 }
             }
+            // Trust for self-hosted servers (documented by Bitwarden: NODE_EXTRA_CA_CERTS).
+            if let Some(ca) = &self.ca_cert_path {
+                cmd.env("NODE_EXTRA_CA_CERTS", ca);
+            } else if self.use_system_ca && std::env::var_os("NODE_EXTRA_CA_CERTS").is_none() {
+                if let Some(bundle) = system_ca_bundle() {
+                    cmd.env("NODE_EXTRA_CA_CERTS", bundle);
+                }
+            }
+            if self.use_system_ca {
+                // Node >= 22.19 / 24.6: also read the OS store (Windows/macOS). Ignored by older Node.
+                cmd.env("NODE_USE_SYSTEM_CA", "1");
+            }
             for (k, v) in env {
                 cmd.env(k, v);
             }
@@ -208,9 +261,21 @@ impl BitwardenProvider {
         Err(BwErr::NotInstalled)
     }
 
+    /// Error from a failed command. Only TLS markers are looked for in stdout; stdout text
+    /// itself is never copied into messages.
+    fn failure(out: &BwOut) -> BwErr {
+        if is_tls_error(&out.stderr) || is_tls_error(&String::from_utf8_lossy(&out.stdout)) {
+            BwErr::Tls
+        } else {
+            BwErr::Failed(first_line(&out.stderr))
+        }
+    }
+
     fn classify_failure(out: &BwOut) -> BwErr {
         let e = out.stderr.to_ascii_lowercase();
-        if e.contains("not found") {
+        if let BwErr::Tls = Self::failure(out) {
+            BwErr::Tls
+        } else if e.contains("not found") {
             BwErr::NotFound
         } else if e.contains("vault is locked") || e.contains("you are not logged in") || e.contains("session") {
             BwErr::Locked
@@ -221,7 +286,7 @@ impl BitwardenProvider {
 
     async fn status_str(&self, session: Option<&str>) -> Result<String, BwErr> {
         let out = self.run(&["status"], &[], session).await?;
-        let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| BwErr::Failed(first_line(&out.stderr)))?;
+        let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| Self::failure(&out))?;
         Ok(v.get("status").and_then(|s| s.as_str()).unwrap_or("unknown").to_string())
     }
 
@@ -236,14 +301,14 @@ impl BitwardenProvider {
         if let Some(url) = &self.server_url {
             let out = self.run(&["config", "server", url], &[], None).await?;
             if !out.ok {
-                return Err(BwErr::Failed(first_line(&out.stderr)));
+                return Err(Self::failure(&out));
             }
         }
         let out = self
             .run(&["login", "--apikey"], &[("BW_CLIENTID", id.expose()), ("BW_CLIENTSECRET", sec.expose())], None)
             .await?;
         if !out.ok {
-            return Err(BwErr::Failed(first_line(&out.stderr)));
+            return Err(Self::failure(&out));
         }
         Ok(())
     }
@@ -265,6 +330,11 @@ impl BitwardenProvider {
             BwErr::NotInstalled => (
                 ProviderState::NotConfigured,
                 "The Bitwarden CLI (bw) was not found. Install it from bitwarden.com or set its path in Settings.".into(),
+                Some(ProviderAction::Configure),
+            ),
+            BwErr::Tls => (
+                ProviderState::Error,
+                "The Bitwarden CLI does not trust the server's TLS certificate (self-signed or private CA). In Settings > Password managers > Edit, select the CA certificate file (PEM) or enable \"Trust the operating system's certificates\".".into(),
                 Some(ProviderAction::Configure),
             ),
             BwErr::Timeout => (ProviderState::Offline, "The Bitwarden CLI did not answer in time.".into(), Some(ProviderAction::Retry)),
@@ -307,6 +377,16 @@ impl CredentialProvider for BitwardenProvider {
                 return Err("Invalid CLI path.".into());
             }
         }
+        if let Some(p) = &self.ca_cert_path {
+            let pem = std::fs::metadata(p)
+                .ok()
+                .filter(|m| m.is_file() && m.len() <= 10 * 1024 * 1024)
+                .and_then(|_| std::fs::read_to_string(p).ok());
+            match pem {
+                Some(t) if t.contains("-----BEGIN CERTIFICATE-----") => {}
+                _ => return Err("The CA file must be a readable PEM file (-----BEGIN CERTIFICATE-----). Export DER/.cer files as Base-64.".into()),
+            }
+        }
         Ok(())
     }
 
@@ -339,7 +419,7 @@ impl CredentialProvider for BitwardenProvider {
             self.ensure_logged_in().await?;
             let out = self.run(&["unlock", "--passwordenv", PW_ENV, "--raw"], &[(PW_ENV, pw.expose())], None).await?;
             if !out.ok {
-                return Err(BwErr::Failed(first_line(&out.stderr)));
+                return Err(Self::failure(&out));
             }
             let text = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_string());
             // --raw prints the bare session key; tolerate the descriptive format too.
@@ -477,6 +557,7 @@ mod tests {
     const FAKE_BW: &str = r#"#!/bin/sh
 D="$BITWARDENCLI_APPDATA_DIR"
 echo "$@" >> "$D/../argv.log"
+echo "${NODE_EXTRA_CA_CERTS:-none} ${NODE_USE_SYSTEM_CA:-0}" >> "$D/../ca.log"
 case "$1" in
   status)
     if [ ! -f "$D/logged" ]; then echo '{"status":"unauthenticated"}';
@@ -512,6 +593,7 @@ esac
 "#;
 
     fn provider(dir: &std::path::Path) -> BitwardenProvider {
+        std::fs::write(dir.join("ca.pem"), "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n").unwrap();
         let exe = dir.join("bw");
         std::fs::write(&exe, FAKE_BW).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -523,6 +605,8 @@ esac
             endpoint: None,
             server_url: Some("https://vault.example.test".into()),
             cli_path: Some(exe.to_string_lossy().into()),
+            ca_cert_path: Some(dir.join("ca.pem").to_string_lossy().into()),
+            use_system_ca: true,
         };
         BitwardenProvider::new(
             &inst,
@@ -574,6 +658,25 @@ esac
             assert!(!argv.contains(secret), "secret {secret} leaked into argv");
         }
         assert!(argv.contains("config server https://vault.example.test"));
+        let ca = std::fs::read_to_string(d.path().join("rt").join("ca.log")).unwrap();
+        assert!(ca.lines().all(|l| l.ends_with("ca.pem 1")), "{ca}");
+        assert!(p.validate_config().is_ok());
+    }
+
+    #[test]
+    fn tls_errors_are_recognised() {
+        assert!(is_tls_error("request to https://vault.example.test failed, reason: self-signed certificate"));
+        assert!(is_tls_error("Error: unable to get local issuer certificate"));
+        assert!(is_tls_error("FetchError: ... code: 'DEPTH_ZERO_SELF_SIGNED_CERT'"));
+        assert!(!is_tls_error("Invalid master password."));
+    }
+
+    #[test]
+    fn ca_file_must_be_pem() {
+        let d = tempfile::tempdir().unwrap();
+        let p = provider(d.path());
+        std::fs::write(d.path().join("ca.pem"), b"\x30\x82binary-der").unwrap();
+        assert!(p.validate_config().is_err());
     }
 
     #[test]

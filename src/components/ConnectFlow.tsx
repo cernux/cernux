@@ -10,6 +10,7 @@ import type {
   Profile,
   ProviderResult,
   SearchResult,
+  SearchTarget,
   SudoSource,
   Target,
 } from "../types";
@@ -47,12 +48,19 @@ export default function ConnectFlow(props: {
 }) {
   const { spec } = props;
   const host = spec.host;
-  const [phase, setPhase] = useState<"searching" | "picking" | "connecting" | "failed">(host ? "searching" : "connecting");
+  const profile = spec.profile;
+  // Manual connections are searched by address (no stored associations).
+  const searchTarget: SearchTarget = host
+    ? { type: "host", host_id: host.id }
+    : { type: "address", address: profile!.address, context_id: profile!.context_id };
+  const searchFirst = !!host || profile?.auth.type === "search" || spec.mode !== "auto";
+  const subjectLabel = host ? (host.label ?? host.address) : (profile?.name ?? "");
+  const [phase, setPhase] = useState<"searching" | "picking" | "connecting" | "failed">(searchFirst ? "searching" : "connecting");
   const [search, setSearch] = useState<SearchResult | null>(null);
-  const [scope, setScope] = useState<"associated" | "all_allowed">(spec.mode === "all" ? "all_allowed" : "associated");
+  const [scope, setScope] = useState<"associated" | "all_allowed">(spec.mode === "all" || !host ? "all_allowed" : "associated");
   const [skipped, setSkipped] = useState<string[]>([]);
   const [selected, setSelected] = useState<{ provider_id: string; credential_ref: string } | null>(null);
-  const [username, setUsername] = useState(host?.username ?? "");
+  const [username, setUsername] = useState(host?.username ?? profile?.username ?? "");
   const [asRoot, setAsRoot] = useState(spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot));
   const [sudoSrc, setSudoSrc] = useState<SudoSource>(host?.sudo.source ?? spec.profile?.sudo.source ?? { type: "same_password" });
   const [unlockPw, setUnlockPw] = useState<Record<string, string>>({});
@@ -67,10 +75,9 @@ export default function ConnectFlow(props: {
   const started = useRef(false);
 
   const runSearch = async (sc = scope, skip = skipped) => {
-    if (!host) return;
     setPhase("searching");
     try {
-      const r = await api.credentialsSearch({ type: "host", host_id: host.id }, sc, skip);
+      const r = await api.credentialsSearch(searchTarget, sc, skip);
       setSearch(r);
       props.reload();
       const pick = spec.mode === "auto" && sc === "associated" && !started.current ? autoPick(r.results) : null;
@@ -92,7 +99,7 @@ export default function ConnectFlow(props: {
     // StrictMode runs effects twice in development: never start two connections.
     if (initialized.current) return;
     initialized.current = true;
-    if (host) runSearch();
+    if (searchFirst) runSearch();
     else startConnect(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -140,6 +147,23 @@ export default function ConnectFlow(props: {
         if (host && chosen.current?.type === "provider_ref") {
           api
             .associationConfirm(host.id, chosen.current.provider_id, chosen.current.credential_ref)
+            .then(props.reload)
+            .catch(() => {});
+        }
+        // Remember the chosen entry for this manual connection (only a reference, never the secret).
+        if (profile && chosen.current?.type === "provider_ref") {
+          const c = chosen.current;
+          api
+            .profileSave({
+              id: profile.id,
+              name: profile.name,
+              context_id: profile.context_id,
+              address: profile.address,
+              port: profile.port,
+              username: profile.username,
+              auth: { type: "provider_ref", provider_id: c.provider_id, credential_ref: c.credential_ref },
+              sudo: profile.sudo,
+            })
             .then(props.reload)
             .catch(() => {});
         }
@@ -240,7 +264,7 @@ export default function ConnectFlow(props: {
 
   if (phase === "searching")
     return (
-      <Modal title={`Searching credentials for ${host?.address}`} onClose={props.onDone}>
+      <Modal title={`Searching credentials for ${host?.address ?? profile?.address}`} onClose={props.onDone}>
         <p className="muted">
           Querying {scope === "associated" ? "the password managers where this host is known" : "all allowed password managers"}…
           Your password manager may ask you to approve access.
@@ -248,11 +272,11 @@ export default function ConnectFlow(props: {
       </Modal>
     );
 
-  if (phase === "picking" && search && host) {
+  if (phase === "picking" && search) {
     const total = search.results.reduce((n, r) => n + r.candidates.length, 0);
     const notReady = search.results.filter((r) => !r.complete && !skipped.includes(r.provider_id));
     return (
-      <Modal title={`Connect to ${host.label ?? host.address}`} onClose={props.onDone} wide>
+      <Modal title={`Connect to ${subjectLabel}`} onClose={props.onDone} wide>
         <p className="muted small">
           {search.scope_used === "associated"
             ? "Searched only the managers where this host was found before."
@@ -313,7 +337,7 @@ export default function ConnectFlow(props: {
                       checked={sel}
                       onChange={() => {
                         setSelected({ provider_id: r.provider_id, credential_ref: c.credential_ref });
-                        if (!host.username && c.username) setUsername("");
+                        if (!host?.username && !profile?.username && c.username) setUsername("");
                       }}
                     />
                     <span>
@@ -386,16 +410,14 @@ export default function ConnectFlow(props: {
       <Modal title="Connection failed" onClose={props.onDone}>
         <p className="error">{failure.message}</p>
         <div className="actions">
-          {host && (
-            <button
-              onClick={() => {
-                setScope("all_allowed");
-                runSearch("all_allowed");
-              }}
-            >
-              Search all allowed managers
-            </button>
-          )}
+          <button
+            onClick={() => {
+              setScope("all_allowed");
+              runSearch("all_allowed");
+            }}
+          >
+            Search all allowed managers
+          </button>
           {host && <button onClick={() => runSearch()}>Choose credential</button>}
           <button onClick={props.onDone}>Close</button>
         </div>
