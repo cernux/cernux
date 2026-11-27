@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.4 — 2026-11-27
+* A certificate saved in "Path to the bw executable" is moved automatically to "CA certificate
+  file" (when empty), for existing configurations and when saving.
+
 ## 0.1.3 — 2026-11-27
 * Fix (Windows): paths pasted with quotes ("Copy as path") are cleaned in every path field.
 * A certificate placed in "Path to the bw executable" is rejected with a hint (also for

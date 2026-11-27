@@ -97,8 +97,6 @@ pub fn system_ca_bundle() -> Option<&'static str> {
     .find(|p| std::path::Path::new(p).is_file())
 }
 
-const CERT_EXTENSIONS: &[&str] = &["crt", "cer", "pem", "der", "p7b", "p12", "pfx", "key"];
-
 fn extension(p: &str) -> String {
     std::path::Path::new(p).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
@@ -109,7 +107,7 @@ pub fn check_cli_path(p: &str) -> Result<(), String> {
         return Err("Invalid path to the bw executable.".into());
     }
     let ext = extension(p);
-    if CERT_EXTENSIONS.contains(&ext.as_str()) {
+    if crate::model::is_certificate_path(p) {
         return Err(format!(
             "\"{p}\" is a certificate, not the Bitwarden CLI. Put it in \"CA certificate file\" and leave \"Path to bw executable\" empty (or point it to bw.exe)."
         ));
@@ -239,6 +237,9 @@ fn candidate_from_item(item: &Value) -> Option<Candidate> {
 
 impl BitwardenProvider {
     pub fn new(inst: &ProviderInstance, client_id: Option<Sensitive>, client_secret: Option<Sensitive>, runtime_dir: PathBuf) -> Self {
+        let mut norm = inst.clone();
+        norm.normalize();
+        let inst = &norm;
         BitwardenProvider {
             server_url: inst.server_url.clone().filter(|s| !s.trim().is_empty()),
             cli_path: inst.cli_path.as_deref().and_then(crate::model::clean_path),

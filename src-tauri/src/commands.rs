@@ -797,7 +797,7 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
     main_only(&w)?;
     let name = clean_name(&input.name, "name")?;
     let trim = |o: Option<String>| o.and_then(|x| clean_path(&x));
-    let inst_tmp = ProviderInstance {
+    let mut inst_tmp = ProviderInstance {
         id: input.id.clone().unwrap_or_default(),
         kind: input.kind,
         name,
@@ -808,6 +808,7 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
         ca_cert_path: trim(input.ca_cert_path),
         use_system_ca: input.use_system_ca,
     };
+    inst_tmp.normalize();
     // Static validation through the connector itself.
     crate::providers::build(&inst_tmp, None, &st.runtime_dir())
         .validate_config()
