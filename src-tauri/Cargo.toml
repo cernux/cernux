@@ -1,6 +1,6 @@
 [package]
 name = "ssh-client"
-version = "0.1.12"
+version = "0.1.13"
 description = "Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
 authors = ["SSH Client contributors"]
 license = "Apache-2.0"
@@ -42,6 +42,9 @@ aes = "0.8"
 des = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 md-5 = "0.10"
+# Read legacy encrypted PKCS#8 keys (PBKDF2-HMAC-SHA1, DES-EDE3-CBC) - decryption of existing
+# keys only. Cargo feature unification enables this in the PKCS#8 path used by russh.
+pkcs5 = { version = "0.8", features = ["3des", "sha1-insecure"] }
 
 # SSH: pure-Rust client, ring backend (portable cross-compilation, no cmake/nasm).
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }

@@ -246,7 +246,7 @@ async fn ssh_it_key_file_auth() {
     }
     // Legacy OpenSSL PEM keys (AES-256-CBC, DES-EDE3-CBC, EC): correct passphrase must work.
     if let Ok(dir) = std::env::var("SSHC_PEM_DIR") {
-        for name in ["rsa_pem_aes256", "rsa_pem_des3", "ec_pem_aes256"] {
+        for name in ["rsa_pem_aes256", "rsa_pem_des3", "ec_pem_aes256", "ed_pkcs8_sha1_aes", "ed_pkcs8_sha1_des3"] {
             let path = format!("{dir}/{name}");
             let evs = drive(
                 &h,

@@ -20,7 +20,7 @@ Honest list of what is not done or not verified. Please read before relying on t
 * Bitwarden CLI and OS certificate store: on Windows/macOS, `NODE_USE_SYSTEM_CA` only works if the
   `bw` binary embeds Node.js ≥ 22.19 (undocumented); select the CA PEM file if needed.
 
-* Private keys: PKCS#8 keys encrypted with legacy PBES1 (e.g. `openssl pkcs8 -v1 PBE-SHA1-3DES`) and
+* Private keys: PKCS#8 keys encrypted with PKCS#12 PBE or PBES1 (e.g. `openssl pkcs8 -v1 PBE-SHA1-3DES`) and
   hardware/FIDO keys (`sk-*`) are not supported. Convert with `ssh-keygen -p -f <key>`.
 
 * Bitvise `.tlp` import is experimental (format undocumented, not validated with a real file):
