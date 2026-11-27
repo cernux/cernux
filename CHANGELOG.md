@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.1.2 — 2026-11-27
+* KeePassXC/KeePassNatMsg: entries are now also found when their URL is `ssh://ip:port`,
+  `ip:port`, `http://ip` or the bare IP (KeePassXC requires the port and, with "match URL
+  scheme", the scheme to be equal).
+* Bitwarden CLI: the real reason is shown when `bw` cannot be started (e.g. not executable,
+  folder selected); `bw` is also looked for in ~/.local/bin, npm-global, nvm, Volta, snap,
+  Homebrew and %APPDATA%\npm; a folder can be given as CLI path; `node` next to an
+  npm-installed `bw` is found.
+* Private keys: "wrong passphrase" vs "unsupported key/cipher" are now distinguished for OpenSSH
+  keys; authentication failures say what was rejected, for which user, and which methods the
+  server accepts.
+
 ## 0.1.1 — 2026-11-27
 * Fix: legacy OpenSSL encrypted PEM keys (`Proc-Type: 4,ENCRYPTED`, DEK-Info AES-192/256-CBC,
   DES-EDE3-CBC, RSA and EC) failed even with the correct passphrase; now decrypted with

@@ -6,7 +6,12 @@
    the local socket/pipe server; no browser needs to be selected).
 3. SSH Client → Settings → Password managers → **+ KeePassXC** → **Pair**. KeePassXC shows a
    dialog: approve it and give the connection a name (e.g. "SSH Client laptop").
-4. In each entry used for SSH, set the URL to `ssh://<ip>` (or add an additional URL).
+4. In each entry used for SSH, put the IP in the **URL** field (or an additional URL), e.g.
+   `ssh://<ip>`. Also found: `ssh://<ip>:<port>`, `<ip>:<port>`, `https://<ip>`, `http://<ip>`,
+   bare `<ip>`. The browser protocol only searches URLs: an IP written only in the title,
+   username or notes cannot be found. Entries in a database that is not paired are not
+   returned (pair each open database). Entries marked "never" for the browser integration are
+   hidden by KeePassXC.
 
 KeePassXC may ask you to allow access to matching entries ("Remember" is handled by KeePassXC).
 To revoke: KeePassXC → Database → Database settings → Browser Integration → remove the key;

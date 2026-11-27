@@ -131,6 +131,21 @@ fn host_url(scheme: &str, address: &str) -> String {
     }
 }
 
+/// URL forms tried for a host, most specific convention first.
+pub fn url_variants(address: &str, port: u16) -> Vec<String> {
+    let host = if address.contains(':') { format!("[{address}]") } else { address.to_string() };
+    let mut v = vec![
+        host_url("ssh", address),
+        format!("ssh://{host}:{port}"),
+        host_url("https", address),
+        host_url("http", address),
+        format!("{host}:{port}"),
+        host.clone(),
+    ];
+    v.dedup();
+    v
+}
+
 /// Candidate socket/pipe locations, most specific first.
 fn endpoints(flavor: ProviderKind, override_path: &Option<String>) -> Vec<String> {
     if let Some(p) = override_path.as_ref().filter(|p| !p.trim().is_empty()) {
@@ -443,11 +458,13 @@ impl KeePassProvider {
         self.ensure_associated(inner, true).await?;
         let keys: Vec<Value> = inner.associations.iter().map(|a| json!({"id": a.id, "key": a.id_key})).collect();
         let conn = inner.conn.as_mut().ok_or(KpError::Offline)?;
-        // Recommended convention: entry URL "ssh://<ip>". Fallback to https:// for entries
-        // created by browsers when "match URL scheme" is enabled in KeePassXC.
-        for scheme in ["ssh", "https"] {
+        // KeePassXC matches by URL host; a port in the entry URL must equal the requested
+        // one, and with "match URL scheme" enabled the scheme must match too. Try the forms
+        // people actually store, stopping at the first that returns entries (each request
+        // may show KeePassXC's access dialog only when something matches).
+        for url in url_variants(&query.address, query.port) {
             let mut p = Map::new();
-            p.insert("url".into(), json!(host_url(scheme, &query.address)));
+            p.insert("url".into(), json!(url));
             p.insert("keys".into(), Value::Array(keys.clone()));
             match tokio::time::timeout(T_INTERACTIVE, conn.request("get-logins", p, true)).await {
                 Err(_) => return Err(KpError::Timeout),
@@ -673,6 +690,15 @@ mod tests {
         assert!(matches!(parse_error(&json!({"errorCode":"15","error":"No logins found"})), Some(KpError::Code(15, _))));
         assert!(matches!(parse_error(&json!({"errorCode":1})), Some(KpError::Code(1, _))));
         assert!(parse_error(&json!({"action":"x"})).is_none());
+    }
+
+    #[test]
+    fn url_variants_cover_common_entry_forms() {
+        let v = url_variants("10.0.0.1", 22);
+        for u in ["ssh://10.0.0.1", "ssh://10.0.0.1:22", "https://10.0.0.1", "http://10.0.0.1", "10.0.0.1:22", "10.0.0.1"] {
+            assert!(v.contains(&u.to_string()), "{u}");
+        }
+        assert!(url_variants("2001:db8::1", 2222).contains(&"ssh://[2001:db8::1]:2222".to_string()));
     }
 
     #[test]
