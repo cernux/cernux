@@ -30,6 +30,9 @@ sed -i "0,/\"version\": \"$CUR\"/s//\"version\": \"$NEW\"/" package-lock.json
 if grep -q '^## Unreleased' CHANGELOG.md; then
   sed -i "0,/^## Unreleased\$/s//## Unreleased\n\n## $NEW — $(date -u +%Y-%m-%d)/" CHANGELOG.md
 fi
+# sed -i / mv create new files: give them back to the project owner (e.g. when run as root).
+OWNER="$(stat -c %u "$ROOT"):$(stat -c %g "$ROOT")"
+chown "$OWNER" src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json package.json package-lock.json CHANGELOG.md 2>/dev/null || true
 for f in src-tauri/Cargo.toml src-tauri/tauri.conf.json package.json; do
   grep -q "\"$NEW\"" "$f" || { echo "version not updated in $f" >&2; exit 1; }
 done
