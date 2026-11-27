@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use super::sudo::{self, SudoStatus};
 use super::SudoSignal;
 use crate::error::{AppError, AppResult};
-use crate::model::{now_secs, validate_username, AssociationStatus, CredentialRef, KnownHostKey, SudoSource};
+use crate::model::{now_secs, validate_username, AssociationStatus, CredentialRef, KnownHostKey, LoginKey, SudoSource};
 use crate::providers::{HostQuery, ResolveError};
 use crate::state::AppState;
 
@@ -92,6 +92,8 @@ pub enum ConnectEvent {
     InputRequired { request_id: String, kind: InputKind, label: String },
     KeyboardInteractive { request_id: String, name: String, instructions: String, prompts: Vec<KiPrompt>, can_use_credential: bool },
     ChooseAgentIdentity { request_id: String, identities: Vec<AgentIdentityView> },
+    /// Key-only server and several keys available: choose once (remembered for the host).
+    ChooseLoginKey { request_id: String, keys: Vec<String> },
     Connected { session_id: String, title: String },
     /// `credential_status`: "gone" | "not_matching" lets the UI offer a new search.
     Failed { message: String, credential_status: Option<String> },
@@ -115,6 +117,7 @@ pub enum ConnectResponse {
     Input { value: Option<String> },
     Keyboard { answers: Option<Vec<KiAnswer>> },
     AgentIdentity { index: Option<usize> },
+    LoginKey { index: Option<usize> },
 }
 
 pub struct Ctx {
@@ -248,6 +251,9 @@ struct Plan {
     allowed: Vec<String>,
     /// References already associated with this host (preferred first).
     known_refs: Vec<CredentialRef>,
+    profile_id: Option<String>,
+    /// Key remembered for key-only servers.
+    login_key: Option<LoginKey>,
 }
 
 async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
@@ -335,6 +341,14 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
             allowed: s.allowed_providers(context_id.as_deref()),
             known_refs,
             context_id,
+            profile_id: match &req.target {
+                Target::Profile { profile_id } => Some(profile_id.clone()),
+                _ => None,
+            },
+            login_key: match &req.target {
+                Target::Host { host_id } => s.host(host_id).ok().and_then(|h| h.login_key.clone()),
+                Target::Profile { profile_id } => s.profile(profile_id).ok().and_then(|p| p.login_key.clone()),
+            },
         })
     })
     .await?
@@ -494,6 +508,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         AuthResult::Failure { remaining_methods, .. } => remaining_methods,
     };
     let mut ki_uses_credential = false;
+    let mut used_key_login = false;
 
     if !authed {
         let res: AuthResult = match &plan.credential {
@@ -507,12 +522,17 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                 } else if has(&methods, MethodKind::KeyboardInteractive) {
                     ki_uses_credential = password.is_some();
                     AuthResult::Failure { remaining_methods: methods.clone(), partial_success: true }
+                } else if has(&methods, MethodKind::PublicKey) {
+                    // Key-only server: log in with the host's SSH key; the password-manager
+                    // entry stays available for sudo.
+                    used_key_login = true;
+                    key_login(ctx, &mut handle, &username, &plan, &query).await?
                 } else {
-                    return Err(("The server does not accept password authentication for this user.".into(), None));
+                    return Err(("The server does not accept password or key authentication for this user.".into(), None));
                 }
             }
             CredentialChoice::KeyFile { path, passphrase_ref } => {
-                let key = load_key(ctx, path, &plan, &query, passphrase_ref.as_ref()).await?;
+                let (key, _) = load_key(ctx, path, &plan, &query, passphrase_ref.as_ref()).await?;
                 let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
                 handle
                     .authenticate_publickey(username.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
@@ -534,6 +554,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     }
     if !authed {
         let what = match &plan.credential {
+            _ if used_key_login => "SSH key",
             CredentialChoice::KeyFile { .. } => "private key (decrypted correctly)",
             CredentialChoice::Agent { .. } => "SSH agent key",
             _ => "password",
@@ -662,7 +683,7 @@ async fn load_key(
     plan: &Plan,
     query: &HostQuery,
     remembered: Option<&CredentialRef>,
-) -> Result<russh::keys::PrivateKey, Fail> {
+) -> Result<(russh::keys::PrivateKey, Option<CredentialRef>), Fail> {
     let path = crate::model::clean_path(path).unwrap_or_default();
     let p = std::path::Path::new(&path);
     let meta = std::fs::metadata(p)
@@ -672,7 +693,7 @@ async fn load_key(
     }
     let content = Zeroizing::new(std::fs::read_to_string(p).map_err(|_| ("Cannot read the private key file.".to_string(), None))?);
     let encrypted = match russh::keys::decode_secret_key(&content, None) {
-        Ok(k) => return Ok(k),
+        Ok(k) => return Ok((k, None)),
         Err(e) => key_looks_encrypted(&content, &e),
     };
     if !encrypted {
@@ -681,15 +702,15 @@ async fn load_key(
     // 1) Password managers first.
     ctx.emit(ConnectEvent::Stage { stage: "key_passphrase_lookup".into() });
     if let Some((k, r)) = passphrase_from_vaults(ctx, &content, plan, query, remembered).await {
-        ctx.emit(ConnectEvent::PassphraseFromVault { provider_id: r.provider_id, credential_ref: r.credential_ref });
-        return Ok(k);
+        ctx.emit(ConnectEvent::PassphraseFromVault { provider_id: r.provider_id.clone(), credential_ref: r.credential_ref.clone() });
+        return Ok((k, Some(r)));
     }
     // 2) Ask the user (local decryption only, so a few retries are safe).
     let mut label = "Passphrase for the private key (not found in your unlocked password managers)".to_string();
     for attempt in 1..=3 {
         let pass = ctx.ask_input(InputKind::KeyPassphrase, label.clone()).await.map_err(fail)?;
         match decode_key(&content, &pass) {
-            Ok(k) => return Ok(k),
+            Ok(k) => return Ok((k, None)),
             Err(KeyDecodeError::Unsupported(why)) => {
                 return Err((format!("Cannot use this key: {why}. Convert it with: ssh-keygen -p -f <key> (keeps the passphrase, rewrites it in OpenSSH format)."), None))
             }
@@ -725,6 +746,95 @@ mod key_tests {
         assert!(!key_looks_encrypted("-----BEGIN PRIVATE KEY-----\n", &other));
         assert!(key_looks_encrypted("", &russh::keys::Error::KeyIsEncrypted));
     }
+}
+
+/// Default identity files, in OpenSSH's order of preference among supported types.
+fn default_key_files() -> Vec<String> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let Some(home) = home else { return vec![] };
+    let dir = std::path::PathBuf::from(home).join(".ssh");
+    ["id_ed25519", "id_ecdsa", "id_rsa"]
+        .iter()
+        .map(|n| dir.join(n))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+        .collect()
+}
+
+/// Pick the key for a key-only server: the remembered one, else the only available one,
+/// else ask once. Exactly one key is offered to the server.
+async fn choose_login_key(ctx: &Ctx) -> Result<LoginKey, Fail> {
+    let mut options: Vec<(LoginKey, String)> = default_key_files()
+        .into_iter()
+        .map(|p| (LoginKey::File { path: p.clone(), passphrase_ref: None }, format!("Key file {p}")))
+        .collect();
+    if let Ok(ids) = agent_identities().await {
+        for (_, v) in ids {
+            let label = format!("SSH agent: {} ({}) {}", if v.comment.is_empty() { "key" } else { &v.comment }, v.algorithm, v.fingerprint);
+            options.push((LoginKey::Agent { fingerprint: v.fingerprint }, label));
+        }
+    }
+    match options.len() {
+        0 => Err((
+            "This server only accepts SSH keys, and no key was found (~/.ssh/id_ed25519, id_ecdsa, id_rsa or an SSH agent). \
+             Set the key in the host's Edit dialog."
+                .into(),
+            None,
+        )),
+        1 => Ok(options.remove(0).0),
+        _ => {
+            let labels = options.iter().map(|(_, l)| l.clone()).collect();
+            match ctx.ask(|id| ConnectEvent::ChooseLoginKey { request_id: id, keys: labels }).await.map_err(fail)? {
+                ConnectResponse::LoginKey { index: Some(i) } if i < options.len() => Ok(options.swap_remove(i).0),
+                _ => Err(fail(AppError::Cancelled)),
+            }
+        }
+    }
+}
+
+async fn remember_login_key(app: &AppState, plan: &Plan, key: LoginKey) {
+    let _ = app
+        .mutate(|s| {
+            if let Some(h) = plan.host_id.as_deref().and_then(|id| s.hosts.iter_mut().find(|h| h.id == id)) {
+                h.login_key = Some(key.clone());
+            } else if let Some(p) = plan.profile_id.as_deref().and_then(|id| s.profiles.iter_mut().find(|p| p.id == id)) {
+                p.login_key = Some(key.clone());
+            }
+            Ok(())
+        })
+        .await;
+}
+
+/// Log in with the host's key (file or agent). The key's passphrase is looked up in the
+/// password managers first (same entry as the host, typically).
+async fn key_login(
+    ctx: &Ctx,
+    handle: &mut client::Handle<ClientHandler>,
+    username: &str,
+    plan: &Plan,
+    query: &HostQuery,
+) -> Result<AuthResult, Fail> {
+    ctx.emit(ConnectEvent::Stage { stage: "key_login".into() });
+    let choice = match &plan.login_key {
+        Some(k) => k.clone(),
+        None => choose_login_key(ctx).await?,
+    };
+    let (res, to_remember) = match &choice {
+        LoginKey::File { path, passphrase_ref } => {
+            let (key, used) = load_key(ctx, path, plan, query, passphrase_ref.as_ref()).await?;
+            let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
+            let r = handle
+                .authenticate_publickey(username.to_string(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+                .await
+                .map_err(|e| (format!("Authentication error: {e}"), None))?;
+            (r, LoginKey::File { path: path.clone(), passphrase_ref: used.or_else(|| passphrase_ref.clone()) })
+        }
+        LoginKey::Agent { fingerprint } => (agent_auth(ctx, handle, username, Some(fingerprint)).await?, choice.clone()),
+    };
+    if res.success() && plan.login_key.as_ref() != Some(&to_remember) {
+        remember_login_key(&ctx.app, plan, to_remember).await;
+    }
+    Ok(res)
 }
 
 type DynAgent = russh::keys::agent::client::AgentClient<Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>>;

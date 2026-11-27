@@ -29,13 +29,14 @@ export interface FlowSpec {
 
 type Prompt = Extract<
   ConnectEvent,
-  { type: "host_key_unknown" | "input_required" | "keyboard_interactive" | "choose_agent_identity" }
+  { type: "host_key_unknown" | "input_required" | "keyboard_interactive" | "choose_agent_identity" | "choose_login_key" }
 >;
 
 const STAGES: Record<string, string> = {
   connecting: "Connecting and verifying the server identity…",
   fetching_credential: "Fetching the credential from the password manager…",
   key_passphrase_lookup: "Looking for the key passphrase in your password managers…",
+  key_login: "The server only accepts SSH keys: logging in with your key…",
   authenticating: "Authenticating…",
   opening_shell: "Opening terminal…",
 };
@@ -65,6 +66,7 @@ export default function ConnectFlow(props: {
   const [username, setUsername] = useState(host?.username ?? profile?.username ?? "");
   const [asRoot, setAsRoot] = useState(spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot));
   const [sudoSrc, setSudoSrc] = useState<SudoSource>(host?.sudo.source ?? spec.profile?.sudo.source ?? { type: "same_password" });
+  const [rememberSudo, setRememberSudo] = useState(true);
   const [unlockPw, setUnlockPw] = useState<Record<string, string>>({});
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [stage, setStage] = useState<string>("connecting");
@@ -73,6 +75,14 @@ export default function ConnectFlow(props: {
   const [failure, setFailure] = useState<{ message: string; credential_status: string | null } | null>(null);
   const [connected, setConnected] = useState(false);
   const connectId = useRef<string | null>(null);
+  // Latest dialog choices, read from the event callback.
+  const rememberSudoRef = useRef(rememberSudo);
+  const asRootRef = useRef(asRoot);
+  const sudoSrcRef = useRef(sudoSrc);
+  const pickedRef = useRef(false);
+  rememberSudoRef.current = rememberSudo;
+  asRootRef.current = asRoot;
+  sudoSrcRef.current = sudoSrc;
   const chosen = useRef<CredentialChoice | null>(null);
   const started = useRef(false);
 
@@ -138,6 +148,7 @@ export default function ConnectFlow(props: {
       case "input_required":
       case "keyboard_interactive":
       case "choose_agent_identity":
+      case "choose_login_key":
         setPrompt(ev);
         break;
       case "host_key_changed":
@@ -146,6 +157,10 @@ export default function ConnectFlow(props: {
       case "connected":
         setConnected(true);
         props.onConnected(ev.session_id, ev.title);
+        // Remember the explicit sudo choice made in this dialog for the host.
+        if (host && rememberSudoRef.current && pickedRef.current && (asRootRef.current !== host.sudo.enabled || asRootRef.current)) {
+          api.hostSetSudo(host.id, { enabled: asRootRef.current, source: sudoSrcRef.current }).then(props.reload).catch(() => {});
+        }
         if (host && chosen.current?.type === "provider_ref") {
           api
             .associationConfirm(host.id, chosen.current.provider_id, chosen.current.credential_ref)
@@ -264,6 +279,16 @@ export default function ConnectFlow(props: {
               <b>{i.comment || "(no comment)"}</b> <span className="mono">{i.algorithm}</span>
               <br />
               <span className="mono small">{i.fingerprint}</span>
+            </button>
+          ))}
+        </Modal>
+      )}
+      {prompt?.type === "choose_login_key" && (
+        <Modal title="This server only accepts SSH keys" onClose={() => respond({ type: "login_key", index: null })}>
+          <p>Choose the key to log in with. It is remembered for this host; the password-manager entry is still used for sudo.</p>
+          {prompt.keys.map((k, n) => (
+            <button key={k} className="list-item mono small" onClick={() => respond({ type: "login_key", index: n })}>
+              {k}
             </button>
           ))}
         </Modal>
@@ -394,9 +419,21 @@ export default function ConnectFlow(props: {
               <option value="manual">ask me for the sudo password</option>
             </select>
           )}
+          {host && (asRoot || host.sudo.enabled) && (
+            <label className="check small">
+              <input type="checkbox" checked={rememberSudo} onChange={(e) => setRememberSudo(e.target.checked)} /> Remember for this host
+            </label>
+          )}
         </div>
         <div className="actions">
-          <button className="primary" disabled={!selected} onClick={() => selected && startConnect({ type: "provider_ref", ...selected })}>
+          <button
+            className="primary"
+            disabled={!selected}
+            onClick={() => {
+              pickedRef.current = true;
+              if (selected) startConnect({ type: "provider_ref", ...selected });
+            }}
+          >
             Connect
           </button>
           {search.scope_used === "associated" && (
@@ -409,12 +446,15 @@ export default function ConnectFlow(props: {
               Search all allowed managers
             </button>
           )}
-          <button onClick={() => startConnect({ type: "ask_password" })}>Type password</button>
-          <button onClick={() => startConnect({ type: "agent", fingerprint: null })}>SSH agent</button>
+          <button onClick={() => ((pickedRef.current = true), startConnect({ type: "ask_password" }))}>Type password</button>
+          <button onClick={() => ((pickedRef.current = true), startConnect({ type: "agent", fingerprint: null }))}>SSH agent</button>
           <button
             onClick={async () => {
               const p = await open({ multiple: false, directory: false, title: "Select private key" });
-              if (typeof p === "string") startConnect({ type: "key_file", path: p });
+              if (typeof p === "string") {
+                pickedRef.current = true;
+                startConnect({ type: "key_file", path: p });
+              }
             }}
           >
             Key file…

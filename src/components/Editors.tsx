@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
-import type { AgentIdentityView, Host, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig } from "../types";
+import type { AgentIdentityView, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig } from "../types";
 import { Field, Modal, StateBadge } from "./ui";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
@@ -27,6 +27,71 @@ function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => voi
   );
 }
 
+/** SSH key used when the server only accepts keys (the password-manager entry is then used for sudo). */
+function LoginKeyField(props: { value: LoginKey | null; onChange: (v: LoginKey | null) => void; state: StateView; toast: ToastFn }) {
+  const [ids, setIds] = useState<AgentIdentityView[] | null>(null);
+  const v = props.value;
+  const providerName = (id: string) => props.state.providers.find((p) => p.id === id)?.name ?? "a password manager";
+  return (
+    <div className="provider-block">
+      <b className="small">SSH key for key-only servers</b>
+      <div className="small">
+        {!v && "Automatic: your default key (~/.ssh/id_ed25519, id_ecdsa, id_rsa) or SSH agent key; asked once if there are several."}
+        {v?.type === "file" && (
+          <>
+            Key file <span className="mono">{v.path}</span>
+            {v.passphrase_ref && ` · passphrase from ${providerName(v.passphrase_ref.provider_id)}`}
+          </>
+        )}
+        {v?.type === "agent" && (
+          <>
+            SSH agent key <span className="mono">{v.fingerprint}</span>
+          </>
+        )}
+      </div>
+      <div className="provider-actions">
+        <button
+          onClick={async () => {
+            const f = await open({ multiple: false, directory: false, title: "Select private key" });
+            if (typeof f === "string") props.onChange({ type: "file", path: f, passphrase_ref: null });
+          }}
+        >
+          Key file…
+        </button>
+        <button
+          onClick={async () => {
+            try {
+              setIds(await api.agentIdentities());
+            } catch (e) {
+              props.toast("error", errorMessage(e));
+            }
+          }}
+        >
+          SSH agent key…
+        </button>
+        {v && (
+          <button className="link" onClick={() => props.onChange(null)}>
+            Automatic (forget)
+          </button>
+        )}
+      </div>
+      {ids && (
+        <select
+          value={v?.type === "agent" ? v.fingerprint : ""}
+          onChange={(e) => e.target.value && props.onChange({ type: "agent", fingerprint: e.target.value })}
+        >
+          <option value="">Choose an agent key…</option>
+          {ids.map((i) => (
+            <option key={i.fingerprint} value={i.fingerprint}>
+              {i.comment || i.algorithm} — {i.fingerprint}
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+}
+
 export function HostEditor(props: { host: Host; state: StateView; onClose: () => void; toast: ToastFn }) {
   const h = props.host;
   const [port, setPort] = useState(String(h.port));
@@ -34,6 +99,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
   const [label, setLabel] = useState(h.label ?? "");
   const [username, setUsername] = useState(h.username ?? "");
   const [sudo, setSudo] = useState<SudoConfig>(h.sudo);
+  const [loginKey, setLoginKey] = useState<LoginKey | null>(h.login_key ?? null);
   const providerName = (id: string) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)";
 
   const save = async () => {
@@ -44,6 +110,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
         label: label || null,
         username: username || null,
         sudo,
+        login_key: JSON.stringify(loginKey) === JSON.stringify(h.login_key ?? null) ? undefined : loginKey,
       });
       props.onClose();
     } catch (e) {
@@ -70,6 +137,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
         </Field>
       </div>
       <SudoEditor value={sudo} onChange={setSudo} allowSame />
+      <LoginKeyField value={loginKey} onChange={setLoginKey} state={props.state} toast={props.toast} />
       <h3>Where credentials were found</h3>
       {h.associations.length === 0 && <p className="muted small">Never searched. Only references are stored, never passwords.</p>}
       <ul className="small">
@@ -99,6 +167,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
   const [username, setUsername] = useState(p?.username ?? "");
   const [auth, setAuth] = useState<ProfileAuth>(p?.auth ?? { type: "search" });
   const [sudo, setSudo] = useState<SudoConfig>(p?.sudo ?? { enabled: false, source: { type: "same_password" } });
+  const [loginKey, setLoginKey] = useState<LoginKey | null>(p?.login_key ?? null);
   const [identities, setIdentities] = useState<AgentIdentityView[] | null>(null);
   const [found, setFound] = useState<ProviderResult[] | null>(null);
 
@@ -113,6 +182,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         username,
         auth,
         sudo,
+        login_key: JSON.stringify(loginKey) === JSON.stringify(p?.login_key ?? null) ? undefined : loginKey,
       });
       props.onClose();
     } catch (e) {
@@ -278,7 +348,14 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
           )}
         </div>
       )}
-      <SudoEditor value={sudo} onChange={setSudo} allowSame={auth.type === "ask_password" || auth.type === "provider_ref"} />
+      {(auth.type === "search" || auth.type === "provider_ref" || auth.type === "ask_password") && (
+        <LoginKeyField value={loginKey} onChange={setLoginKey} state={st} toast={props.toast} />
+      )}
+      <SudoEditor
+        value={sudo}
+        onChange={setSudo}
+        allowSame={auth.type === "ask_password" || auth.type === "provider_ref" || auth.type === "search"}
+      />
       <div className="actions">
         <button
           className="primary"

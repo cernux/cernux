@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.1.5 — 2026-11-27
+* Key-only servers: when the chosen password-manager entry cannot be used for login because the
+  server only accepts keys, the app logs in with the host's SSH key (remembered; first time:
+  default ~/.ssh key or agent key, asked once if several) and keeps the entry's password for
+  sudo. The key passphrase is looked up in the password managers too. Fully automatic afterwards.
+* "Remember for this host" for the sudo choice in the connection dialog; per-host/per-connection
+  "SSH key for key-only servers" setting in the editors.
+
 ## 0.1.4 — 2026-11-27
 * A certificate saved in "Path to the bw executable" is moved automatically to "CA certificate
   file" (when empty), for existing configurations and when saving.

@@ -4,9 +4,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
  && rm -rf /var/lib/apt/lists/* \
  && useradd -m -s /bin/bash alice && echo 'alice:alice-pass-123' | chpasswd \
  && useradd -m -s /bin/bash bob && echo 'bob:bob-pass-123' | chpasswd \
+ && useradd -m -s /bin/bash carol && echo 'carol:carol-pass-123' | chpasswd \
  && echo 'alice ALL=(ALL) ALL' > /etc/sudoers.d/alice \
  && echo 'bob ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/bob \
+ && echo 'carol ALL=(ALL) ALL' > /etc/sudoers.d/carol \
  && chmod 0440 /etc/sudoers.d/* && mkdir -p /run/sshd
-CMD ["/usr/sbin/sshd", "-D", "-e", "-p", "2222", "-o", "ListenAddress=127.0.0.1", \
-     "-o", "PasswordAuthentication=yes", "-o", "KbdInteractiveAuthentication=no", \
-     "-o", "PermitRootLogin=no", "-o", "StrictModes=no", "-o", "AuthorizedKeysFile=/keys/%u.pub"]
+# carol: key-only login (password disabled for SSH), password still needed for sudo.
+RUN printf '%s\n' 'Port 2222' 'ListenAddress 127.0.0.1' 'UsePAM yes' 'PasswordAuthentication yes' \
+      'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'StrictModes no' \
+      'AuthorizedKeysFile /keys/%u.pub' 'Match User carol' '    PasswordAuthentication no' > /etc/ssh/test_sshd_config
+CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/test_sshd_config"]

@@ -13,6 +13,7 @@ const host = (over: Partial<Host>): Host => ({
   associations: [],
   preferred_reference: null,
   sudo: { enabled: false, source: { type: "same_password" } },
+  login_key: null,
   ...over,
 });
 
