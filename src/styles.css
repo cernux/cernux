@@ -83,6 +83,9 @@ h3 { font-size: 14px; margin: 16px 0 6px; }
 .tabs { display: flex; gap: 2px; background: var(--panel); border-bottom: 1px solid var(--border); min-height: 34px; overflow-x: auto; }
 .tab { display: flex; align-items: center; gap: 4px; padding: 6px 10px; cursor: pointer; border-right: 1px solid var(--border); white-space: nowrap; }
 .tab.active { background: var(--term); color: #d6dde6; }
+button.icon.info { font-weight: 700; font-family: Georgia, serif; font-style: italic; border: 1px solid currentColor; border-radius: 50%; width: 16px; height: 16px; line-height: 13px; padding: 0; font-size: 11px; }
+table.details th { width: 140px; color: var(--muted); font-weight: normal; }
+table.details td { word-break: break-word; }
 .term-area { flex: 1; position: relative; background: var(--term); min-height: 0; }
 .terminal { position: absolute; inset: 0; padding: 4px; }
 .detached { display: flex; flex-direction: column; height: 100%; }

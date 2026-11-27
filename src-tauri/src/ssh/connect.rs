@@ -94,7 +94,7 @@ pub enum ConnectEvent {
     ChooseAgentIdentity { request_id: String, identities: Vec<AgentIdentityView> },
     /// Key-only server and several keys available: choose once (remembered for the host).
     ChooseLoginKey { request_id: String, keys: Vec<String> },
-    Connected { session_id: String, title: String },
+    Connected { session_id: String, title: String, summary: super::ConnSummary },
     /// `credential_status`: "gone" | "not_matching" lets the UI offer a new search.
     Failed { message: String, credential_status: Option<String> },
     Sudo { status: SudoStatus, message: String },
@@ -451,6 +451,11 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         (Ok(_), HostKeyOutcome::Pending) => return Err(("Host key was not verified.".into(), None)),
     };
     let accepted = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let host_key_desc = match (&accepted, &plan.known) {
+        (HostKeyOutcome::Accepted(k), _) => format!("{} {} (confirmed by you now)", k.algorithm, k.fingerprint),
+        (_, Some(k)) => format!("{} {} (trusted since {})", k.algorithm, k.fingerprint, fmt_date(k.added_at)),
+        _ => "verified".into(),
+    };
     if let HostKeyOutcome::Accepted(k) = accepted {
         app.mutate(|s| {
             s.known_hosts.retain(|x| !(x.scope == k.scope && x.host == k.host && x.port == k.port));
@@ -465,6 +470,8 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     // ---- 2. Obtain the credential now (never cached between connections)
     let mut username = plan.username.clone();
     let mut password: Option<Zeroizing<String>> = None;
+    // For the connection summary (display only).
+    let mut cred_from: Option<String> = None;
     let query = HostQuery { address: plan.address.clone(), port: plan.port };
     if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
         ctx.emit(ConnectEvent::Stage { stage: "fetching_credential".into() });
@@ -474,6 +481,11 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                 if username.is_none() {
                     username = r.username.clone();
                 }
+                let pname = provider_name(&app, provider_id).await;
+                cred_from = Some(match &r.title {
+                    Some(t) => format!("{pname} entry \u{201c}{t}\u{201d}"),
+                    None => format!("{pname} entry"),
+                });
                 password = Some(r.password);
             }
             Err(e) => {
@@ -509,6 +521,8 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     };
     let mut ki_uses_credential = false;
     let mut used_key_login = false;
+    let mut login_desc = if authed { "No authentication required by the server".to_string() } else { String::new() };
+    let mut detail: Option<String> = None;
 
     if !authed {
         let res: AuthResult = match &plan.credential {
@@ -517,29 +531,61 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                     password = Some(ctx.ask_input(InputKind::Password, format!("Password for {username}@{}", plan.address)).await.map_err(fail)?);
                 }
                 if has(&methods, MethodKind::Password) {
+                    login_desc = match &cred_from {
+                        Some(f) => format!("Password from {f}"),
+                        None => "Password typed by you".into(),
+                    };
                     let pw = password.as_ref().map(|p| p.as_str().to_string()).unwrap_or_default();
                     handle.authenticate_password(username.clone(), pw).await.map_err(|e| (format!("Authentication error: {e}"), None))?
                 } else if has(&methods, MethodKind::KeyboardInteractive) {
+                    login_desc = "Keyboard-interactive (server questions answered by you)".into();
                     ki_uses_credential = password.is_some();
                     AuthResult::Failure { remaining_methods: methods.clone(), partial_success: true }
                 } else if has(&methods, MethodKind::PublicKey) {
                     // Key-only server: log in with the host's SSH key; the password-manager
                     // entry stays available for sudo.
                     used_key_login = true;
-                    key_login(ctx, &mut handle, &username, &plan, &query).await?
+                    let (r, key) = key_login(ctx, &mut handle, &username, &plan, &query).await?;
+                    match &key {
+                        LoginKey::File { path, passphrase_ref } => {
+                            login_desc = format!("SSH key {path} (the server accepts keys only)");
+                            if let Some(pr) = passphrase_ref {
+                                detail = Some(format!("Key passphrase from {}", provider_name(&app, &pr.provider_id).await));
+                            }
+                        }
+                        LoginKey::Agent { fingerprint } => login_desc = format!("SSH agent key {fingerprint} (the server accepts keys only)"),
+                    }
+                    if let Some(f) = &cred_from {
+                        let note = format!("Password from {f} kept for sudo");
+                        detail = Some(match detail.take() {
+                            Some(d) => format!("{d}; {note}"),
+                            None => note,
+                        });
+                    }
+                    r
                 } else {
                     return Err(("The server does not accept password or key authentication for this user.".into(), None));
                 }
             }
             CredentialChoice::KeyFile { path, passphrase_ref } => {
-                let (key, _) = load_key(ctx, path, &plan, &query, passphrase_ref.as_ref()).await?;
+                let (key, used) = load_key(ctx, path, &plan, &query, passphrase_ref.as_ref()).await?;
+                login_desc = format!("SSH key {path}");
+                if let Some(pr) = used.as_ref().or(passphrase_ref.as_ref()) {
+                    detail = Some(format!("Key passphrase from {}", provider_name(&app, &pr.provider_id).await));
+                }
                 let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
                 handle
                     .authenticate_publickey(username.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
                     .await
                     .map_err(|e| (format!("Authentication error: {e}"), None))?
             }
-            CredentialChoice::Agent { fingerprint } => agent_auth(ctx, &mut handle, &username, fingerprint.as_deref()).await?,
+            CredentialChoice::Agent { fingerprint } => {
+                login_desc = match fingerprint {
+                    Some(f) => format!("SSH agent key {f}"),
+                    None => "SSH agent key".into(),
+                };
+                agent_auth(ctx, &mut handle, &username, fingerprint.as_deref()).await?
+            }
         };
         match res {
             AuthResult::Success => authed = true,
@@ -547,6 +593,9 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                 // Continue only into keyboard-interactive (MFA / KI-only servers), answered by the user.
                 if (partial_success || ki_uses_credential) && has(&remaining_methods, MethodKind::KeyboardInteractive) {
                     authed = keyboard_interactive(ctx, &mut handle, &username, password.as_ref()).await?;
+                    if authed && partial_success && !login_desc.starts_with("Keyboard") {
+                        login_desc.push_str(" + keyboard-interactive (MFA)");
+                    }
                 }
                 methods = remaining_methods;
             }
@@ -583,8 +632,18 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     channel.request_shell(false).await.map_err(|e| (format!("Shell request failed: {e}"), None))?;
     let (read, write) = channel.split();
     let title = format!("{}@{}", username, plan.title);
-    let session = app.sessions.register(title.clone(), handle, read, write);
-    ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title });
+    let summary = super::ConnSummary {
+        user: username.clone(),
+        address: plan.address.clone(),
+        port: plan.port,
+        login: login_desc,
+        detail,
+        host_key: host_key_desc,
+        sudo: None,
+        connected_at: now_secs(),
+    };
+    let session = app.sessions.register(title.clone(), summary, handle, read, write);
+    ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title, summary: session.summary() });
     let _ = plan.context_id;
 
     // ---- 5. Optional sudo (opt-in)
@@ -813,7 +872,7 @@ async fn key_login(
     username: &str,
     plan: &Plan,
     query: &HostQuery,
-) -> Result<AuthResult, Fail> {
+) -> Result<(AuthResult, LoginKey), Fail> {
     ctx.emit(ConnectEvent::Stage { stage: "key_login".into() });
     let choice = match &plan.login_key {
         Some(k) => k.clone(),
@@ -832,9 +891,36 @@ async fn key_login(
         LoginKey::Agent { fingerprint } => (agent_auth(ctx, handle, username, Some(fingerprint)).await?, choice.clone()),
     };
     if res.success() && plan.login_key.as_ref() != Some(&to_remember) {
-        remember_login_key(&ctx.app, plan, to_remember).await;
+        remember_login_key(&ctx.app, plan, to_remember.clone()).await;
     }
-    Ok(res)
+    Ok((res, to_remember))
+}
+
+/// YYYY-MM-DD (UTC) from Unix seconds (civil-from-days, Howard Hinnant).
+fn fmt_date(secs: u64) -> String {
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+async fn provider_name(app: &AppState, id: &str) -> String {
+    app.read(|s| s.provider(id).map(|p| p.name.clone())).await.ok().flatten().unwrap_or_else(|| "password manager".into())
+}
+
+#[cfg(test)]
+mod summary_tests {
+    #[test]
+    fn date_format() {
+        assert_eq!(super::fmt_date(0), "1970-01-01");
+        assert_eq!(super::fmt_date(1_795_737_600), "2026-11-27");
+    }
 }
 
 type DynAgent = russh::keys::agent::client::AgentClient<Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>>;
@@ -971,13 +1057,23 @@ async fn run_sudo(
     let p = sudo::plan();
     let (tx, mut rx) = mpsc::unbounded_channel();
     session.set_sudo_watch(Some(super::SudoWatch::new(p.prompt_marker.clone(), p.ok_marker.clone(), tx)));
-    // Give the remote shell a moment to start before typing.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Wait until the shell is ready (login banner/MOTD finished) so nothing legitimate is hidden.
+    session.wait_quiet(Duration::from_millis(350), Duration::from_secs(4)).await;
+    // The exchange (typed command, sudo prompt, confirmation marker) is retained and, on success,
+    // removed from the display; on failure it is shown unchanged.
+    session.start_hold();
+    let unlocked = || ctx.app.sessions.unlocked();
     if session.send(p.command.as_bytes()).await.is_err() {
         session.set_sudo_watch(None);
+        session.release_hold(None, b"", unlocked());
         emit(SudoStatus::Failed, "Could not send the sudo command.");
         return;
     }
+    let src_desc = match src {
+        SudoSource::SamePassword => "password of the login credential".to_string(),
+        SudoSource::Manual => "password typed by you".to_string(),
+        SudoSource::ProviderRef { provider_id, .. } => format!("password from {}", provider_name(&ctx.app, provider_id).await),
+    };
     emit(SudoStatus::Started, "Elevating with sudo...");
     let deadline = tokio::time::Instant::now() + SUDO_TIMEOUT;
     let mut sent = false;
@@ -985,15 +1081,26 @@ async fn run_sudo(
         let sig = tokio::time::timeout_at(deadline, rx.recv()).await;
         match sig {
             Err(_) | Ok(None) => {
+                session.release_hold(None, b"", unlocked());
+                session.set_sudo_summary("sudo -i requested but not confirmed".into());
                 emit(SudoStatus::NotConfirmed, "sudo was not confirmed. Nothing else will be sent automatically.");
                 break;
             }
             Ok(Some(SudoSignal::Confirmed)) => {
+                // Hide the exchange: clear the user's prompt line; the root prompt follows.
+                session.release_hold(Some(&p.ok_marker), b"\r\x1b[2K", unlocked());
+                session.set_sudo_summary(if sent {
+                    format!("Elevated with sudo -i ({src_desc}, sent once)")
+                } else {
+                    "Elevated with sudo -i (no password needed)".into()
+                });
                 emit(SudoStatus::Elevated, "sudo accepted; root shell started (sudo -i).");
                 break;
             }
             Ok(Some(SudoSignal::PromptSeen)) if sent => {
                 // Second prompt => the password was rejected. Never retry automatically.
+                session.release_hold(None, b"", unlocked());
+                session.set_sudo_summary(format!("sudo rejected the {src_desc}"));
                 emit(SudoStatus::Rejected, "sudo rejected the password. You can type it manually in the terminal.");
                 break;
             }
@@ -1017,6 +1124,7 @@ async fn run_sudo(
                         line.extend_from_slice(pw.as_bytes());
                         line.push(b'\n');
                         if session.send(&line).await.is_err() {
+                            session.release_hold(None, b"", unlocked());
                             emit(SudoStatus::Failed, "The session closed.");
                             break;
                         }
@@ -1024,6 +1132,7 @@ async fn run_sudo(
                         emit(SudoStatus::PasswordSent, "sudo password sent once.");
                     }
                     Err((st, m)) => {
+                        session.release_hold(None, b"", unlocked());
                         emit(st, &m);
                         break;
                     }
@@ -1032,6 +1141,7 @@ async fn run_sudo(
         }
     }
     session.set_sudo_watch(None);
+    session.release_hold(None, b"", unlocked());
     drop(same_password);
 }
 

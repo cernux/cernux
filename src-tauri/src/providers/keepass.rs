@@ -639,7 +639,7 @@ impl CredentialProvider for KeePassProvider {
         let res = match found {
             Some(e) => {
                 let password = Zeroizing::new(e.get("password").and_then(|p| p.as_str()).unwrap_or("").to_string());
-                Ok(Resolved { username: entry_str(e, "login"), password })
+                Ok(Resolved { username: entry_str(e, "login"), password, title: entry_str(e, "name") })
             }
             // Not returned for this host: moved, deleted or access denied - cannot tell apart,
             // so never mark it stale here.

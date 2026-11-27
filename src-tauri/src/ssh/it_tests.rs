@@ -145,6 +145,14 @@ async fn ssh_it_password_hostkey_and_sudo() {
     let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
     assert!(out.contains("UID=0"), "{out}");
     assert!(!out.contains("alice-pass-123"), "password must never be echoed");
+    // The sudo exchange (command, prompt, marker) is hidden after success.
+    assert!(!out.contains("SSHC"), "sudo exchange must not be displayed: {out}");
+    let sum = &evs.iter().find(|e| e["type"] == "connected").unwrap()["summary"];
+    assert_eq!(sum["user"], "alice");
+    assert!(sum["login"].as_str().unwrap().contains("typed by you"), "{sum}");
+    assert!(sum["host_key"].as_str().unwrap().contains("confirmed by you now"), "{sum}");
+    let info = h.app.sessions.list().into_iter().find(|s| s.id == sid).unwrap();
+    assert!(info.summary.sudo.as_deref().unwrap_or("").starts_with("Elevated"), "{:?}", info.summary);
     // Known host persisted; second connection does not prompt.
     let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![("password", Some("alice-pass-123".into()))], false).await;
     assert!(!has(&evs, "host_key_unknown"));
@@ -280,7 +288,7 @@ impl crate::providers::CredentialProvider for TestVault {
             "carol-entry" => ("carol", "carol-pass-123"),
             _ => ("alice", "unrelated"),
         };
-        Ok(crate::providers::Resolved { username: Some(user.into()), password: zeroize::Zeroizing::new(pw.into()) })
+        Ok(crate::providers::Resolved { username: Some(user.into()), password: zeroize::Zeroizing::new(pw.into()), title: Some(r.into()) })
     }
     async fn lock(&self) {}
 }
@@ -360,6 +368,11 @@ async fn ssh_it_key_only_login_with_entry_password_for_sudo() {
     let sid = evs.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
     let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
     assert!(out.contains("UID=0"), "{out}");
+    assert!(!out.contains("SSHC"), "{out}");
+    let sum = &evs.iter().find(|e| e["type"] == "connected").unwrap()["summary"];
+    assert!(sum["login"].as_str().unwrap().contains("SSH key"), "{sum}");
+    let det = sum["detail"].as_str().unwrap_or("");
+    assert!(det.contains("Key passphrase from test vault") && det.contains("kept for sudo"), "{sum}");
     let key = h.app.read(|s| s.hosts[0].login_key.clone()).await.unwrap();
     assert!(matches!(key, Some(crate::model::LoginKey::File { ref passphrase_ref, .. }) if passphrase_ref.as_ref().is_some_and(|r| r.credential_ref == "key-entry")), "{key:?}");
     // Second time: still fully automatic.

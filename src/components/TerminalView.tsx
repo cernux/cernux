@@ -6,8 +6,10 @@ import { api } from "../api";
 
 /**
  * Terminal view attached to a backend-owned session.
- * Security: no clipboard (OSC 52) addon, links (OSC 8) are never opened, no web-links
- * addon, copy/paste only on explicit user shortcut (Ctrl+Shift+C / Ctrl+Shift+V).
+ * Security: no clipboard (OSC 52) addon (the remote side can never write the clipboard), links
+ * (OSC 8) are never opened, no web-links addon. Clipboard access only on user actions:
+ * selecting text copies it; right-click or Ctrl+Shift+V pastes (bracketed paste when the shell
+ * supports it); Ctrl+Shift+C copies.
  */
 export default function TerminalView(props: {
   sessionId: string;
@@ -27,6 +29,7 @@ export default function TerminalView(props: {
       fontSize: 13,
       allowProposedApi: false,
       linkHandler: { activate: () => {} },
+      rightClickSelectsWord: false,
       theme: { background: "#0d1117", foreground: "#d1d7e0", cursor: "#6cb6ff", selectionBackground: "#2d4f7c" },
     });
     const fit = new FitAddon();
@@ -50,6 +53,28 @@ export default function TerminalView(props: {
       }
       return true;
     });
+
+    // Select to copy (PuTTY-style).
+    let copyTimer: number | undefined;
+    const onSel = term.onSelectionChange(() => {
+      window.clearTimeout(copyTimer);
+      copyTimer = window.setTimeout(() => {
+        const sel = term.getSelection();
+        if (sel) writeText(sel).catch(() => {});
+      }, 150);
+    });
+    // Right-click pastes.
+    const onContext = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      readText()
+        .then((txt) => {
+          if (txt) term.paste(txt);
+          term.focus();
+        })
+        .catch(() => {});
+    };
+    host.current!.addEventListener("contextmenu", onContext);
 
     const onData = term.onData((d) => {
       api.sessionInput(props.sessionId, d).catch(() => {});
@@ -78,8 +103,12 @@ export default function TerminalView(props: {
       }
     });
     ro.observe(host.current!);
+    const hostEl = host.current!;
     return () => {
       ro.disconnect();
+      window.clearTimeout(copyTimer);
+      onSel.dispose();
+      hostEl.removeEventListener("contextmenu", onContext);
       onData.dispose();
       onResize.dispose();
       term.dispose();
