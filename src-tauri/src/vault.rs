@@ -330,8 +330,9 @@ impl Unlocked {
         atomic_write(&self.path, &bytes)
     }
 
-    /// Change the master password (spec §7.3, A04): verify current, new salt + KEK,
-    /// re-wrap the same DEK with a new nonce, atomic write.
+    /// Change the master password (spec §7.3, A04): verify current, new salt + KEK, and a NEW
+    /// data key (so someone who knew the old password and kept an old copy of the file cannot
+    /// decrypt future versions); the state is re-encrypted; atomic write.
     pub fn change_password(&mut self, current: &str, new: &str) -> AppResult<()> {
         check_new_password(new)?;
         let on_disk = Self::read_header(&self.path)?;
@@ -339,12 +340,19 @@ impl Unlocked {
         if dek.as_ref() != self.dek.as_ref() {
             return Err(AppError::Integrity);
         }
-        let mut h = Self::wrap_header(new, &self.dek, KDF_DEFAULT, self.header.vault_id.clone())?;
-        h.state_nonce = self.header.state_nonce.clone();
-        h.state_ciphertext = self.header.state_ciphertext.clone();
-        self.header = h;
-        // Re-seal state too so the file is fully rewritten under the new header AAD.
-        self.save()
+        let dek = Zeroizing::new(rand_bytes::<32>());
+        let h = Self::wrap_header(new, &dek, KDF_DEFAULT, self.header.vault_id.clone())?;
+        let old = (std::mem::replace(&mut self.header, h), std::mem::replace(&mut self.dek, dek));
+        let old_key = std::mem::replace(&mut self.state_key, derive_state_key(&self.dek, &self.header.vault_id));
+        // Re-seal the state under the new key and header; on failure keep the previous keys
+        // (the file on disk is unchanged: atomic write).
+        if let Err(e) = self.save() {
+            self.header = old.0;
+            self.dek = old.1;
+            self.state_key = old_key;
+            return Err(e);
+        }
+        Ok(())
     }
 }
 
@@ -433,10 +441,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut u = Unlocked::create_with_params(d.path(), PW, FAST).unwrap();
         assert!(u.change_password("wrong wrong wrong", "new passphrase 123").is_err());
+        u.state.settings.default_port = 2299;
+        u.save().unwrap();
+        let old_dek = *u.dek;
         u.change_password(PW, "new passphrase 123").unwrap();
+        assert_ne!(old_dek, *u.dek, "the data key is rotated");
         drop(u);
         assert!(Unlocked::unlock(d.path(), PW).is_err());
-        Unlocked::unlock(d.path(), "new passphrase 123").unwrap();
+        let u = Unlocked::unlock(d.path(), "new passphrase 123").unwrap();
+        assert_eq!(u.state.settings.default_port, 2299, "state kept");
     }
 
     #[test]

@@ -169,8 +169,10 @@ export const api = {
   windowDetach: (sessionId: string, title: string) => invoke<void>("window_detach", { sessionId, title }),
   windowSession: () => invoke<string | null>("window_session"),
   windowReattach: () => invoke<void>("window_reattach"),
+  windowCloseSelf: () => invoke<void>("window_close_self"),
 
-  sessionPasswordCandidates: (sessionId: string) => invoke<PasswordCandidate[]>("session_password_candidates", { sessionId }),
+  sessionPasswordCandidates: (sessionId: string) =>
+    invoke<{ prompt: string | null; candidates: PasswordCandidate[] }>("session_password_candidates", { sessionId }),
   sessionSendPassword: (sessionId: string, providerId: string, credentialRef: string) =>
     invoke<void>("session_send_password", { sessionId, providerId, credentialRef }),
 

@@ -36,7 +36,16 @@ Honest list of what is not done or not verified. Please read before relying on t
 * Suspend detection relies on the monotonic clock not advancing during sleep (true on Linux and
   macOS; best effort on Windows). There is no OS screen-lock hook yet.
 * No code signing / notarization yet: Windows SmartScreen and macOS Gatekeeper will warn.
-* Inactivity is measured by keyboard/mouse in the app windows and backend calls.
+* Inactivity is measured by keyboard/mouse in the app windows and typing in terminals only.
+  Background work (source-file sync, terminal output, an SFTP transfer in progress) does not keep
+  the app unlocked: a long transfer without user input is stopped by the inactivity lock.
+  (Before 0.1.21 the source-file watcher wrongly kept resetting the timer, so the inactivity lock
+  never fired.)
+* Ctrl+Shift+P trusts what the server shows as the last terminal line; the detected prompt is
+  displayed in the chooser — check it (e.g. a nested `ssh` asking for another server's password).
+* Files downloaded with SFTP do not get the Windows "downloaded from the Internet" mark
+  (Mark-of-the-Web).
+* Bitwarden/Vaultwarden must use https:// (plain http only for a server on the same computer).
 
 ## Functionality
 * Not implemented (roadmap): 1Password, Passbolt, HashiCorp Vault, Azure Key Vault, AWS Secrets

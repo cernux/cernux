@@ -112,6 +112,28 @@ pub fn safe_name(name: &str) -> bool {
         && !(name.len() >= 2 && name.as_bytes()[1] == b':') // C: on Windows
 }
 
+/// A name received from the server that becomes a LOCAL file/folder name (downloads).
+/// On Windows also rejects what the file system would reinterpret: alternate data streams
+/// (`name:stream`), reserved characters, trailing dots/spaces (silently stripped by Windows,
+/// so ".. " would become ".."), reserved device names (CON, NUL, COM1...).
+pub fn safe_local_name(name: &str) -> bool {
+    if !safe_name(name) || name.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if cfg!(windows) || cfg!(test) {
+        if name.chars().any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*')) || name.ends_with('.') || name.ends_with(' ') {
+            return false;
+        }
+        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+            || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+        if reserved {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn remote_join(dir: &str, name: &str) -> String {
     if dir.ends_with('/') {
         format!("{dir}{name}")
@@ -303,7 +325,7 @@ pub async fn download(c: &SftpConn, remotes: Vec<String>, local_dir: &str, overw
     let mut prog = Progress { ch, total: 0, done: 0, files: 0, last: Instant::now() };
     for r in remotes {
         let name = remote_basename(&r);
-        if !safe_name(&name) {
+        if !safe_local_name(&name) {
             continue;
         }
         let meta = c.sftp.symlink_metadata(r.as_str()).await.map_err(|e| AppError::Other(format!("{r}: {e}")))?;
@@ -334,7 +356,7 @@ fn download_one<'a>(
             let rd = c.sftp.read_dir(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
             for e in rd {
                 let name = e.file_name().to_string();
-                if !safe_name(&name) {
+                if !safe_local_name(&name) {
                     let _ = prog.ch.send(TransferEvent::Skipped { name, reason: "unsafe name".into() });
                     continue;
                 }
@@ -390,6 +412,16 @@ pub fn remove_remote<'a>(c: &'a SftpConn, path: &'a str) -> std::pin::Pin<Box<dy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_names_from_server_are_windows_safe() {
+        for bad in ["a:b", "file.txt:stream", ".. ", "x.", "x ", "CON", "nul.txt", "com1", "LPT9.log", "a|b", "q?", "a\nb", "a*"] {
+            assert!(!safe_local_name(bad), "{bad:?}");
+        }
+        for ok in ["report.txt", "COM10", "console.log", ".bashrc", "a b"] {
+            assert!(safe_local_name(ok), "{ok}");
+        }
+    }
 
     #[test]
     fn rejects_traversal_names() {

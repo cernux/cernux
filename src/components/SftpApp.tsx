@@ -3,6 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api, errorMessage } from "../api";
 import { ask } from "./dialogs";
+import { useActivityPing } from "../activity";
 import type { SftpEntry, SftpWindowInfo, TransferEvent } from "../types";
 import { IconFile, IconFolder, IconHome, IconNewFolder, IconRefresh, IconRename, IconTrash, IconUp } from "./icons";
 import { Modal } from "./ui";
@@ -57,6 +58,7 @@ export function formatSize(n: number): string {
 
 export default function SftpApp() {
   const [info, setInfo] = useState<SftpWindowInfo | null>(null);
+  useActivityPing();
   const [fatal, setFatal] = useState<string | null>(null);
   const [local, setLocal] = useState<Pane>(emptyPane);
   const [remote, setRemote] = useState<Pane>(emptyPane);
@@ -106,8 +108,11 @@ export default function SftpApp() {
 
   // Closing the window during a transfer asks first (closing ends the SFTP session).
   useEffect(() => {
+    // The window closes itself through the backend (it has no window permissions).
     const un = getCurrentWebviewWindow().onCloseRequested(async (event) => {
-      if (busyRef.current && !(await ask("A transfer is running. Close and stop it?", { ok: "Close", danger: true }))) event.preventDefault();
+      event.preventDefault();
+      if (busyRef.current && !(await ask("A transfer is running. Close and stop it?", { ok: "Close", danger: true }))) return;
+      await api.windowCloseSelf().catch(() => {});
     });
     return () => {
       un.then((f) => f());

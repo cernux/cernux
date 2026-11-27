@@ -100,6 +100,7 @@ pub fn run() {
             commands::window_detach,
             commands::window_session,
             commands::window_reattach,
+            commands::window_close_self,
             commands::session_password_candidates,
             commands::session_send_password,
             commands::sftp_from_session,
