@@ -138,6 +138,11 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
       </div>
       <SudoEditor value={sudo} onChange={setSudo} allowSame />
       <LoginKeyField value={loginKey} onChange={setLoginKey} state={props.state} toast={props.toast} />
+      {h.entry_title && (
+        <p className="small muted">
+          Shown as “{h.entry_title}” (title of the password-manager entry last used). A label above takes precedence.
+        </p>
+      )}
       <h3>Where credentials were found</h3>
       {h.associations.length === 0 && <p className="muted small">Never searched. Only references are stored, never passwords.</p>}
       <ul className="small">

@@ -84,6 +84,9 @@ export default function ConnectFlow(props: {
   asRootRef.current = asRoot;
   sudoSrcRef.current = sudoSrc;
   const chosen = useRef<CredentialChoice | null>(null);
+  const chosenTitle = useRef<string | null>(null);
+  const titleOf = (results: ProviderResult[] | undefined, pid: string, cref: string) =>
+    results?.find((r) => r.provider_id === pid)?.candidates.find((c) => c.credential_ref === cref)?.title ?? null;
   const started = useRef(false);
 
   const runSearch = async (sc = scope, skip = skipped) => {
@@ -94,6 +97,7 @@ export default function ConnectFlow(props: {
       props.reload();
       const pick = spec.mode === "auto" && sc === "associated" && !started.current ? autoPick(r.results) : null;
       if (pick) {
+        chosenTitle.current = titleOf(r.results, pick.provider_id, pick.credential_ref);
         startConnect({ type: "provider_ref", ...pick });
       } else {
         const pref = r.results.flatMap((x) => x.candidates.map((c) => ({ x, c }))).find((y) => y.c.preferred);
@@ -163,7 +167,7 @@ export default function ConnectFlow(props: {
         }
         if (host && chosen.current?.type === "provider_ref") {
           api
-            .associationConfirm(host.id, chosen.current.provider_id, chosen.current.credential_ref)
+            .associationConfirm(host.id, chosen.current.provider_id, chosen.current.credential_ref, chosenTitle.current)
             .then(props.reload)
             .catch(() => {});
         }
@@ -431,7 +435,10 @@ export default function ConnectFlow(props: {
             disabled={!selected}
             onClick={() => {
               pickedRef.current = true;
-              if (selected) startConnect({ type: "provider_ref", ...selected });
+              if (selected) {
+                chosenTitle.current = titleOf(search?.results, selected.provider_id, selected.credential_ref);
+                startConnect({ type: "provider_ref", ...selected });
+              }
             }}
           >
             Connect

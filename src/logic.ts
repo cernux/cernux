@@ -38,6 +38,7 @@ export function filterHosts(hosts: Host[], inventories: Inventory[], q: string):
       h.address.toLowerCase().includes(s) ||
       (h.hostname ?? "").toLowerCase().includes(s) ||
       (h.label ?? "").toLowerCase().includes(s) ||
+      (h.entry_title ?? "").toLowerCase().includes(s) ||
       (h.username ?? "").toLowerCase().includes(s) ||
       h.inventory_ids.some((id) => (invNames.get(id) ?? "").includes(s)),
   );

@@ -123,6 +123,50 @@ pub fn decode_text(bytes: &[u8]) -> Result<String, DecodeError> {
     Ok(text)
 }
 
+/// Readable strings of a binary file (like `strings`): ASCII runs and UTF-16LE runs of at
+/// least 4 characters, one per line. Used for undocumented binary profile formats
+/// (Bitvise .tlp); the result only feeds IP extraction.
+pub fn extract_strings(bytes: &[u8]) -> String {
+    const MIN: usize = 4;
+    let printable = |c: u8| (0x20..0x7f).contains(&c);
+    let mut out = String::new();
+    let mut run = String::new();
+    for &b in bytes {
+        if printable(b) {
+            run.push(b as char);
+        } else {
+            if run.len() >= MIN {
+                out.push_str(&run);
+                out.push('\n');
+            }
+            run.clear();
+        }
+    }
+    if run.len() >= MIN {
+        out.push_str(&run);
+        out.push('\n');
+    }
+    for start in 0..2 {
+        run.clear();
+        for pair in bytes[start..].chunks_exact(2) {
+            if printable(pair[0]) && pair[1] == 0 {
+                run.push(pair[0] as char);
+            } else {
+                if run.len() >= MIN {
+                    out.push_str(&run);
+                    out.push('\n');
+                }
+                run.clear();
+            }
+        }
+        if run.len() >= MIN {
+            out.push_str(&run);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn decode_utf16(b: &[u8], le: bool) -> Result<String, DecodeError> {
     let units = b.chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) });
     Ok(char::decode_utf16(units).map(|r| r.unwrap_or('\u{fffd}')).collect())
@@ -507,6 +551,17 @@ mod tests {
         assert_eq!(hosts(&decode_text(&utf16).unwrap()), vec!["10.9.9.9"]);
         let latin1 = b"servidor \xe9 10.8.8.8";
         assert_eq!(hosts(&decode_text(latin1).unwrap()), vec!["10.8.8.8"]);
+    }
+
+    #[test]
+    fn strings_from_binary_profile() {
+        let mut blob = vec![0u8, 1, 2, 0xff];
+        blob.extend_from_slice(b"\x0b\x00\x00\x00192.0.2.77\x00\x16\x00");
+        blob.extend("198.51.100.8".encode_utf16().flat_map(|u| u.to_le_bytes()));
+        blob.extend_from_slice(&[0, 0, 7, 9, 0x80]);
+        let text = extract_strings(&blob);
+        assert_eq!(hosts(&text), vec!["192.0.2.77", "198.51.100.8"]);
+        assert!(decode_text(&blob).is_err(), "regular import still rejects binaries");
     }
 
     #[test]

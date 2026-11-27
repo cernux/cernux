@@ -14,6 +14,7 @@ const host = (over: Partial<Host>): Host => ({
   preferred_reference: null,
   sudo: { enabled: false, source: { type: "same_password" } },
   login_key: null,
+  entry_title: null,
   ...over,
 });
 
@@ -54,6 +55,8 @@ describe("filterHosts", () => {
     expect(filterHosts(hosts, inv, "0.0.11").map((h) => h.id)).toEqual(["a"]);
     expect(filterHosts(hosts, inv, "DB01").map((h) => h.id)).toEqual(["b"]);
     expect(filterHosts(hosts, inv, "cliente-a").length).toBe(2);
+    const named = [host({ id: "c", address: "10.9.9.9", entry_title: "Web Prod 01" })];
+    expect(filterHosts(named, inv, "web prod").map((h) => h.id)).toEqual(["c"]);
   });
 });
 
