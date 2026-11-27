@@ -532,9 +532,20 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
             }
         }
     }
-    let _ = methods;
     if !authed {
-        return Err(("Authentication failed. No other credential was tried automatically.".into(), None));
+        let what = match &plan.credential {
+            CredentialChoice::KeyFile { .. } => "private key (decrypted correctly)",
+            CredentialChoice::Agent { .. } => "SSH agent key",
+            _ => "password",
+        };
+        let accepted: Vec<String> = methods.iter().map(String::from).collect();
+        return Err((
+            format!(
+                "The server rejected the {what} for user '{username}'. Methods the server accepts: {}. No other credential was tried automatically.",
+                if accepted.is_empty() { "none listed".to_string() } else { accepted.join(", ") }
+            ),
+            None,
+        ));
     }
     if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
         mark_association(&app, &plan.host_id, provider_id, credential_ref, AssociationStatus::Confirmed).await;
@@ -579,7 +590,24 @@ fn decode_key(content: &str, pass: &str) -> Result<russh::keys::PrivateKey, KeyD
             Err(_) => Err(KeyDecodeError::Unsupported("malformed PEM file".into())),
         };
     }
-    russh::keys::decode_secret_key(content, Some(pass)).map_err(|_| KeyDecodeError::Wrong)
+    russh::keys::decode_secret_key(content, Some(pass)).or_else(|_| Err(diagnose_openssh(content, pass)))
+}
+
+/// For OpenSSH-format keys, tell "wrong passphrase" apart from "unsupported key/cipher"
+/// (the public part and cipher name are readable without the passphrase).
+fn diagnose_openssh(content: &str, pass: &str) -> KeyDecodeError {
+    if !content.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        return KeyDecodeError::Wrong;
+    }
+    use russh::keys::ssh_key;
+    match ssh_key::PrivateKey::from_openssh(content) {
+        Ok(k) => match k.decrypt(pass) {
+            Err(ssh_key::Error::Crypto) => KeyDecodeError::Wrong,
+            Ok(_) => KeyDecodeError::Unsupported(format!("key type {} is not supported", k.algorithm())),
+            Err(e) => KeyDecodeError::Unsupported(format!("{} key encrypted with {:?}: {e}", k.algorithm(), k.cipher())),
+        },
+        Err(e) => KeyDecodeError::Unsupported(format!("cannot parse the OpenSSH key ({e})")),
+    }
 }
 
 /// Try passwords of password-manager entries for this host as the key passphrase:

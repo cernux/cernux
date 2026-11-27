@@ -196,12 +196,66 @@ impl BitwardenProvider {
         }
     }
 
+    /// Candidate executables: the configured path (a file, or a folder containing bw), then
+    /// PATH, then usual install locations that are missing from PATH when the app is started
+    /// from a desktop menu (npm global, ~/.local/bin, snap, Homebrew, nvm, Volta...).
     fn executables(&self) -> Vec<String> {
-        match &self.cli_path {
-            Some(p) => vec![p.clone()],
-            None if cfg!(windows) => vec!["bw.exe".into(), "bw.cmd".into()],
-            None => vec!["bw".into()],
+        let names: &[&str] = if cfg!(windows) { &["bw.exe", "bw.cmd"] } else { &["bw"] };
+        if let Some(p) = &self.cli_path {
+            let path = std::path::Path::new(p);
+            if path.is_dir() {
+                return names.iter().map(|n| path.join(n).to_string_lossy().to_string()).collect();
+            }
+            return vec![p.clone()];
         }
+        let mut v: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from);
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(h) = &home {
+            for d in [".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin"] {
+                dirs.push(h.join(d));
+            }
+            // nvm: newest installed Node version first.
+            if let Ok(rd) = std::fs::read_dir(h.join(".nvm/versions/node")) {
+                let mut vers: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+                vers.sort();
+                dirs.extend(vers.into_iter().rev().map(|p| p.join("bin")));
+            }
+        }
+        for d in ["/usr/local/bin", "/usr/bin", "/snap/bin", "/opt/homebrew/bin", "/var/lib/flatpak/exports/bin"] {
+            dirs.push(d.into());
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(std::path::PathBuf::from(local).join("Programs").join("Bitwarden CLI"));
+        }
+        for d in dirs {
+            for n in names {
+                let f = d.join(n);
+                if f.is_file() {
+                    v.push(f.to_string_lossy().to_string());
+                }
+            }
+        }
+        v.dedup();
+        v
+    }
+
+    /// Human-readable reason why the executable could not be started (no secrets involved).
+    fn spawn_error(exe: &str, e: &std::io::Error) -> BwErr {
+        let hint = match e.kind() {
+            std::io::ErrorKind::PermissionDenied => {
+                if std::path::Path::new(exe).is_dir() {
+                    " (this is a folder: select the bw executable)"
+                } else {
+                    " (not executable: on Linux/macOS run chmod +x on it)"
+                }
+            }
+            _ => "",
+        };
+        BwErr::Failed(format!("could not start the Bitwarden CLI '{exe}': {e}{hint}"))
     }
 
     fn ensure_runtime_dir(&self) -> Result<(), BwErr> {
@@ -223,6 +277,17 @@ impl BitwardenProvider {
             for k in PASSTHROUGH_ENV {
                 if let Some(v) = std::env::var_os(k) {
                     cmd.env(k, v);
+                }
+            }
+            // npm-installed CLIs are `#!/usr/bin/env node` scripts: make the folder of the
+            // executable (where nvm/Volta put `node`) part of the child's PATH.
+            if let Some(dir) = std::path::Path::new(&exe).parent().filter(|d| !d.as_os_str().is_empty()) {
+                let mut paths = vec![dir.to_path_buf()];
+                if let Some(p) = std::env::var_os("PATH") {
+                    paths.extend(std::env::split_paths(&p));
+                }
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    cmd.env("PATH", joined);
                 }
             }
             // Trust for self-hosted servers (documented by Bitwarden: NODE_EXTRA_CA_CERTS).
@@ -248,7 +313,7 @@ impl BitwardenProvider {
             let child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(BwErr::Failed("could not start the Bitwarden CLI".into())),
+                Err(e) => return Err(Self::spawn_error(&exe, &e)),
             };
             let out = tokio::time::timeout(CMD_TIMEOUT, child.wait_with_output())
                 .await
@@ -329,7 +394,7 @@ impl BitwardenProvider {
         match e {
             BwErr::NotInstalled => (
                 ProviderState::NotConfigured,
-                "The Bitwarden CLI (bw) was not found. Install it from bitwarden.com or set its path in Settings.".into(),
+                "The Bitwarden CLI (bw) was not found in PATH or the usual install folders. Install it (bitwarden.com/help/cli) or set the path to the bw executable in Settings > Password managers > Edit.".into(),
                 Some(ProviderAction::Configure),
             ),
             BwErr::Tls => (
@@ -677,6 +742,17 @@ esac
         let p = provider(d.path());
         std::fs::write(d.path().join("ca.pem"), b"\x30\x82binary-der").unwrap();
         assert!(p.validate_config().is_err());
+    }
+
+    #[tokio::test]
+    async fn not_executable_reports_reason() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = provider(d.path());
+        std::fs::set_permissions(d.path().join("bw"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let o = p.authenticate(AuthInput::MasterPassword(Sensitive::new("master-pw".into()))).await;
+        let m = o.message.unwrap_or_default();
+        assert!(m.contains("could not start") && m.contains("chmod +x"), "{m}");
     }
 
     #[test]
