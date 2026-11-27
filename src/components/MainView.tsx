@@ -3,13 +3,13 @@ import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "../api";
 import { t } from "../i18n";
 import { compareAddress, filterHosts, hostBadge } from "../logic";
-import type { Host, Profile, StateView } from "../types";
+import type { Host, Profile, SessionInfo, StateView } from "../types";
 import ConnectFlow, { FlowSpec } from "./ConnectFlow";
 import ImportDialog from "./ImportDialog";
 import { HostEditor, ProfileEditor } from "./Editors";
 import SettingsDialog from "./SettingsDialog";
 import TerminalView from "./TerminalView";
-import { Toast, Toasts } from "./ui";
+import { Modal, Toast, Toasts } from "./ui";
 
 interface Tab {
   sessionId: string;
@@ -34,6 +34,7 @@ export default function MainView(props: { version: string }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dragging, setDragging] = useState(false);
+  const [info, setInfo] = useState<SessionInfo | null>(null);
   const termArea = useRef<HTMLDivElement>(null);
   const lastPing = useRef(0);
 
@@ -269,6 +270,19 @@ export default function MainView(props: { version: string }) {
           {tabs.map((tab) => (
             <div key={tab.sessionId} className={tab.sessionId === active ? "tab active" : "tab"} onClick={() => setActive(tab.sessionId)}>
               <span className={tab.closed ? "muted" : ""}>{tab.title}</span>
+              <button
+                className="icon info"
+                title="Connection details"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  api
+                    .sessionList()
+                    .then((l) => setInfo(l.find((s) => s.id === tab.sessionId) ?? null))
+                    .catch((err) => toast("error", errorMessage(err)));
+                }}
+              >
+                i
+              </button>
               <button className="icon" title="Open in new window" onClick={(e) => (e.stopPropagation(), detach(tab))}>
                 ⇗
               </button>
@@ -351,6 +365,46 @@ export default function MainView(props: { version: string }) {
         />
       ))}
 
+      {info && (
+        <Modal title="Connection details" onClose={() => setInfo(null)}>
+          <table className="small details">
+            <tbody>
+              <tr>
+                <th>Server</th>
+                <td className="mono">
+                  {info.summary.user}@{info.summary.address}:{info.summary.port}
+                </td>
+              </tr>
+              <tr>
+                <th>Logged in with</th>
+                <td>{info.summary.login}</td>
+              </tr>
+              {info.summary.detail && (
+                <tr>
+                  <th />
+                  <td>{info.summary.detail}</td>
+                </tr>
+              )}
+              <tr>
+                <th>Server identity</th>
+                <td className="mono">{info.summary.host_key}</td>
+              </tr>
+              <tr>
+                <th>sudo</th>
+                <td>{info.summary.sudo ?? "Not used"}</td>
+              </tr>
+              <tr>
+                <th>Connected</th>
+                <td>
+                  {new Date(info.summary.connected_at * 1000).toLocaleString()}
+                  {info.closed && " (closed)"}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p className="muted small">Passwords and keys are never shown or stored; only where they came from.</p>
+        </Modal>
+      )}
       {importFiles && <ImportDialog state={st} initialFiles={importFiles} onClose={() => (setImportFiles(null), reload())} toast={toast} />}
       {showSettings && <SettingsDialog state={st} version={props.version} reload={reload} toast={toast} onClose={() => setShowSettings(false)} />}
       {editHost && <HostEditor host={editHost} state={st} onClose={() => (setEditHost(null), reload())} toast={toast} />}

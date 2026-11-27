@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.1.10 — 2026-11-27
+* Terminal: selecting text copies it automatically; right-click pastes (bracketed paste when the
+  shell supports it). Ctrl+Shift+C / Ctrl+Shift+V still work.
+
+## 0.1.9 — 2026-11-27
+* sudo elevation is now invisible on success: the shell is first allowed to settle (MOTD), the
+  exchange (typed command, sudo prompt, confirmation marker) is held back and removed from the
+  display and scrollback; on failure everything is shown unchanged. Works with sudo-rs.
+* Connection details (i button on each tab): user@host:port, how you logged in and where the
+  credential came from (manager + entry title, key file, passphrase source), server identity,
+  sudo result, time. No secrets.
+
 ## 0.1.8 — 2026-11-27
 * Clearer, accurate risk warning for "Remember the master password".
 

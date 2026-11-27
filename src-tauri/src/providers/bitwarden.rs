@@ -691,6 +691,7 @@ impl CredentialProvider for BitwardenProvider {
                 Some(p) if !p.is_empty() => Ok(Resolved {
                     username: json_str(&item, &["login", "username"]).map(str::to_string).filter(|s| !s.is_empty()),
                     password: Zeroizing::new(p.to_string()),
+                    title: json_str(&item, &["name"]).map(str::to_string),
                 }),
                 _ => Err(unavailable(BwErr::Failed("this entry has no password".into()))),
             }

@@ -39,6 +39,23 @@ pub struct SessionInfo {
     pub title: String,
     pub closed: bool,
     pub window: Option<String>,
+    pub summary: ConnSummary,
+}
+
+/// What was used to open the session (shown in the UI). Never contains secrets.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ConnSummary {
+    pub user: String,
+    pub address: String,
+    pub port: u16,
+    /// e.g. "Password from KeePassXC entry \"web01\"" / "SSH key ~/.ssh/id_ed25519".
+    pub login: String,
+    /// e.g. "Key passphrase from Vaultwarden entry \"...\"".
+    pub detail: Option<String>,
+    /// e.g. "ssh-ed25519 SHA256:... (trusted since 2026-11-27)".
+    pub host_key: String,
+    pub sudo: Option<String>,
+    pub connected_at: u64,
 }
 
 /// Incremental UTF-8 decoder that never splits multi-byte characters.
@@ -115,6 +132,10 @@ impl SudoWatch {
 }
 
 struct Shared {
+    /// While Some, output is retained instead of displayed (sudo flow).
+    hold: Option<Vec<u8>>,
+    last_output: std::time::Instant,
+    summary: ConnSummary,
     scrollback: VecDeque<u8>,
     attached: Option<(Channel<TermEvent>, String)>,
     decoder: Utf8Stream,
@@ -133,9 +154,25 @@ pub struct Session {
 impl Session {
     fn on_output(&self, data: &[u8], unlocked: bool) {
         let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        sh.last_output = std::time::Instant::now();
         if let Some(w) = sh.sudo.as_mut() {
             w.feed(data);
         }
+        if let Some(h) = sh.hold.as_mut() {
+            h.extend_from_slice(data);
+            if h.len() <= 256 * 1024 {
+                return;
+            }
+            // Safety valve: never retain unbounded output.
+            let all = sh.hold.take().unwrap_or_default();
+            Self::display(&mut sh, &all, unlocked);
+            return;
+        }
+        Self::display(&mut sh, data, unlocked);
+    }
+
+    /// Append to scrollback and forward to the attached view.
+    fn display(sh: &mut Shared, data: &[u8], unlocked: bool) {
         sh.scrollback.extend(data.iter().copied());
         let excess = sh.scrollback.len().saturating_sub(SCROLLBACK_BYTES);
         if excess > 0 {
@@ -154,11 +191,58 @@ impl Session {
 
     fn mark_closed(&self, reason: String) {
         let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(held) = sh.hold.take() {
+            Self::display(&mut sh, &held, true);
+        }
         sh.closed = Some(reason.clone());
         sh.sudo = None;
         if let Some((ch, _)) = &sh.attached {
             let _ = ch.send(TermEvent::Closed { reason });
         }
+    }
+
+    /// Start retaining output (not displayed, not in scrollback).
+    pub fn start_hold(&self) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).hold = Some(Vec::new());
+    }
+
+    /// Stop retaining output. With `drop_through`, everything up to and including the line
+    /// containing that marker is discarded and `prefix` is shown instead; otherwise all the
+    /// retained output is shown unchanged.
+    pub fn release_hold(&self, drop_through: Option<&[u8]>, prefix: &[u8], unlocked: bool) {
+        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(held) = sh.hold.take() else { return };
+        let shown: Vec<u8> = match drop_through.and_then(|m| held.windows(m.len()).position(|w| w == m).map(|p| (p, m.len()))) {
+            Some((pos, len)) => {
+                let after = pos + len;
+                let line_end = held[after..].iter().position(|&b| b == b'\n').map(|i| after + i + 1).unwrap_or(held.len());
+                let mut v = prefix.to_vec();
+                v.extend_from_slice(&held[line_end..]);
+                v
+            }
+            None => held,
+        };
+        Self::display(&mut sh, &shown, unlocked);
+    }
+
+    /// Wait until no output arrived for `quiet` (max `max`): the shell is ready.
+    pub async fn wait_quiet(&self, quiet: std::time::Duration, max: std::time::Duration) {
+        let start = std::time::Instant::now();
+        loop {
+            let last = self.shared.lock().unwrap_or_else(|e| e.into_inner()).last_output;
+            if last.elapsed() >= quiet || start.elapsed() >= max {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    pub fn set_sudo_summary(&self, text: String) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.sudo = Some(text);
+    }
+
+    pub fn summary(&self) -> ConnSummary {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.clone()
     }
 
     pub fn set_sudo_watch(&self, w: Option<SudoWatch>) {
@@ -188,6 +272,7 @@ impl Session {
             title: self.title.clone(),
             closed: sh.closed.is_some(),
             window: sh.attached.as_ref().map(|(_, w)| w.clone()),
+            summary: sh.summary.clone(),
         }
     }
 
@@ -222,6 +307,7 @@ impl SessionManager {
     pub fn register(
         &self,
         title: String,
+        summary: ConnSummary,
         handle: Handle<connect::ClientHandler>,
         read: ChannelReadHalf,
         write: ChannelWriteHalf<Msg>,
@@ -232,6 +318,9 @@ impl SessionManager {
             writer: AsyncMutex::new(write),
             handle: AsyncMutex::new(Some(handle)),
             shared: std::sync::Mutex::new(Shared {
+                hold: None,
+                last_output: std::time::Instant::now(),
+                summary,
                 scrollback: VecDeque::new(),
                 attached: None,
                 decoder: Utf8Stream::default(),
@@ -287,6 +376,10 @@ impl SessionManager {
         Ok(())
     }
 
+    pub fn unlocked(&self) -> bool {
+        self.unlocked.load(Ordering::SeqCst)
+    }
+
     pub fn detach_window(&self, window: &str) {
         for s in self.map().values() {
             let mut sh = s.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -326,6 +419,10 @@ impl SessionManager {
                 let _ = ch.send(TermEvent::Locked);
             }
             sh.sudo = None;
+            // An interrupted sudo flow must not keep output hidden (goes to scrollback).
+            if let Some(held) = sh.hold.take() {
+                Session::display(&mut sh, &held, false);
+            }
         }
         if disconnect {
             for s in all {
@@ -345,6 +442,32 @@ impl SessionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hold_release_drops_exchange_on_success_only() {
+        let mut sh = Shared {
+            hold: None,
+            last_output: std::time::Instant::now(),
+            summary: ConnSummary::default(),
+            scrollback: VecDeque::new(),
+            attached: None,
+            decoder: Utf8Stream::default(),
+            closed: None,
+            sudo: None,
+        };
+        // emulate: user prompt shown, then held exchange, then release on success
+        Session::display(&mut sh, b"user@h:~$ ", true);
+        let held = b" sudo -p 'SSHC%%ab%%: ' true && printf 'SSHC_%s_OK\\n' ab && sudo -i\r\n[sudo: SSHC%ab%: ] Password: \r\nSSHC_ab_OK\r\nroot@h:~# ".to_vec();
+        let pos = held.windows(7).position(|w| w == b"SSHC_ab").unwrap();
+        let end = pos + held[pos..].iter().position(|&b| b == b'\n').unwrap() + 1;
+        let mut shown = b"\r\x1b[2K".to_vec();
+        shown.extend_from_slice(&held[end..]);
+        Session::display(&mut sh, &shown, true);
+        let all: Vec<u8> = sh.scrollback.iter().copied().collect();
+        let text = String::from_utf8_lossy(&all);
+        assert!(!text.contains("SSHC"), "{text}");
+        assert!(text.ends_with("root@h:~# "));
+    }
 
     #[test]
     fn utf8_stream_handles_split_sequences() {

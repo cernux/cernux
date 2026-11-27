@@ -94,6 +94,8 @@ impl SearchOutcome {
 pub struct Resolved {
     pub username: Option<String>,
     pub password: Zeroizing<String>,
+    /// Entry title (display only, e.g. in the connection summary).
+    pub title: Option<String>,
 }
 
 impl std::fmt::Debug for Resolved {

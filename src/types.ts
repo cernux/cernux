@@ -239,7 +239,7 @@ export type ConnectEvent =
     }
   | { type: "choose_agent_identity"; request_id: string; identities: AgentIdentityView[] }
   | { type: "choose_login_key"; request_id: string; keys: string[] }
-  | { type: "connected"; session_id: string; title: string }
+  | { type: "connected"; session_id: string; title: string; summary: ConnSummary }
   | { type: "failed"; message: string; credential_status: string | null }
   | { type: "sudo"; status: SudoStatus; message: string }
   | { type: "passphrase_from_vault"; provider_id: string; credential_ref: string }
@@ -254,9 +254,21 @@ export type ConnectResponse =
 
 export type TermEvent = { type: "data"; data: string } | { type: "closed"; reason: string } | { type: "locked" };
 
+export interface ConnSummary {
+  user: string;
+  address: string;
+  port: number;
+  login: string;
+  detail: string | null;
+  host_key: string;
+  sudo: string | null;
+  connected_at: number;
+}
+
 export interface SessionInfo {
   id: string;
   title: string;
   closed: boolean;
   window: string | null;
+  summary: ConnSummary;
 }
