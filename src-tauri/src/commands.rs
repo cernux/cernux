@@ -796,7 +796,7 @@ fn yes() -> bool {
 pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) -> AppResult<String> {
     main_only(&w)?;
     let name = clean_name(&input.name, "name")?;
-    let trim = |o: Option<String>| o.map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
+    let trim = |o: Option<String>| o.and_then(|x| clean_path(&x));
     let inst_tmp = ProviderInstance {
         id: input.id.clone().unwrap_or_default(),
         kind: input.kind,
@@ -963,8 +963,10 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
     if input.port == 0 {
         return Err(AppError::invalid("Invalid port."));
     }
-    if let ProfileAuth::KeyFile { path, .. } = &input.auth {
-        if path.trim().is_empty() || path.chars().any(|c| c.is_control()) {
+    let mut input = input;
+    if let ProfileAuth::KeyFile { path, .. } = &mut input.auth {
+        *path = clean_path(path).unwrap_or_default();
+        if path.is_empty() || path.chars().any(|c| c.is_control()) {
             return Err(AppError::invalid("Select a private key file."));
         }
     }

@@ -663,7 +663,8 @@ async fn load_key(
     query: &HostQuery,
     remembered: Option<&CredentialRef>,
 ) -> Result<russh::keys::PrivateKey, Fail> {
-    let p = std::path::Path::new(path);
+    let path = crate::model::clean_path(path).unwrap_or_default();
+    let p = std::path::Path::new(&path);
     let meta = std::fs::metadata(p)
         .map_err(|_| ("Private key file not found. Edit the connection and select its new location.".to_string(), None))?;
     if !meta.is_file() || meta.len() > MAX_KEY_FILE {
