@@ -54,6 +54,7 @@ async fn harness(addr: &str, port: u16, user: &str) -> H {
             associations: vec![],
             preferred_reference: None,
             sudo: SudoConfig::default(),
+            login_key: None,
         });
         Ok(())
     })
@@ -273,8 +274,12 @@ impl crate::providers::CredentialProvider for TestVault {
         }
     }
     async fn resolve(&self, r: &str, _: &crate::providers::HostQuery) -> Result<crate::providers::Resolved, crate::providers::ResolveError> {
-        let pw = if r == "key-entry" { "key-pass-123" } else { "unrelated" };
-        Ok(crate::providers::Resolved { username: Some("alice".into()), password: zeroize::Zeroizing::new(pw.into()) })
+        let (user, pw) = match r {
+            "key-entry" => ("alice", "key-pass-123"),
+            "carol-entry" => ("carol", "carol-pass-123"),
+            _ => ("alice", "unrelated"),
+        };
+        Ok(crate::providers::Resolved { username: Some(user.into()), password: zeroize::Zeroizing::new(pw.into()) })
     }
     async fn lock(&self) {}
 }
@@ -308,5 +313,54 @@ async fn ssh_it_key_passphrase_from_password_manager() {
     let from = evs.iter().find(|e| e["type"] == "passphrase_from_vault").expect("passphrase_from_vault event");
     assert_eq!(from["credential_ref"], "key-entry");
     assert!(!has(&evs, "input_required"));
+    h.app.sessions.close_all().await;
+}
+
+/// Key-only server user (password login disabled) whose sudo needs the password stored in the
+/// password-manager entry: everything must be automatic (key found in ~/.ssh, its passphrase
+/// found in the password manager, sudo with the entry's password), and remembered.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_key_only_login_with_entry_password_for_sudo() {
+    let Some((addr, port, _)) = env() else { return };
+    let Ok(home) = std::env::var("SSHC_IT_HOME") else { return };
+    // Tests run with --test-threads=1: changing HOME/agent socket is safe here.
+    std::env::set_var("HOME", &home);
+    std::env::remove_var("SSH_AUTH_SOCK");
+    let h = harness(&addr, port, "carol").await;
+    h.app
+        .mutate(|s| {
+            s.hosts[0].username = None;
+            s.providers.push(crate::model::ProviderInstance {
+                id: "vault".into(),
+                kind: crate::model::ProviderKind::Keepassxc,
+                name: "test vault".into(),
+                enabled: true,
+                endpoint: None,
+                server_url: None,
+                cli_path: None,
+                ca_cert_path: None,
+                use_system_ca: true,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.app.providers.write().await.insert("vault".into(), Arc::new(TestVault));
+    let cred = CredentialChoice::ProviderRef { provider_id: "vault".into(), credential_ref: "carol-entry".into() };
+    let evs = drive(&h, req(cred.clone(), Some(SudoSource::SamePassword)), vec![], true).await;
+    assert!(has(&evs, "connected"), "{evs:?}");
+    assert!(!has(&evs, "input_required"), "nothing should be asked: {evs:?}");
+    assert!(evs.iter().any(|e| e["type"] == "stage" && e["stage"] == "key_login"), "key login must be used: {evs:?}");
+    let sudo: Vec<_> = evs.iter().filter(|e| e["type"] == "sudo").map(|e| e["status"].as_str().unwrap().to_string()).collect();
+    assert!(sudo.contains(&"elevated".to_string()), "{sudo:?}");
+    let sid = evs.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
+    let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
+    assert!(out.contains("UID=0"), "{out}");
+    let key = h.app.read(|s| s.hosts[0].login_key.clone()).await.unwrap();
+    assert!(matches!(key, Some(crate::model::LoginKey::File { ref passphrase_ref, .. }) if passphrase_ref.as_ref().is_some_and(|r| r.credential_ref == "key-entry")), "{key:?}");
+    // Second time: still fully automatic.
+    let evs = drive(&h, req(cred, Some(SudoSource::SamePassword)), vec![], false).await;
+    assert!(has(&evs, "connected") && !has(&evs, "input_required"), "{evs:?}");
     h.app.sessions.close_all().await;
 }

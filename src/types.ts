@@ -58,6 +58,10 @@ export interface SudoConfig {
   source: SudoSource;
 }
 
+export type LoginKey =
+  | { type: "file"; path: string; passphrase_ref?: { provider_id: string; credential_ref: string } | null }
+  | { type: "agent"; fingerprint: string };
+
 export interface Host {
   id: string;
   context_id: string;
@@ -70,6 +74,7 @@ export interface Host {
   associations: Association[];
   preferred_reference: { provider_id: string; credential_ref: string } | null;
   sudo: SudoConfig;
+  login_key: LoginKey | null;
 }
 
 export type ProfileAuth =
@@ -88,6 +93,7 @@ export interface Profile {
   username: string;
   auth: ProfileAuth;
   sudo: SudoConfig;
+  login_key: LoginKey | null;
 }
 
 export interface ProviderView {
@@ -228,6 +234,7 @@ export type ConnectEvent =
       can_use_credential: boolean;
     }
   | { type: "choose_agent_identity"; request_id: string; identities: AgentIdentityView[] }
+  | { type: "choose_login_key"; request_id: string; keys: string[] }
   | { type: "connected"; session_id: string; title: string }
   | { type: "failed"; message: string; credential_status: string | null }
   | { type: "sudo"; status: SudoStatus; message: string }
@@ -238,7 +245,8 @@ export type ConnectResponse =
   | { type: "host_key"; accept: boolean }
   | { type: "input"; value: string | null }
   | { type: "keyboard"; answers: { value: string; use_credential: boolean }[] | null }
-  | { type: "agent_identity"; index: number | null };
+  | { type: "agent_identity"; index: number | null }
+  | { type: "login_key"; index: number | null };
 
 export type TermEvent = { type: "data"; data: string } | { type: "closed"; reason: string } | { type: "locked" };
 

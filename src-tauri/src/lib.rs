@@ -66,6 +66,7 @@ pub fn run() {
             commands::inventory_delete,
             commands::inventory_remove_hosts,
             commands::host_update,
+            commands::host_set_sudo,
             commands::host_remove,
             commands::host_clear_associations,
             commands::association_confirm,

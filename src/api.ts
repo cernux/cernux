@@ -6,6 +6,7 @@ import type {
   ConnectRequest,
   ConnectResponse,
   ImportReport,
+  LoginKey,
   ProfileAuth,
   ProviderKind,
   ProviderAction,
@@ -68,8 +69,17 @@ export const api = {
 
   hostUpdate: (
     hostId: string,
-    patch: { port: number; hostname: string | null; label: string | null; username: string | null; sudo: SudoConfig },
+    patch: {
+      port: number;
+      hostname: string | null;
+      label: string | null;
+      username: string | null;
+      sudo: SudoConfig;
+      /** undefined = keep, null = forget */
+      login_key?: LoginKey | null;
+    },
   ) => invoke<void>("host_update", { hostId, patch }),
+  hostSetSudo: (hostId: string, sudo: SudoConfig) => invoke<void>("host_set_sudo", { hostId, sudo }),
   hostRemove: (hostId: string) => invoke<void>("host_remove", { hostId }),
   hostClearAssociations: (hostId: string) => invoke<void>("host_clear_associations", { hostId }),
   associationConfirm: (hostId: string, providerId: string, credentialRef: string) =>
@@ -108,6 +118,8 @@ export const api = {
     username: string;
     auth: ProfileAuth;
     sudo: SudoConfig;
+    /** undefined = keep, null = forget */
+    login_key?: LoginKey | null;
   }) => invoke<string>("profile_save", { input }),
   profileDuplicate: (id: string) => invoke<string>("profile_duplicate", { id }),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),

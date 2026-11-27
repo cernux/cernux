@@ -202,6 +202,10 @@ pub struct Host {
     pub preferred_reference: Option<CredentialRef>,
     #[serde(default)]
     pub sudo: SudoConfig,
+    /// Key used to log in when the server only accepts public keys (the password-manager
+    /// entry is then used for sudo). Remembered after the first successful login.
+    #[serde(default)]
+    pub login_key: Option<LoginKey>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -286,6 +290,19 @@ pub enum ProviderSecret {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
+pub enum LoginKey {
+    /// Private key file (path only; never copied).
+    File {
+        path: String,
+        #[serde(default)]
+        passphrase_ref: Option<CredentialRef>,
+    },
+    /// SSH agent identity (SHA256 fingerprint).
+    Agent { fingerprint: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum ProfileAuth {
     /// Search the allowed password managers by address at connection time; the
     /// chosen entry is then remembered as `ProviderRef`.
@@ -319,6 +336,10 @@ pub struct Profile {
     pub auth: ProfileAuth,
     #[serde(default)]
     pub sudo: SudoConfig,
+    /// Key used to log in when the server only accepts public keys (the password-manager
+    /// entry is then used for sudo). Remembered after the first successful login.
+    #[serde(default)]
+    pub login_key: Option<LoginKey>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

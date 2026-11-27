@@ -356,6 +356,7 @@ pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>)
                         associations: vec![],
                         preferred_reference: None,
                         sudo: SudoConfig::default(),
+                        login_key: None,
                     });
                     added += 1;
                 }
@@ -457,6 +458,28 @@ pub struct HostPatch {
     label: Option<String>,
     username: Option<String>,
     sudo: SudoConfig,
+    /// Absent = keep; null = forget; value = set.
+    #[serde(default, deserialize_with = "double_option")]
+    login_key: Option<Option<LoginKey>>,
+}
+
+/// Distinguishes an absent field (None) from an explicit null (Some(None)).
+fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Some(Option::deserialize(d)?))
+}
+
+fn clean_login_key(k: Option<LoginKey>) -> AppResult<Option<LoginKey>> {
+    Ok(match k {
+        Some(LoginKey::File { path, passphrase_ref }) => {
+            let path = clean_path(&path).ok_or_else(|| AppError::invalid("Select a private key file."))?;
+            Some(LoginKey::File { path, passphrase_ref })
+        }
+        other => other,
+    })
 }
 
 #[tauri::command]
@@ -474,6 +497,10 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         validate_username(u)?;
     }
     let label = opt_name(patch.label, "label")?;
+    let login_key = match patch.login_key {
+        Some(k) => Some(clean_login_key(k)?),
+        None => None,
+    };
     st.mutate(|s| {
         if let SudoSource::ProviderRef { provider_id, .. } = &patch.sudo.source {
             if s.provider(provider_id).is_none() {
@@ -490,6 +517,25 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         h.label = label;
         h.username = username;
         h.sudo = patch.sudo;
+        if let Some(k) = login_key {
+            h.login_key = k;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Remember the sudo choice made in the connection dialog (explicit user opt-in).
+#[tauri::command]
+pub async fn host_set_sudo(w: WebviewWindow, st: S<'_>, host_id: String, sudo: SudoConfig) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        if let SudoSource::ProviderRef { provider_id, .. } = &sudo.source {
+            if s.provider(provider_id).is_none() {
+                return Err(AppError::invalid("Unknown password manager."));
+            }
+        }
+        s.host_mut(&host_id)?.sudo = sudo;
         Ok(())
     })
     .await
@@ -948,6 +994,9 @@ pub struct ProfileInput {
     username: String,
     auth: ProfileAuth,
     sudo: SudoConfig,
+    /// Absent = keep the stored value; null = forget.
+    #[serde(default, deserialize_with = "double_option")]
+    login_key: Option<Option<LoginKey>>,
 }
 
 #[tauri::command]
@@ -965,6 +1014,10 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
         return Err(AppError::invalid("Invalid port."));
     }
     let mut input = input;
+    let login_key = match input.login_key.take() {
+        Some(k) => Some(clean_login_key(k)?),
+        None => None,
+    };
     if let ProfileAuth::KeyFile { path, .. } = &mut input.auth {
         *path = clean_path(path).unwrap_or_default();
         if path.is_empty() || path.chars().any(|c| c.is_control()) {
@@ -1003,6 +1056,10 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             username,
             auth: input.auth.clone(),
             sudo: input.sudo.clone(),
+            login_key: match &login_key {
+                Some(k) => k.clone(),
+                None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).and_then(|x| x.login_key.clone()),
+            },
         };
         let id = p.id.clone();
         match s.profiles.iter_mut().find(|x| x.id == id) {
@@ -1222,6 +1279,7 @@ mod tests {
             associations: vec![],
             preferred_reference: None,
             sudo: SudoConfig::default(),
+            login_key: None,
         };
         s.hosts.push(mk("a", &["i1"]));
         s.hosts.push(mk("bb", &["i1", "i2"]));
