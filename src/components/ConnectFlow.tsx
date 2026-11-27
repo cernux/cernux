@@ -35,6 +35,7 @@ type Prompt = Extract<
 const STAGES: Record<string, string> = {
   connecting: "Connecting and verifying the server identity…",
   fetching_credential: "Fetching the credential from the password manager…",
+  key_passphrase_lookup: "Looking for the key passphrase in your password managers…",
   authenticating: "Authenticating…",
   opening_shell: "Opening terminal…",
 };
@@ -45,6 +46,7 @@ export default function ConnectFlow(props: {
   onDone: () => void;
   toast: (kind: "info" | "error" | "ok", text: string) => void;
   reload: () => void;
+  providerName: (id: string) => string;
 }) {
   const { spec } = props;
   const host = spec.host;
@@ -178,6 +180,27 @@ export default function ConnectFlow(props: {
           `sudo: ${ev.message}`,
         );
         break;
+      case "passphrase_from_vault": {
+        const name = props.providerName(ev.provider_id);
+        props.toast("ok", `Key passphrase taken from ${name}.`);
+        // Remember which entry unlocks this key (reference only).
+        if (profile && profile.auth.type === "key_file") {
+          api
+            .profileSave({
+              id: profile.id,
+              name: profile.name,
+              context_id: profile.context_id,
+              address: profile.address,
+              port: profile.port,
+              username: profile.username,
+              auth: { ...profile.auth, passphrase_ref: { provider_id: ev.provider_id, credential_ref: ev.credential_ref } },
+              sudo: profile.sudo,
+            })
+            .then(props.reload)
+            .catch(() => {});
+        }
+        break;
+      }
       case "failed":
         setPrompt(null);
         setFailure({ message: ev.message, credential_status: ev.credential_status });

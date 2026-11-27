@@ -3,6 +3,7 @@
 //! locking the app) never interrupts the SSH connection.
 
 pub mod connect;
+pub mod legacy_pem;
 pub mod sudo;
 #[cfg(test)]
 mod it_tests;

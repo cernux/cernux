@@ -8,6 +8,13 @@ rm -rf "$IT" && mkdir -p "$IT/keys"
 ssh-keygen -q -t ed25519 -N "key-pass-123" -C "sshclient-it" -f "$IT/id_it"
 ssh-keygen -q -t rsa -b 2048 -m PKCS8 -N "key-pass-123" -C "sshclient-it-pkcs8" -f "$IT/id_it_pkcs8"
 cat "$IT/id_it.pub" "$IT/id_it_pkcs8.pub" > "$IT/keys/alice.pub"
+# Legacy OpenSSL "traditional" encrypted PEM keys.
+openssl genrsa -aes256 -traditional -passout pass:key-pass-123 -out "$IT/rsa_pem_aes256" 2048 2>/dev/null
+openssl genrsa -des3 -traditional -passout pass:key-pass-123 -out "$IT/rsa_pem_des3" 2048 2>/dev/null
+openssl genrsa -aes128 -traditional -passout pass:key-pass-123 -out "$IT/rsa_pem_aes128" 2048 2>/dev/null
+openssl ecparam -name prime256v1 -genkey -noout | openssl ec -aes256 -passout pass:key-pass-123 -out "$IT/ec_pem_aes256" 2>/dev/null
+chmod 600 "$IT"/*_pem_*
+for k in rsa_pem_aes256 rsa_pem_des3 ec_pem_aes256; do ssh-keygen -y -P key-pass-123 -f "$IT/$k" >> "$IT/keys/alice.pub"; done
 OWNER="$(stat -c %u "$ROOT"):$(stat -c %g "$ROOT")"
 [ "$(id -u)" = 0 ] && chown -R "$OWNER" "$IT"
 docker build -q --network host -t sshclient-it-sshd "$ROOT/tests/sshd" >/dev/null
@@ -16,12 +23,12 @@ docker run -d --rm --name sshclient-it-sshd --network host -v "$IT/keys:/keys:ro
 trap 'docker rm -f sshclient-it-sshd >/dev/null 2>&1 || true' EXIT
 sleep 1
 if command -v cargo >/dev/null 2>&1; then
-  export SSHC_IT_ADDR=127.0.0.1:2222 SSHC_IT_KEY="$IT/id_it" SSHC_IT_KEY2="$IT/id_it_pkcs8"
-  cd "$ROOT/src-tauri" && cargo test --lib ssh_it -- --ignored --test-threads=1
+  export SSHC_IT_ADDR=127.0.0.1:2222 SSHC_IT_KEY="$IT/id_it" SSHC_IT_KEY2="$IT/id_it_pkcs8" SSHC_PEM_DIR="$IT"
+  cd "$ROOT/src-tauri" && cargo test --lib -- --ignored --test-threads=1 ssh_it openssl_generated_keys
 else
   # Use the reproducible build container (build/docker/Dockerfile).
   docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" -w /work/src-tauri \
     -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo \
-    -e SSHC_IT_ADDR=127.0.0.1:2222 -e SSHC_IT_KEY=/work/.cache/it/id_it -e SSHC_IT_KEY2=/work/.cache/it/id_it_pkcs8 \
-    ssh-client-build:local cargo test --lib ssh_it -- --ignored --test-threads=1
+    -e SSHC_IT_ADDR=127.0.0.1:2222 -e SSHC_IT_KEY=/work/.cache/it/id_it -e SSHC_IT_KEY2=/work/.cache/it/id_it_pkcs8 -e SSHC_PEM_DIR=/work/.cache/it \
+    ssh-client-build:local cargo test --lib -- --ignored --test-threads=1 ssh_it openssl_generated_keys
 fi

@@ -266,8 +266,13 @@ pub enum ProfileAuth {
     /// Ask for the password at connection time; never stored.
     AskPassword,
     ProviderRef { provider_id: String, credential_ref: String },
-    /// Path to a private key file. The key content is never copied.
-    KeyFile { path: String },
+    /// Path to a private key file. The key content is never copied. `passphrase_ref`:
+    /// password-manager entry whose password decrypted the key last time (reference only).
+    KeyFile {
+        path: String,
+        #[serde(default)]
+        passphrase_ref: Option<CredentialRef>,
+    },
     /// SSH agent; optional selected identity (SHA256 fingerprint).
     Agent { fingerprint: Option<String> },
 }
