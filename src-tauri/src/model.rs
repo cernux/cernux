@@ -228,6 +228,16 @@ pub struct ProviderInstance {
     /// Path to the `bw` executable (None = search PATH).
     #[serde(default)]
     pub cli_path: Option<String>,
+    /// Bitwarden: PEM file with the CA that signed a self-hosted server certificate.
+    #[serde(default)]
+    pub ca_cert_path: Option<String>,
+    /// Bitwarden: also trust CAs installed in the operating system store.
+    #[serde(default = "default_true")]
+    pub use_system_ca: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -250,6 +260,9 @@ pub enum ProviderSecret {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ProfileAuth {
+    /// Search the allowed password managers by address at connection time; the
+    /// chosen entry is then remembered as `ProviderRef`.
+    Search,
     /// Ask for the password at connection time; never stored.
     AskPassword,
     ProviderRef { provider_id: String, credential_ref: String },
@@ -268,6 +281,8 @@ pub struct Profile {
     pub context_id: Option<String>,
     pub address: String,
     pub port: u16,
+    /// Empty = take the username from the password-manager entry.
+    #[serde(default)]
     pub username: String,
     pub auth: ProfileAuth,
     #[serde(default)]
@@ -403,6 +418,8 @@ mod tests {
                 endpoint: None,
                 server_url: None,
                 cli_path: None,
+                ca_cert_path: None,
+                use_system_ca: true,
             });
         }
         s.contexts.push(Context { id: "a".into(), name: "A".into(), allowed_providers: Some(vec!["kp".into()]) });

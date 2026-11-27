@@ -17,6 +17,8 @@ Honest list of what is not done or not verified. Please read before relying on t
 * `bw list items --search` behaviour (which fields are searched) is not documented by Bitwarden;
   the app filters results itself, but entries where the IP is only in a field the CLI does not
   search may be missed.
+* Bitwarden CLI and OS certificate store: on Windows/macOS, `NODE_USE_SYSTEM_CA` only works if the
+  `bw` binary embeds Node.js ≥ 22.19 (undocumented); select the CA PEM file if needed.
 
 ## Security
 * Memory wiping is best effort (Rust/serde/OS copies, WebView input fields, child processes).

@@ -251,13 +251,15 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
             Target::Profile { profile_id } => {
                 let p = s.profile(profile_id)?;
                 let cred = match &p.auth {
-                    crate::model::ProfileAuth::AskPassword => CredentialChoice::AskPassword,
-                    crate::model::ProfileAuth::ProviderRef { provider_id, credential_ref } => CredentialChoice::ProviderRef {
+                    // The UI searches the password managers first and sends the chosen entry.
+                    crate::model::ProfileAuth::Search => None,
+                    crate::model::ProfileAuth::AskPassword => Some(CredentialChoice::AskPassword),
+                    crate::model::ProfileAuth::ProviderRef { provider_id, credential_ref } => Some(CredentialChoice::ProviderRef {
                         provider_id: provider_id.clone(),
                         credential_ref: credential_ref.clone(),
-                    },
-                    crate::model::ProfileAuth::KeyFile { path } => CredentialChoice::KeyFile { path: path.clone() },
-                    crate::model::ProfileAuth::Agent { fingerprint } => CredentialChoice::Agent { fingerprint: fingerprint.clone() },
+                    }),
+                    crate::model::ProfileAuth::KeyFile { path } => Some(CredentialChoice::KeyFile { path: path.clone() }),
+                    crate::model::ProfileAuth::Agent { fingerprint } => Some(CredentialChoice::Agent { fingerprint: fingerprint.clone() }),
                 };
                 (
                     p.context_id.clone().unwrap_or_else(|| "manual".into()),
@@ -265,8 +267,8 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
                     None,
                     p.address.clone(),
                     p.port,
-                    Some(p.username.clone()),
-                    Some(cred),
+                    Some(p.username.clone()).filter(|u| !u.is_empty()),
+                    cred,
                     p.name.clone(),
                 )
             }
@@ -544,15 +546,44 @@ async fn load_key(ctx: &Ctx, path: &str) -> Result<russh::keys::PrivateKey, Fail
     let content = Zeroizing::new(std::fs::read_to_string(p).map_err(|_| ("Cannot read the private key file.".to_string(), None))?);
     match russh::keys::decode_secret_key(&content, None) {
         Ok(k) => Ok(k),
-        Err(russh::keys::Error::KeyIsEncrypted) => {
-            let pass = ctx
-                .ask_input(InputKind::KeyPassphrase, "Passphrase for the private key".into())
-                .await
-                .map_err(fail)?;
-            russh::keys::decode_secret_key(&content, Some(pass.as_str()))
-                .map_err(|_| ("Wrong passphrase or unsupported key.".to_string(), None))
+        Err(e) if key_looks_encrypted(&content, &e) => {
+            // Local decryption only (nothing is sent to the server): a few retries are safe.
+            let mut label = "Passphrase for the private key".to_string();
+            for attempt in 1..=3 {
+                let pass = ctx.ask_input(InputKind::KeyPassphrase, label.clone()).await.map_err(fail)?;
+                if let Ok(k) = russh::keys::decode_secret_key(&content, Some(pass.as_str())) {
+                    return Ok(k);
+                }
+                label = format!("Wrong passphrase - try again ({}/3)", attempt + 1);
+            }
+            Err(("Wrong passphrase for the private key.".into(), None))
         }
-        Err(_) => Err(("Unsupported or corrupt private key.".into(), None)),
+        Err(_) => Err(("Unsupported or corrupt private key (OpenSSH, PEM, PKCS#8 and PuTTY formats are supported).".into(), None)),
+    }
+}
+
+/// OpenSSH reports `KeyIsEncrypted`, but encrypted PKCS#8 / PEM / PuTTY keys fail with
+/// parse errors when no passphrase is given, so the headers are checked too.
+pub fn key_looks_encrypted(content: &str, err: &russh::keys::Error) -> bool {
+    matches!(err, russh::keys::Error::KeyIsEncrypted)
+        || content.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+        || content.contains("Proc-Type: 4,ENCRYPTED")
+        || content.lines().any(|l| l.starts_with("Encryption:") && l.trim_end() != "Encryption: none")
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::key_looks_encrypted;
+
+    #[test]
+    fn detects_encrypted_key_formats() {
+        let other = russh::keys::Error::KeyIsCorrupt;
+        assert!(key_looks_encrypted("-----BEGIN ENCRYPTED PRIVATE KEY-----\nMII...", &other));
+        assert!(key_looks_encrypted("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n", &other));
+        assert!(key_looks_encrypted("PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: aes256-cbc\n", &other));
+        assert!(!key_looks_encrypted("PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n", &other));
+        assert!(!key_looks_encrypted("-----BEGIN PRIVATE KEY-----\n", &other));
+        assert!(key_looks_encrypted("", &russh::keys::Error::KeyIsEncrypted));
     }
 }
 

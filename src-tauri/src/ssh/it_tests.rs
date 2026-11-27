@@ -209,6 +209,18 @@ async fn ssh_it_key_file_auth() {
     let sid = evs.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
     let out = run_cmd(&h, &sid, "echo KEY-$((40+2))\n", "KEY-42").await;
     assert!(out.contains("KEY-42"));
+    // Encrypted PKCS#8 key (parse error without passphrase): passphrase must be asked;
+    // a wrong passphrase is retried locally, then the right one works.
+    if let Ok(key2) = std::env::var("SSHC_IT_KEY2") {
+        let evs = drive(
+            &h,
+            req(CredentialChoice::KeyFile { path: key2 }, None),
+            vec![("key_passphrase", Some("wrong".into())), ("key_passphrase", Some("key-pass-123".into()))],
+            false,
+        )
+        .await;
+        assert!(has(&evs, "connected"), "{evs:?}");
+    }
     // Lock: views detached, session kept (default policy), input refused while locked.
     h.app.lock("test").await;
     assert!(!h.app.is_unlocked());

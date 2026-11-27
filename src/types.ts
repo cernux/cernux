@@ -73,6 +73,7 @@ export interface Host {
 }
 
 export type ProfileAuth =
+  | { type: "search" }
   | { type: "ask_password" }
   | { type: "provider_ref"; provider_id: string; credential_ref: string }
   | { type: "key_file"; path: string }
@@ -97,6 +98,8 @@ export interface ProviderView {
   endpoint: string | null;
   server_url: string | null;
   cli_path: string | null;
+  ca_cert_path: string | null;
+  use_system_ca: boolean;
   has_api_key: boolean;
   paired_databases: number;
 }

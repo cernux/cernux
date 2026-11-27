@@ -786,6 +786,8 @@ mod tests {
             endpoint: Some(path.to_string_lossy().into()),
             server_url: None,
             cli_path: None,
+            ca_cert_path: None,
+            use_system_ca: true,
         };
         let p = KeePassProvider::new(&inst, vec![]);
         let q = HostQuery { address: "10.0.0.11".into(), port: 22 };
@@ -814,6 +816,8 @@ mod tests {
             endpoint: Some("/nonexistent/socket/path".into()),
             server_url: None,
             cli_path: None,
+            ca_cert_path: None,
+            use_system_ca: true,
         };
         let p = KeePassProvider::new(&inst, vec![]);
         let s = p.search(&HostQuery { address: "10.0.0.1".into(), port: 22 }).await;
