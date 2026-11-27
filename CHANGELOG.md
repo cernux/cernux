@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.14 — 2026-11-27
+* Fix: OpenSSH-format keys encrypted with the legacy `3des-cbc` cipher (accepted by ssh-keygen)
+  were reported as "wrong passphrase". Read support enabled (ssh-cipher `tdes`). Real-SSH test with
+  an ed25519 / 3des-cbc / bcrypt-100 key and a passphrase containing $ @ ,.
+
 ## 0.1.13 — 2026-11-27
 * Fix: encrypted PKCS#8 keys (`BEGIN ENCRYPTED PRIVATE KEY`) using PBKDF2-HMAC-SHA1 and/or 3DES —
   a common legacy format that ssh-keygen accepts — were reported as "wrong passphrase". Now
