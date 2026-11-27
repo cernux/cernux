@@ -19,6 +19,8 @@ spec's *proposals*. Product requirements marked **mandatory** in the spec were n
 | D12 | Licence | Apache-2.0 (spec proposal). All direct dependencies are MIT/Apache-2.0 compatible (see below). | Adopted |
 | D13 | UI language | English UI through a small `t()` layer (`src/i18n.ts`) ready for translation. | Adopted |
 | D15 | `freezePrototype` | Disabled: freezing `Object.prototype` breaks xterm.js 6 (it assigns `obj.toString`, which throws on a frozen prototype). Mitigated by strict CSP (`script-src 'self'`), no remote content and backend-side authorization of every command. | Adopted |
+| D16 | Encrypted key passphrases | Legacy OpenSSL PEM (`DEK-Info` AES-128/192/256-CBC, DES-EDE3-CBC) is decrypted with RustCrypto `aes`/`des`/`cbc`/`md-5` (EVP_BytesToKey-MD5, as OpenSSL), because russh only handles AES-128-CBC. Before asking, passwords of password-manager entries for the host (remembered ref → host associations → search of allowed managers, max 8) are tried **locally** as the passphrase; each secret is wiped after the attempt; only a reference to the working entry is stored. | Adopted |
+| D17 | Versioning | Every build bumps the patch version (`scripts/bump-version.sh`, called by `scripts/build-in-docker.sh`); "Unreleased" CHANGELOG section is dated automatically. | Adopted |
 | D14 | Identifier | `io.github.sshclient.desktop` — provisional, must change with the final product name. | Provisional |
 
 ## D02 — Why russh instead of system OpenSSH

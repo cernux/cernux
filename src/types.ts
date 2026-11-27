@@ -76,7 +76,7 @@ export type ProfileAuth =
   | { type: "search" }
   | { type: "ask_password" }
   | { type: "provider_ref"; provider_id: string; credential_ref: string }
-  | { type: "key_file"; path: string }
+  | { type: "key_file"; path: string; passphrase_ref?: { provider_id: string; credential_ref: string } | null }
   | { type: "agent"; fingerprint: string | null };
 
 export interface Profile {
@@ -186,7 +186,7 @@ export type Target = { type: "host"; host_id: string } | { type: "profile"; prof
 export type CredentialChoice =
   | { type: "provider_ref"; provider_id: string; credential_ref: string }
   | { type: "ask_password" }
-  | { type: "key_file"; path: string }
+  | { type: "key_file"; path: string; passphrase_ref?: { provider_id: string; credential_ref: string } | null }
   | { type: "agent"; fingerprint: string | null };
 
 export interface ConnectRequest {
@@ -231,6 +231,7 @@ export type ConnectEvent =
   | { type: "connected"; session_id: string; title: string }
   | { type: "failed"; message: string; credential_status: string | null }
   | { type: "sudo"; status: SudoStatus; message: string }
+  | { type: "passphrase_from_vault"; provider_id: string; credential_ref: string }
   | { type: "done" };
 
 export type ConnectResponse =

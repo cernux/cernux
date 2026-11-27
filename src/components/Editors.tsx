@@ -176,7 +176,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
             const v = e.target.value;
             setAuth(
               v === "key_file"
-                ? { type: "key_file", path: "" }
+                ? { type: "key_file", path: "", passphrase_ref: null }
                 : v === "agent"
                   ? { type: "agent", fingerprint: null }
                   : v === "provider_ref"
@@ -206,12 +206,27 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
           <button
             onClick={async () => {
               const f = await open({ multiple: false, directory: false, title: "Select private key" });
-              if (typeof f === "string") setAuth({ type: "key_file", path: f });
+              if (typeof f === "string") setAuth({ type: "key_file", path: f, passphrase_ref: null });
             }}
           >
             Browse…
           </button>
         </div>
+      )}
+      {auth.type === "key_file" && (
+        <p className="muted small">
+          If the key is encrypted, its passphrase is first looked up in the password managers allowed for the context (entries for{" "}
+          {address || "this host"}) and tried locally; you are only asked if none works.
+          {auth.passphrase_ref && (
+            <>
+              {" "}
+              Remembered entry: {st.providers.find((x) => x.id === auth.passphrase_ref!.provider_id)?.name ?? "removed manager"}.{" "}
+              <button className="link" onClick={() => setAuth({ ...auth, passphrase_ref: null })}>
+                Forget
+              </button>
+            </>
+          )}
+        </p>
       )}
       {auth.type === "agent" && (
         <div>

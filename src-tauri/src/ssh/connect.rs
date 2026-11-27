@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use super::sudo::{self, SudoStatus};
 use super::SudoSignal;
 use crate::error::{AppError, AppResult};
-use crate::model::{now_secs, validate_username, AssociationStatus, KnownHostKey, SudoSource};
+use crate::model::{now_secs, validate_username, AssociationStatus, CredentialRef, KnownHostKey, SudoSource};
 use crate::providers::{HostQuery, ResolveError};
 use crate::state::AppState;
 
@@ -41,7 +41,11 @@ pub enum Target {
 pub enum CredentialChoice {
     ProviderRef { provider_id: String, credential_ref: String },
     AskPassword,
-    KeyFile { path: String },
+    KeyFile {
+        path: String,
+        #[serde(default)]
+        passphrase_ref: Option<CredentialRef>,
+    },
     Agent { fingerprint: Option<String> },
 }
 
@@ -92,6 +96,8 @@ pub enum ConnectEvent {
     /// `credential_status`: "gone" | "not_matching" lets the UI offer a new search.
     Failed { message: String, credential_status: Option<String> },
     Sudo { status: SudoStatus, message: String },
+    /// The key passphrase was found in a password manager (remember the reference).
+    PassphraseFromVault { provider_id: String, credential_ref: String },
     Done,
 }
 
@@ -238,6 +244,10 @@ struct Plan {
     known: Option<KnownHostKey>,
     keepalive: u32,
     title: String,
+    /// Providers allowed for this context (never widened).
+    allowed: Vec<String>,
+    /// References already associated with this host (preferred first).
+    known_refs: Vec<CredentialRef>,
 }
 
 async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
@@ -258,7 +268,9 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
                         provider_id: provider_id.clone(),
                         credential_ref: credential_ref.clone(),
                     }),
-                    crate::model::ProfileAuth::KeyFile { path } => Some(CredentialChoice::KeyFile { path: path.clone() }),
+                    crate::model::ProfileAuth::KeyFile { path, passphrase_ref } => {
+                        Some(CredentialChoice::KeyFile { path: path.clone(), passphrase_ref: passphrase_ref.clone() })
+                    }
                     crate::model::ProfileAuth::Agent { fingerprint } => Some(CredentialChoice::Agent { fingerprint: fingerprint.clone() }),
                 };
                 (
@@ -297,9 +309,21 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
             validate_username(u)?;
         }
         let known = s.known_host(&scope, &address, port).cloned();
+        let known_refs: Vec<CredentialRef> = host_id
+            .as_deref()
+            .and_then(|id| s.host(id).ok())
+            .map(|h| {
+                let mut v: Vec<CredentialRef> = h.preferred_reference.iter().cloned().collect();
+                v.extend(h.associations.iter().filter(|a| a.is_usable()).map(|a| CredentialRef {
+                    provider_id: a.provider_instance_id.clone(),
+                    credential_ref: a.credential_ref.clone(),
+                }));
+                v.dedup();
+                v
+            })
+            .unwrap_or_default();
         Ok(Plan {
             scope,
-            context_id,
             host_id,
             address,
             port,
@@ -308,6 +332,9 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
             known,
             keepalive: s.settings.keepalive_secs,
             title: format!("{title}"),
+            allowed: s.allowed_providers(context_id.as_deref()),
+            known_refs,
+            context_id,
         })
     })
     .await?
@@ -484,8 +511,8 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                     return Err(("The server does not accept password authentication for this user.".into(), None));
                 }
             }
-            CredentialChoice::KeyFile { path } => {
-                let key = load_key(ctx, path).await?;
+            CredentialChoice::KeyFile { path, passphrase_ref } => {
+                let key = load_key(ctx, path, &plan, &query, passphrase_ref.as_ref()).await?;
                 let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
                 handle
                     .authenticate_publickey(username.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
@@ -536,7 +563,78 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     Ok(())
 }
 
-async fn load_key(ctx: &Ctx, path: &str) -> Result<russh::keys::PrivateKey, Fail> {
+enum KeyDecodeError {
+    Wrong,
+    Unsupported(String),
+}
+
+/// Decrypt a private key with `pass` (local operation, nothing is sent anywhere).
+fn decode_key(content: &str, pass: &str) -> Result<russh::keys::PrivateKey, KeyDecodeError> {
+    if super::legacy_pem::is_legacy_encrypted(content) {
+        use super::legacy_pem::LegacyPemError;
+        return match super::legacy_pem::decrypt(content, pass) {
+            Ok(pem) => russh::keys::decode_secret_key(&pem, None).map_err(|_| KeyDecodeError::Unsupported("unsupported key type in PEM file".into())),
+            Err(LegacyPemError::Decrypt) => Err(KeyDecodeError::Wrong),
+            Err(LegacyPemError::Unsupported(c)) => Err(KeyDecodeError::Unsupported(format!("PEM cipher {c} is not supported"))),
+            Err(_) => Err(KeyDecodeError::Unsupported("malformed PEM file".into())),
+        };
+    }
+    russh::keys::decode_secret_key(content, Some(pass)).map_err(|_| KeyDecodeError::Wrong)
+}
+
+/// Try passwords of password-manager entries for this host as the key passphrase:
+/// the remembered reference first, then the host's known references, then a search of the
+/// allowed managers. Decryption is local; each secret is wiped right after the attempt.
+async fn passphrase_from_vaults(
+    ctx: &Ctx,
+    content: &str,
+    plan: &Plan,
+    query: &HostQuery,
+    remembered: Option<&CredentialRef>,
+) -> Option<(russh::keys::PrivateKey, CredentialRef)> {
+    const MAX_TRIES: usize = 8;
+    let mut tried: Vec<CredentialRef> = Vec::new();
+    let try_ref = |r: CredentialRef| async move {
+        let p = ctx.app.provider(&r.provider_id).await.ok()?;
+        let secret = p.resolve(&r.credential_ref, query).await.ok()?;
+        decode_key(content, &secret.password).ok().map(|k| (k, r))
+    };
+    for r in remembered.into_iter().cloned().chain(plan.known_refs.iter().cloned()) {
+        if tried.len() >= MAX_TRIES || tried.contains(&r) || !plan.allowed.contains(&r.provider_id) {
+            continue;
+        }
+        tried.push(r.clone());
+        if let Some(found) = try_ref(r).await {
+            return Some(found);
+        }
+    }
+    for pid in &plan.allowed {
+        if ctx.alive().is_err() || tried.len() >= MAX_TRIES {
+            break;
+        }
+        let Ok(p) = ctx.app.provider(pid).await else { continue };
+        let out = p.search(query).await;
+        for c in out.candidates {
+            let r = CredentialRef { provider_id: pid.clone(), credential_ref: c.credential_ref };
+            if tried.len() >= MAX_TRIES || tried.contains(&r) {
+                continue;
+            }
+            tried.push(r.clone());
+            if let Some(found) = try_ref(r).await {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+async fn load_key(
+    ctx: &Ctx,
+    path: &str,
+    plan: &Plan,
+    query: &HostQuery,
+    remembered: Option<&CredentialRef>,
+) -> Result<russh::keys::PrivateKey, Fail> {
     let p = std::path::Path::new(path);
     let meta = std::fs::metadata(p)
         .map_err(|_| ("Private key file not found. Edit the connection and select its new location.".to_string(), None))?;
@@ -544,22 +642,35 @@ async fn load_key(ctx: &Ctx, path: &str) -> Result<russh::keys::PrivateKey, Fail
         return Err(("This is not a valid private key file.".into(), None));
     }
     let content = Zeroizing::new(std::fs::read_to_string(p).map_err(|_| ("Cannot read the private key file.".to_string(), None))?);
-    match russh::keys::decode_secret_key(&content, None) {
-        Ok(k) => Ok(k),
-        Err(e) if key_looks_encrypted(&content, &e) => {
-            // Local decryption only (nothing is sent to the server): a few retries are safe.
-            let mut label = "Passphrase for the private key".to_string();
-            for attempt in 1..=3 {
-                let pass = ctx.ask_input(InputKind::KeyPassphrase, label.clone()).await.map_err(fail)?;
-                if let Ok(k) = russh::keys::decode_secret_key(&content, Some(pass.as_str())) {
-                    return Ok(k);
-                }
-                label = format!("Wrong passphrase - try again ({}/3)", attempt + 1);
-            }
-            Err(("Wrong passphrase for the private key.".into(), None))
-        }
-        Err(_) => Err(("Unsupported or corrupt private key (OpenSSH, PEM, PKCS#8 and PuTTY formats are supported).".into(), None)),
+    let encrypted = match russh::keys::decode_secret_key(&content, None) {
+        Ok(k) => return Ok(k),
+        Err(e) => key_looks_encrypted(&content, &e),
+    };
+    if !encrypted {
+        return Err(("Unsupported or corrupt private key (OpenSSH, PEM, PKCS#8 and PuTTY formats are supported).".into(), None));
     }
+    // 1) Password managers first.
+    ctx.emit(ConnectEvent::Stage { stage: "key_passphrase_lookup".into() });
+    if let Some((k, r)) = passphrase_from_vaults(ctx, &content, plan, query, remembered).await {
+        ctx.emit(ConnectEvent::PassphraseFromVault { provider_id: r.provider_id, credential_ref: r.credential_ref });
+        return Ok(k);
+    }
+    // 2) Ask the user (local decryption only, so a few retries are safe).
+    let mut label = "Passphrase for the private key (not found in your unlocked password managers)".to_string();
+    for attempt in 1..=3 {
+        let pass = ctx.ask_input(InputKind::KeyPassphrase, label.clone()).await.map_err(fail)?;
+        match decode_key(&content, &pass) {
+            Ok(k) => return Ok(k),
+            Err(KeyDecodeError::Unsupported(why)) => {
+                return Err((format!("Cannot use this key: {why}. Convert it with: ssh-keygen -p -f <key> (keeps the passphrase, rewrites it in OpenSSH format)."), None))
+            }
+            Err(KeyDecodeError::Wrong) => label = format!("Wrong passphrase - try again ({}/3)", attempt + 1),
+        }
+    }
+    Err((
+        "The passphrase was rejected 3 times. If you are sure it is correct, convert the key with: ssh-keygen -p -f <key>".into(),
+        None,
+    ))
 }
 
 /// OpenSSH reports `KeyIsEncrypted`, but encrypted PKCS#8 / PEM / PuTTY keys fail with

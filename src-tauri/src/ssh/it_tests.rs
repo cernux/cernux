@@ -204,7 +204,7 @@ async fn ssh_it_nopasswd_sudo_sends_no_secret() {
 async fn ssh_it_key_file_auth() {
     let Some((addr, port, key)) = env() else { return };
     let h = harness(&addr, port, "alice").await;
-    let evs = drive(&h, req(CredentialChoice::KeyFile { path: key }, None), vec![("key_passphrase", Some("key-pass-123".into()))], true).await;
+    let evs = drive(&h, req(CredentialChoice::KeyFile { path: key, passphrase_ref: None }, None), vec![("key_passphrase", Some("key-pass-123".into()))], true).await;
     assert!(has(&evs, "connected"), "{evs:?}");
     let sid = evs.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
     let out = run_cmd(&h, &sid, "echo KEY-$((40+2))\n", "KEY-42").await;
@@ -214,16 +214,99 @@ async fn ssh_it_key_file_auth() {
     if let Ok(key2) = std::env::var("SSHC_IT_KEY2") {
         let evs = drive(
             &h,
-            req(CredentialChoice::KeyFile { path: key2 }, None),
+            req(CredentialChoice::KeyFile { path: key2, passphrase_ref: None }, None),
             vec![("key_passphrase", Some("wrong".into())), ("key_passphrase", Some("key-pass-123".into()))],
             false,
         )
         .await;
         assert!(has(&evs, "connected"), "{evs:?}");
     }
+    // Legacy OpenSSL PEM keys (AES-256-CBC, DES-EDE3-CBC, EC): correct passphrase must work.
+    if let Ok(dir) = std::env::var("SSHC_PEM_DIR") {
+        for name in ["rsa_pem_aes256", "rsa_pem_des3", "ec_pem_aes256"] {
+            let path = format!("{dir}/{name}");
+            let evs = drive(
+                &h,
+                req(CredentialChoice::KeyFile { path, passphrase_ref: None }, None),
+                vec![("key_passphrase", Some("key-pass-123".into()))],
+                false,
+            )
+            .await;
+            assert!(has(&evs, "connected"), "{name}: {evs:?}");
+        }
+    }
     // Lock: views detached, session kept (default policy), input refused while locked.
     h.app.lock("test").await;
     assert!(!h.app.is_unlocked());
     assert!(h.app.sessions.get(&sid).is_ok());
+    h.app.sessions.close_all().await;
+}
+
+/// In-memory password manager for tests: one entry for the host whose password is the key
+/// passphrase.
+struct TestVault;
+
+#[async_trait::async_trait]
+impl crate::providers::CredentialProvider for TestVault {
+    fn capabilities(&self) -> crate::providers::Capabilities {
+        crate::providers::Capabilities { search_by_host: true, needs_external_app: false, lockable: false, returns_secrets_with_metadata: false }
+    }
+    fn validate_config(&self) -> Result<(), String> {
+        Ok(())
+    }
+    async fn status(&self) -> (crate::providers::ProviderState, Option<String>, Option<crate::providers::ProviderAction>) {
+        (crate::providers::ProviderState::Ready, None, None)
+    }
+    async fn authenticate(&self, _: crate::providers::AuthInput) -> crate::providers::AuthOutcome {
+        crate::providers::AuthOutcome { state: crate::providers::ProviderState::Ready, message: None, updated_secret: None }
+    }
+    async fn search(&self, _: &crate::providers::HostQuery) -> crate::providers::SearchOutcome {
+        crate::providers::SearchOutcome {
+            state: crate::providers::ProviderState::Ready,
+            candidates: vec![
+                crate::providers::Candidate { credential_ref: "not-it".into(), title: "other".into(), username: None, location: None },
+                crate::providers::Candidate { credential_ref: "key-entry".into(), title: "key".into(), username: Some("alice".into()), location: None },
+            ],
+            complete: true,
+            message: None,
+            action: None,
+        }
+    }
+    async fn resolve(&self, r: &str, _: &crate::providers::HostQuery) -> Result<crate::providers::Resolved, crate::providers::ResolveError> {
+        let pw = if r == "key-entry" { "key-pass-123" } else { "unrelated" };
+        Ok(crate::providers::Resolved { username: Some("alice".into()), password: zeroize::Zeroizing::new(pw.into()) })
+    }
+    async fn lock(&self) {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_key_passphrase_from_password_manager() {
+    let Some((addr, port, key)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    h.app
+        .mutate(|s| {
+            s.providers.push(crate::model::ProviderInstance {
+                id: "vault".into(),
+                kind: crate::model::ProviderKind::Keepassxc,
+                name: "test vault".into(),
+                enabled: true,
+                endpoint: None,
+                server_url: None,
+                cli_path: None,
+                ca_cert_path: None,
+                use_system_ca: true,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.app.providers.write().await.insert("vault".into(), Arc::new(TestVault));
+    // No passphrase prompt expected: it must come from the password manager.
+    let evs = drive(&h, req(CredentialChoice::KeyFile { path: key, passphrase_ref: None }, None), vec![], true).await;
+    assert!(has(&evs, "connected"), "{evs:?}");
+    let from = evs.iter().find(|e| e["type"] == "passphrase_from_vault").expect("passphrase_from_vault event");
+    assert_eq!(from["credential_ref"], "key-entry");
+    assert!(!has(&evs, "input_required"));
     h.app.sessions.close_all().await;
 }

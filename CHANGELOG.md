@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.1.1 — unreleased
+## Unreleased
+
+## 0.1.1 — 2026-11-27
+* Fix: legacy OpenSSL encrypted PEM keys (`Proc-Type: 4,ENCRYPTED`, DEK-Info AES-192/256-CBC,
+  DES-EDE3-CBC, RSA and EC) failed even with the correct passphrase; now decrypted with
+  RustCrypto primitives before use. Clear message for unsupported ciphers.
+* Encrypted keys: the passphrase is first looked up in the password managers allowed for the
+  context (entries for the host, tried locally); the working entry is remembered as a reference.
+  The user is asked only if none works.
+* Builds bump the patch version automatically (`scripts/bump-version.sh`).
 * Fix: encrypted PKCS#8 private keys (`BEGIN ENCRYPTED PRIVATE KEY`) were reported as unsupported
   instead of asking for the passphrase; PEM/PuTTY encrypted keys detected too; up to 3 local
   passphrase attempts.
@@ -9,7 +18,7 @@
 * Bitwarden/Vaultwarden: trust OS certificates and/or a CA PEM file for self-hosted servers;
   explicit "certificate not trusted" error.
 
-## 0.1.0 — unreleased (alpha)
+## 0.1.0 — 2026-11-27 (alpha)
 First implementation of the MVP (spec phase 1):
 * Own master password, encrypted local vault (Argon2id + XChaCha20-Poly1305), lock, auto-lock,
   suspend detection, password change, destructive reset.

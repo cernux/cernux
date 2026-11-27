@@ -963,7 +963,7 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
     if input.port == 0 {
         return Err(AppError::invalid("Invalid port."));
     }
-    if let ProfileAuth::KeyFile { path } = &input.auth {
+    if let ProfileAuth::KeyFile { path, .. } = &input.auth {
         if path.trim().is_empty() || path.chars().any(|c| c.is_control()) {
             return Err(AppError::invalid("Select a private key file."));
         }

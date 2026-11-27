@@ -327,6 +327,7 @@ export default function MainView(props: { version: string }) {
           spec={f}
           toast={toast}
           reload={reload}
+          providerName={(id) => st.providers.find((p) => p.id === id)?.name ?? "a password manager"}
           onConnected={(sid, title) => {
             setTabs((ts) => [...ts, { sessionId: sid, title, closed: false, hostKey: f.host?.id }]);
             setActive(sid);

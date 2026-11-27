@@ -27,8 +27,10 @@ the Windows installer.
 ```sh
 docker build --network host -t ssh-client-build:local build/docker
 docker build --network host -t ssh-client-build-win:local -f build/docker/Dockerfile.windows build/docker
-scripts/build-in-docker.sh linux      # deb, rpm, AppImage
-scripts/build-in-docker.sh windows    # NSIS setup.exe (x86_64-pc-windows-msvc)
+scripts/build-in-docker.sh            # bump version, Linux + Windows, release/ + SHA256SUMS.txt
+scripts/build-in-docker.sh linux      # deb, rpm, AppImage (bumps the version)
+scripts/build-in-docker.sh windows    # NSIS setup.exe (bumps the version)
+NO_BUMP=1 scripts/build-in-docker.sh  # rebuild the current version
 ```
 
 Windows cross-compilation follows Tauri's documented, "less tested" path

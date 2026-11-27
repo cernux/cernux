@@ -1,6 +1,6 @@
 [package]
 name = "ssh-client"
-version = "0.1.0"
+version = "0.1.1"
 description = "Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
 authors = ["SSH Client contributors"]
 license = "Apache-2.0"
@@ -37,6 +37,11 @@ hkdf = "0.12"
 sha2 = "0.10"
 zeroize = { version = "1.8", features = ["derive"] }
 crypto_box = { version = "0.9", features = ["salsa20"] }
+# Legacy OpenSSL PEM key decryption (DEK-Info: AES-*-CBC / DES-EDE3-CBC, EVP_BytesToKey-MD5).
+aes = "0.8"
+des = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+md-5 = "0.10"
 
 # SSH: pure-Rust client, ring backend (portable cross-compilation, no cmake/nasm).
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
