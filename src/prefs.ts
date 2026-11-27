@@ -156,3 +156,31 @@ export function initPrefs() {
     if (handleZoomKey(e)) e.preventDefault();
   });
 }
+
+/** Collapsed sidebar groups (list ids, "__manual", "__recent"): opaque ids only. */
+export function getCollapsed(): Record<string, boolean> {
+  try {
+    const v = JSON.parse(read("ui.collapsed") ?? "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setCollapsedPref(v: Record<string, boolean>) {
+  write("ui.collapsed", JSON.stringify(Object.fromEntries(Object.entries(v).filter(([, c]) => c))));
+}
+
+/** Terminal font size (px). */
+export const TERM_FONT_MIN = 9;
+export const TERM_FONT_MAX = 24;
+export function getTermFontSize(): number {
+  const n = Number(read("ui.termFont"));
+  return n >= TERM_FONT_MIN && n <= TERM_FONT_MAX ? n : 13;
+}
+
+export function setTermFontSize(n: number) {
+  const v = Math.min(TERM_FONT_MAX, Math.max(TERM_FONT_MIN, Math.round(n)));
+  write("ui.termFont", String(v));
+  window.dispatchEvent(new Event("ui-term-font"));
+}

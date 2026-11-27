@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
 import type { PasswordCandidate } from "../types";
 import { Modal } from "./ui";
-import { terminalTheme } from "../prefs";
+import { getTermFontSize, terminalTheme } from "../prefs";
 
 /**
  * Terminal view attached to a backend-owned session.
@@ -13,6 +14,7 @@ import { terminalTheme } from "../prefs";
  * (OSC 8) are never opened, no web-links addon. Clipboard access only on user actions:
  * selecting text copies it; right-click or Ctrl+Shift+V pastes (bracketed paste when the shell
  * supports it); Ctrl+Shift+C copies.
+ * Ctrl+Shift+F: search the scrollback (local only). Ctrl+PageUp/PageDown switch tabs (main window).
  * Ctrl+Shift+P: choose a password-manager entry and type its password into the password prompt
  * shown in the terminal (sudo, su...). The backend refuses when no password prompt is shown.
  */
@@ -26,13 +28,15 @@ export default function TerminalView(props: {
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const [pwOpen, setPwOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<SearchAddon | null>(null);
 
   useEffect(() => {
     const term = new Terminal({
       cursorBlink: true,
       scrollback: 5000,
       fontFamily: '"Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace',
-      fontSize: 13,
+      fontSize: getTermFontSize(),
       allowProposedApi: false,
       linkHandler: { activate: () => {} },
       rightClickSelectsWord: false,
@@ -44,6 +48,18 @@ export default function TerminalView(props: {
     window.addEventListener("ui-theme", onTheme);
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const search = new SearchAddon();
+    term.loadAddon(search);
+    searchRef.current = search;
+    const onFont = () => {
+      term.options.fontSize = getTermFontSize();
+      try {
+        fit.fit();
+      } catch {
+        /* not visible */
+      }
+    };
+    window.addEventListener("ui-term-font", onFont);
     term.open(host.current!);
     termRef.current = term;
     fitRef.current = fit;
@@ -51,7 +67,14 @@ export default function TerminalView(props: {
     term.attachCustomKeyEventHandler((e) => {
       // Ctrl +/-/0 scale the app (handled by the window listener): never sent to the server.
       if ((e.ctrlKey || e.metaKey) && !e.altKey && ["+", "=", "-", "0"].includes(e.key)) return false;
+      // Ctrl+PageUp/PageDown switch tabs (handled by the main window): never sent to the server.
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "PageUp" || e.key === "PageDown")) return false;
       if (e.type !== "keydown" || !e.ctrlKey || !e.shiftKey) return true;
+      if (e.code === "KeyF") {
+        e.preventDefault();
+        setSearchOpen(true);
+        return false;
+      }
       if (e.code === "KeyP") {
         e.preventDefault();
         setPwOpen(true);
@@ -124,6 +147,7 @@ export default function TerminalView(props: {
     return () => {
       ro.disconnect();
       window.removeEventListener("ui-theme", onTheme);
+      window.removeEventListener("ui-term-font", onFont);
       window.clearTimeout(copyTimer);
       onSel.dispose();
       hostEl.removeEventListener("contextmenu", onContext);
@@ -150,6 +174,16 @@ export default function TerminalView(props: {
   return (
     <>
       <div className="terminal" ref={host} style={{ display: props.visible ? "block" : "none" }} />
+      {searchOpen && props.visible && searchRef.current && (
+        <SearchBar
+          search={searchRef.current}
+          onClose={() => {
+            searchRef.current?.clearDecorations();
+            setSearchOpen(false);
+            requestAnimationFrame(() => termRef.current?.focus());
+          }}
+        />
+      )}
       {pwOpen && props.visible && (
         <PasswordChooser
           sessionId={props.sessionId}
@@ -237,5 +271,44 @@ function PasswordChooser(props: { sessionId: string; onClose: () => void }) {
         <button onClick={props.onClose}>Cancel</button>
       </div>
     </Modal>
+  );
+}
+
+/** Ctrl+Shift+F: find in the scrollback. Enter = next, Shift+Enter = previous, Esc closes. */
+function SearchBar(props: { search: SearchAddon; onClose: () => void }) {
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState<boolean | null>(null);
+  const opts = { caseSensitive: false, decorations: { matchOverviewRuler: "#888", activeMatchColorOverviewRuler: "#f80", activeMatchBackground: "#f8a000" } };
+  const find = (back = false, text = q) => {
+    if (!text) return setFound(null);
+    setFound(back ? props.search.findPrevious(text, opts) : props.search.findNext(text, { ...opts, incremental: true }));
+  };
+  return (
+    <div className="term-search" onKeyDown={(e) => e.stopPropagation()}>
+      <input
+        autoFocus
+        placeholder="Find in terminal"
+        value={q}
+        spellCheck={false}
+        className={found === false ? "not-found" : ""}
+        onChange={(e) => {
+          setQ(e.target.value);
+          find(false, e.target.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") find(e.shiftKey);
+          else if (e.key === "Escape") props.onClose();
+        }}
+      />
+      <button className="icon" title="Previous (Shift+Enter)" onClick={() => find(true)}>
+        ↑
+      </button>
+      <button className="icon" title="Next (Enter)" onClick={() => find(false)}>
+        ↓
+      </button>
+      <button className="icon" title="Close (Esc)" onClick={props.onClose}>
+        ×
+      </button>
+    </div>
   );
 }

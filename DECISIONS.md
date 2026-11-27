@@ -26,6 +26,8 @@ spec's *proposals*. Product requirements marked **mandatory** in the spec were n
 | D20 | Legacy PKCS#8 keys | pkcs5 features `sha1-insecure` and `3des` enabled to **read** existing keys encrypted with PBES2 + PBKDF2-HMAC-SHA1 / DES-EDE3-CBC (a common legacy format accepted by ssh-keygen). The app never creates keys. PKCS#12-PBE/PBES1 not implemented (no maintained implementation; no custom crypto). | Adopted |
 | D21 | OpenSSH `3des-cbc` keys | ssh-cipher feature `tdes` enabled to **read** existing OpenSSH keys encrypted with 3des-cbc (found on a real user key). Decryption only. | Adopted |
 | D22 | SFTP + password on request | Added at the owner's request (spec lists SFTP as out of the initial scope, not excluded permanently). Small scope; details in the D22 section below. | Adopted (owner decision) |
+| D23 | Encrypted backup | Spec §7.3 ("an encrypted, restorable export/backup can be added later"), requested by the owner. Separate backup password, same primitives as the vault, master password required for export and restore, credentials of password managers optional (off by default), restore = replace all (no merge). Format in docs/VAULT_FORMAT.md. | Adopted |
+| D24 | GUI tests | tauri-driver + WebKitWebDriver with a dependency-free W3C client (tests/e2e/run.mjs) instead of WebdriverIO: fewer dev dependencies (supply chain), same protocol. Linux only (no WebDriver for WKWebView on macOS). | Adopted |
 | D14 | Identifier | `io.github.sshclient.desktop` — provisional, must change with the final product name. | Provisional |
 
 ## D02 — Why russh instead of system OpenSSH

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.1.24 — 2026-11-27
+* Terminal: search the scrollback with Ctrl+Shift+F (Enter / Shift+Enter, Esc); terminal font
+  size in Settings > General > Appearance.
+* Tabs: Ctrl+PageUp / Ctrl+PageDown switch tabs; the same host open twice is numbered
+  ("web01 (2)").
+* Sidebar: "Recent" section (last connections, stored in the encrypted vault as references);
+  every list, including "Manual connections", can be collapsed and the choice is remembered.
+* Encrypted backup / restore (Settings > Backup, D23): separate backup password, master password
+  required, password-manager credentials optional; restore previews and replaces all data.
+* Automated GUI tests (tauri-driver + WebKitWebDriver, `scripts/test-e2e.sh`, CI job `gui-e2e`).
+* Build: smaller and faster builds (library built only as `rlib`, lighter debug info),
+  `scripts/prune-build-cache.sh` run after every build; Vite 8.3.8 (dev-server advisories).
+
+## 0.1.23 — 2026-11-27
+* Intermediate Linux test build of 0.1.24's changes (not released).
+
 ## 0.1.22 — 2026-11-27
 * Build of 0.1.21 for all platforms (Linux packages and Windows installer); no code changes.
 

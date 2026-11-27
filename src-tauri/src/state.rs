@@ -189,6 +189,66 @@ impl AppState {
         tokio::task::block_in_place(|| u.change_password(&current, &new))
     }
 
+    /// Encrypted backup of the current data. Requires the master password again (someone at an
+    /// unlocked computer cannot take the data away without it).
+    pub async fn export_backup(&self, master: String, backup_password: String, include_secrets: bool) -> AppResult<Vec<u8>> {
+        let master = zeroize::Zeroizing::new(master);
+        let backup_password = zeroize::Zeroizing::new(backup_password);
+        self.require_unlocked()?;
+        let g = self.vault.lock().await;
+        let u = g.as_ref().ok_or(AppError::Locked)?;
+        tokio::task::block_in_place(|| {
+            u.verify_password(&master).map_err(|_| AppError::invalid("The master password is not correct."))?;
+            crate::vault::export_backup(&u.state, &backup_password, include_secrets, crate::vault::KDF_DEFAULT)
+        })
+    }
+
+    /// Decrypt a backup (preview or restore). Requires the master password of this vault.
+    pub async fn open_backup(&self, master: String, bytes: Vec<u8>, backup_password: String) -> AppResult<(crate::vault::BackupFile, State)> {
+        let master = zeroize::Zeroizing::new(master);
+        let backup_password = zeroize::Zeroizing::new(backup_password);
+        self.require_unlocked()?;
+        {
+            let g = self.vault.lock().await;
+            let u = g.as_ref().ok_or(AppError::Locked)?;
+            tokio::task::block_in_place(|| u.verify_password(&master)).map_err(|_| AppError::invalid("The master password is not correct."))?;
+        }
+        tokio::task::block_in_place(|| crate::vault::read_backup(&bytes, &backup_password)).map_err(|e| match e {
+            AppError::BadPassword | AppError::Integrity => AppError::invalid("Wrong backup password, or the file is damaged."),
+            e => e,
+        })
+    }
+
+    /// Replace all data with a backup's (open sessions keep running). Without secrets in the
+    /// backup, the current credentials of password managers with the same id are kept.
+    pub async fn restore_state(&self, mut new: State, includes_secrets: bool) -> AppResult<()> {
+        self.require_unlocked()?;
+        let ids: Vec<String> = {
+            let mut g = self.vault.lock().await;
+            let u = g.as_mut().ok_or(AppError::Locked)?;
+            if !includes_secrets {
+                for p in &new.providers {
+                    if let Some(sec) = u.state.provider_secrets.get(&p.id) {
+                        new.provider_secrets.insert(p.id.clone(), sec.clone());
+                    }
+                }
+            }
+            let old = std::mem::replace(&mut u.state, new);
+            if let Err(e) = u.save() {
+                u.state = old;
+                return Err(e);
+            }
+            self.auto_lock_minutes.store(u.state.settings.auto_lock_minutes, Ordering::SeqCst);
+            u.state.providers.iter().map(|p| p.id.clone()).collect()
+        };
+        // Rebuild every password-manager connector (old ones are locked first).
+        let old: Vec<String> = self.providers.read().await.keys().cloned().collect();
+        for id in old.iter().chain(ids.iter()) {
+            self.rebuild_provider(id).await?;
+        }
+        Ok(())
+    }
+
     /// Lock everything (manual, inactivity, suspend, exit).
     pub async fn lock(&self, reason: &str) {
         let was_unlocked = self.unlocked.swap(false, Ordering::SeqCst);
@@ -314,5 +374,55 @@ mod tests {
         assert_eq!(*st.last_activity.lock().unwrap(), past);
         st.touch();
         assert!(st.last_activity.lock().unwrap().elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn backup_export_restore_requires_master_and_keeps_current_credentials() {
+        let d = tempfile::tempdir().unwrap();
+        let st = AppState::new(d.path().to_path_buf());
+        let master = "state test master password";
+        st.create(master.into()).await.unwrap();
+        st.mutate(|s| {
+            s.settings.default_port = 2201;
+            s.recent = vec!["x".into()];
+            s.provider_secrets.insert(
+                "bw".into(),
+                crate::model::ProviderSecret::Bitwarden {
+                    client_id: crate::secret::Sensitive::new("user.a".into()),
+                    client_secret: crate::secret::Sensitive::new("sec".into()),
+                    master_password: None,
+                },
+            );
+            s.providers.push(crate::model::ProviderInstance {
+                id: "bw".into(),
+                kind: crate::model::ProviderKind::Bitwarden,
+                name: "bw".into(),
+                enabled: false,
+                endpoint: None,
+                server_url: None,
+                cli_path: None,
+                ca_cert_path: None,
+                use_system_ca: true,
+                remember_master_password: false,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(st.export_backup("wrong master pw".into(), "backup password 12".into(), false).await.is_err());
+        let bytes = st.export_backup(master.into(), "backup password 12".into(), false).await.unwrap();
+        st.mutate(|s| {
+            s.settings.default_port = 22;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(st.open_backup("wrong master pw".into(), bytes.clone(), "backup password 12".into()).await.is_err());
+        let (meta, state) = st.open_backup(master.into(), bytes, "backup password 12".into()).await.unwrap();
+        assert!(!meta.includes_secrets && state.provider_secrets.is_empty());
+        st.restore_state(state, meta.includes_secrets).await.unwrap();
+        let (port, has_secret) = st.read(|s| (s.settings.default_port, s.provider_secrets.contains_key("bw"))).await.unwrap();
+        assert_eq!(port, 2201);
+        assert!(has_secret, "current credentials kept when the backup has none");
     }
 }

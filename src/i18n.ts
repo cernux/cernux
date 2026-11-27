@@ -24,6 +24,7 @@ const en = {
   "unlock.locked.suspend": "Locked because the system was suspended.",
   "main.search": "Search IP, hostname, inventory…",
   "main.manual": "Manual connections",
+  "main.recent": "Recent",
   "main.add": "Add",
   "main.import": "Import",
   "main.settings": "Settings",

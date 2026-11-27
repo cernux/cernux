@@ -18,6 +18,15 @@ npm run tauri build        # installers for the current OS
 
 Outputs: `src-tauri/target/release/bundle/{deb,rpm,appimage,nsis,msi,dmg,macos}/`.
 
+### Disk space
+* `scripts/prune-build-cache.sh [--dry-run]` removes stale copies of this crate under
+  `target/*/build/ssh-client/` (keeps the latest build) and packages of older versions under
+  `target/*/bundle/`. Dependencies are kept, so nothing is fully rebuilt. `build-in-docker.sh`
+  runs it after every build (`NO_PRUNE=1` to skip). `cargo clean` remains the full reset.
+* The library is built only as `rlib` (desktop); `staticlib`/`cdylib` (Tauri mobile) are not
+  produced. Development builds keep only line tables for our code and no debug info for
+  dependencies (`[profile.dev]` in `src-tauri/Cargo.toml`).
+
 ## Reproducible container (Linux + Windows cross-compile)
 `build/docker/Dockerfile` (Debian 12: Rust, Node checksum-verified, Tauri Linux dependencies) builds
 the Linux bundles against an older glibc for wider compatibility. `build/docker/Dockerfile.windows`
@@ -55,7 +64,19 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 gh attestation verify <file> --repo <owner>/<repo>
 ```
 
-## GUI smoke / end-to-end test (Linux)
+## Automated GUI tests (Linux)
+`scripts/test-e2e.sh` drives the real app through `tauri-driver` + WebKitWebDriver (W3C
+WebDriver; `tests/e2e/run.mjs`, no npm dependencies) under Xvfb, against the disposable OpenSSH
+container: create the vault, add a manual connection, host-key prompt, password login, shell
+command, "Recent", terminal search (Ctrl+Shift+F), numbered tabs and Ctrl+PageUp/PageDown, font
+size, in-app confirmation on remove (Cancel keeps it), lock/unlock. Elements are found by
+selectors and text, not screen coordinates. Requires the release binary
+(`scripts/build-in-docker.sh linux`, or `npx tauri build --no-bundle`) and `tauri-driver`
+(`cargo install tauri-driver --locked` in the build container). CI runs the same tests (job
+`gui-e2e`). Native file dialogs (import picker, backup save/open) and dropping files from the
+system cannot be driven by WebDriver and remain manual checks.
+
+## Manual GUI smoke test (Linux)
 Performed for v0.1.0 in a clean `debian:bookworm-slim` container with Xvfb and `xdotool`:
 install the `.deb` → create master password → import pasted inventory (3 hosts, 3 special
 candidates, embedded password ignored) → manual connection to the disposable OpenSSH container →

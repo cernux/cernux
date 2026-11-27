@@ -105,6 +105,84 @@ pub async fn vault_change_password(w: WebviewWindow, st: S<'_>, current: String,
     st.change_password(current, new).await
 }
 
+/// Path chosen by the user in a save/open dialog; never the app's own data folder.
+fn backup_path(st: &AppState, path: &str) -> AppResult<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(clean_path(path).ok_or_else(|| AppError::invalid("Choose a file."))?);
+    let dir = p.parent().and_then(|d| std::fs::canonicalize(d).ok()).ok_or_else(|| AppError::invalid("The folder does not exist."))?;
+    let data = std::fs::canonicalize(&st.data_dir).unwrap_or_else(|_| st.data_dir.clone());
+    if dir.starts_with(&data) {
+        return Err(AppError::invalid("Choose a folder outside the application's data folder."));
+    }
+    Ok(p)
+}
+
+#[tauri::command]
+pub async fn backup_export(
+    w: WebviewWindow,
+    st: S<'_>,
+    master_password: String,
+    backup_password: String,
+    include_secrets: bool,
+    path: String,
+) -> AppResult<()> {
+    main_only(&w)?;
+    let path = backup_path(&st, &path)?;
+    let bytes = st.export_backup(master_password, backup_password, include_secrets).await?;
+    crate::vault::atomic_write(&path, &bytes)
+}
+
+#[derive(Serialize)]
+pub struct BackupSummary {
+    created_at: u64,
+    includes_secrets: bool,
+    contexts: usize,
+    inventories: usize,
+    hosts: usize,
+    profiles: usize,
+    providers: usize,
+    known_hosts: usize,
+}
+
+const MAX_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_backup_file(path: &std::path::Path) -> AppResult<Vec<u8>> {
+    let meta = std::fs::metadata(path).map_err(|_| AppError::invalid("Cannot read the file."))?;
+    if !meta.is_file() || meta.len() > MAX_BACKUP_BYTES {
+        return Err(AppError::invalid("This is not an SSH Client backup file."));
+    }
+    std::fs::read(path).map_err(|_| AppError::invalid("Cannot read the file."))
+}
+
+/// Decrypt a backup and describe it (counts only), or replace all data with it (`restore`).
+#[tauri::command]
+pub async fn backup_restore(
+    w: WebviewWindow,
+    st: S<'_>,
+    master_password: String,
+    backup_password: String,
+    path: String,
+    restore: bool,
+) -> AppResult<BackupSummary> {
+    main_only(&w)?;
+    let p = std::path::PathBuf::from(clean_path(&path).ok_or_else(|| AppError::invalid("Choose a file."))?);
+    let bytes = read_backup_file(&p)?;
+    let (meta, state) = st.open_backup(master_password, bytes, backup_password).await?;
+    let summary = BackupSummary {
+        created_at: meta.created_at,
+        includes_secrets: meta.includes_secrets,
+        contexts: state.contexts.len(),
+        inventories: state.inventories.len(),
+        hosts: state.hosts.len(),
+        profiles: state.profiles.len(),
+        providers: state.providers.len(),
+        known_hosts: state.known_hosts.len(),
+    };
+    if restore {
+        st.restore_state(state, meta.includes_secrets).await?;
+    }
+    Ok(summary)
+}
+
 #[tauri::command]
 pub async fn vault_reset(w: WebviewWindow, st: S<'_>, confirm: String) -> AppResult<()> {
     main_only(&w)?;
@@ -141,6 +219,7 @@ pub struct StateView {
     providers: Vec<ProviderView>,
     known_hosts: Vec<KnownHostKey>,
     settings: Settings,
+    recent: Vec<String>,
 }
 
 #[tauri::command]
@@ -179,6 +258,16 @@ pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
             .collect(),
         known_hosts: s.known_hosts.clone(),
         settings: s.settings.clone(),
+        // Only items that still exist.
+        recent: s
+            .recent
+            .iter()
+            .filter(|r| match r.strip_prefix("p:") {
+                Some(p) => s.profiles.iter().any(|x| x.id == p),
+                None => s.hosts.iter().any(|h| &h.id == *r),
+            })
+            .cloned()
+            .collect(),
     })
     .await
 }

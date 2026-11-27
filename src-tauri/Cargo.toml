@@ -1,6 +1,6 @@
 [package]
 name = "ssh-client"
-version = "0.1.22"
+version = "0.1.24"
 description = "Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
 authors = ["SSH Client contributors"]
 license = "Apache-2.0"
@@ -9,7 +9,9 @@ rust-version = "1.90"
 
 [lib]
 name = "ssh_client_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only: main.rs calls ssh_client_lib::run(). staticlib/cdylib are only needed for
+# Tauri mobile and made each build ~1.4 GB larger.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
@@ -58,6 +60,14 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Smaller/faster development builds: line numbers in backtraces for our code, no debug info for
+# dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 codegen-units = 1

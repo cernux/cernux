@@ -356,6 +356,103 @@ impl Unlocked {
     }
 }
 
+// ------------------------------------------------------------------ encrypted backup (spec §7.3)
+
+pub const BACKUP_FORMAT: &str = "ssh-client-backup";
+pub const BACKUP_VERSION: u32 = 1;
+
+/// Backup file: the app state encrypted with a backup password (Argon2id + XChaCha20-Poly1305,
+/// same primitives as the vault). Everything in the header is authenticated (AAD).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub format: String,
+    pub version: u32,
+    pub created_at: u64,
+    pub includes_secrets: bool,
+    pub kdf: String,
+    pub kdf_params: KdfParams,
+    pub salt: String,
+    pub aead: String,
+    pub nonce: String,
+    pub ciphertext: String,
+}
+
+fn backup_aad(b: &BackupFile) -> Vec<u8> {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        b.format, b.version, b.created_at, b.includes_secrets, b.kdf, b.kdf_params.m_kib, b.kdf_params.t, b.kdf_params.p, b.salt, b.aead
+    )
+    .into_bytes()
+}
+
+/// Encrypt a copy of the state. Without `include_secrets`, password-manager credentials
+/// (Bitwarden API key / remembered master password, KeePassXC pairing keys) are left out.
+pub fn export_backup(state: &State, password: &str, include_secrets: bool, params: KdfParams) -> AppResult<Vec<u8>> {
+    check_new_password(password)?;
+    let mut copy = state.clone();
+    if !include_secrets {
+        copy.provider_secrets.clear();
+    }
+    let pt = Zeroizing::new(serde_json::to_vec(&copy).map_err(|e| AppError::Other(e.to_string()))?);
+    drop(copy);
+    let salt = rand_bytes::<16>();
+    let mut b = BackupFile {
+        format: BACKUP_FORMAT.into(),
+        version: BACKUP_VERSION,
+        created_at: crate::model::now_secs(),
+        includes_secrets: include_secrets,
+        kdf: "argon2id-v19".into(),
+        kdf_params: params,
+        salt: B64.encode(salt),
+        aead: "xchacha20poly1305".into(),
+        nonce: String::new(),
+        ciphertext: String::new(),
+    };
+    let kek = derive_kek(password.as_bytes(), &salt, params)?;
+    let (nonce, ct) = seal(&kek, &pt, &backup_aad(&b))?;
+    b.nonce = B64.encode(nonce);
+    b.ciphertext = B64.encode(ct);
+    serde_json::to_vec_pretty(&b).map_err(|e| AppError::Other(e.to_string()))
+}
+
+/// Decrypt a backup file (wrong password and tampering are indistinguishable).
+pub fn read_backup(bytes: &[u8], password: &str) -> AppResult<(BackupFile, State)> {
+    let b: BackupFile = serde_json::from_slice(bytes).map_err(|_| AppError::invalid("This is not an SSH Client backup file."))?;
+    if b.format != BACKUP_FORMAT || b.kdf != "argon2id-v19" || b.aead != "xchacha20poly1305" {
+        return Err(AppError::invalid("This is not an SSH Client backup file."));
+    }
+    if b.version > BACKUP_VERSION {
+        return Err(AppError::invalid("This backup was written by a newer version of SSH Client."));
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err(AppError::BadPassword);
+    }
+    let salt = b64d(&b.salt)?;
+    if salt.len() < 16 {
+        return Err(AppError::Integrity);
+    }
+    let kek = derive_kek(password.as_bytes(), &salt, b.kdf_params)?;
+    let pt = open(&kek, &b64d(&b.nonce)?, &b64d(&b.ciphertext)?, &backup_aad(&b)).ok_or(AppError::BadPassword)?;
+    let state = State::from_json(&pt)?;
+    Ok((b, state))
+}
+
+impl Unlocked {
+    /// Check the master password against the file on disk (re-authentication for sensitive
+    /// operations such as export/restore).
+    pub fn verify_password(&self, password: &str) -> AppResult<()> {
+        if password.len() > MAX_PASSWORD_BYTES {
+            return Err(AppError::BadPassword);
+        }
+        let on_disk = Self::read_header(&self.path)?;
+        let dek = Self::unwrap_dek(&on_disk, password)?;
+        if dek.as_ref() != self.dek.as_ref() {
+            return Err(AppError::Integrity);
+        }
+        Ok(())
+    }
+}
+
 /// Destructive local reset (spec §7.3, A32): only removes this application's vault.
 pub fn destroy(dir: &Path) -> AppResult<()> {
     let p = vault_path(dir);
@@ -434,6 +531,41 @@ mod tests {
         h.kdf_params = KdfParams { m_kib: 20 * 1024, t: 2, p: 1 };
         fs::write(&p, serde_json::to_vec(&h).unwrap()).unwrap();
         assert!(Unlocked::unlock(d.path(), PW).is_err());
+    }
+
+    #[test]
+    fn backup_roundtrip_secrets_optional_and_tamper_evident() {
+        let d = tempfile::tempdir().unwrap();
+        let mut u = Unlocked::create_with_params(d.path(), PW, FAST).unwrap();
+        u.state.settings.default_port = 2200;
+        u.state.provider_secrets.insert(
+            "p1".into(),
+            crate::model::ProviderSecret::Bitwarden {
+                client_id: crate::secret::Sensitive::new("user.x".into()),
+                client_secret: crate::secret::Sensitive::new("api-secret-value".into()),
+                master_password: None,
+            },
+        );
+        let bpw = "backup passphrase 1";
+        assert!(export_backup(&u.state, "short", false, FAST).is_err(), "weak backup password refused");
+        let without = export_backup(&u.state, bpw, false, FAST).unwrap();
+        let with = export_backup(&u.state, bpw, true, FAST).unwrap();
+        for f in [&without, &with] {
+            let txt = String::from_utf8_lossy(f);
+            assert!(!txt.contains("api-secret-value") && !txt.contains("2200"), "nothing in clear");
+        }
+        let (meta, st) = read_backup(&without, bpw).unwrap();
+        assert!(!meta.includes_secrets && st.provider_secrets.is_empty() && st.settings.default_port == 2200);
+        let (meta, st) = read_backup(&with, bpw).unwrap();
+        assert!(meta.includes_secrets && st.provider_secrets.len() == 1);
+        assert!(matches!(read_backup(&with, "wrong backup password").unwrap_err(), AppError::BadPassword));
+        // Flipping the authenticated "includes_secrets" flag breaks decryption.
+        let mut b: BackupFile = serde_json::from_slice(&with).unwrap();
+        b.includes_secrets = false;
+        assert!(read_backup(&serde_json::to_vec(&b).unwrap(), bpw).is_err());
+        assert!(read_backup(b"{}", bpw).is_err());
+        u.verify_password(PW).unwrap();
+        assert!(u.verify_password("not the password").is_err());
     }
 
     #[test]

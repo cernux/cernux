@@ -7,6 +7,7 @@ import type {
   ConnectResponse,
   ImportReport,
   SyncReport,
+  BackupSummary,
   PasswordCandidate,
   SftpListing,
   SftpWindowInfo,
@@ -44,6 +45,10 @@ export const api = {
   vaultChangePassword: (current: string, next: string) => invoke<void>("vault_change_password", { current, new: next }),
   vaultReset: (confirm: string) => invoke<void>("vault_reset", { confirm }),
   activity: () => invoke<void>("activity"),
+  backupExport: (masterPassword: string, backupPassword: string, includeSecrets: boolean, path: string) =>
+    invoke<void>("backup_export", { masterPassword, backupPassword, includeSecrets, path }),
+  backupRestore: (masterPassword: string, backupPassword: string, path: string, restore: boolean) =>
+    invoke<BackupSummary>("backup_restore", { masterPassword, backupPassword, path, restore }),
 
   stateGet: () => invoke<StateView>("state_get"),
   settingsUpdate: (settings: Settings) => invoke<void>("settings_update", { settings }),

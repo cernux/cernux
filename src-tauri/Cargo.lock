@@ -4928,7 +4928,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-client"
-version = "0.1.22"
+version = "0.1.24"
 dependencies = [
  "aes 0.8.4",
  "argon2 0.5.3",
