@@ -679,6 +679,16 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     }
     ctx.alive().map_err(fail)?;
 
+    let subject = match (&plan.host_id, &plan.profile_id) {
+        (Some(h), _) => h.clone(),
+        (None, Some(p)) => format!("p:{p}"),
+        _ => String::new(),
+    };
+    {
+        let subject = subject.clone();
+        let _ = app.mutate(move |s| Ok(s.mark_recent(&subject))).await;
+    }
+
     // ---- 4a. SFTP only: no terminal, no sudo.
     if req.purpose == Purpose::Sftp {
         ctx.emit(ConnectEvent::Stage { stage: "opening_sftp".into() });
@@ -724,11 +734,6 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
             refs.push(r.clone());
         }
     }
-    let subject = match (&plan.host_id, &plan.profile_id) {
-        (Some(h), _) => h.clone(),
-        (None, Some(p)) => format!("p:{p}"),
-        _ => String::new(),
-    };
     let meta = super::SessionMeta { address: plan.address.clone(), port: plan.port, refs, allowed: plan.allowed.clone(), subject };
     let session = app.sessions.register(title.clone(), summary, meta, handle, read, write);
     ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title, summary: session.summary() });

@@ -53,3 +53,18 @@ profiles (key file *path*, never key content), trusted host keys, settings.
 Never stored: app master password, password-manager master passwords (exception: the opt-in
 "Remember the master password" for a Bitwarden/Vaultwarden instance, DECISIONS D18), SSH/sudo
 passwords, key passphrases, private keys, `BW_SESSION`, terminal output.
+
+## Encrypted backup file (`ssh-client-backup`, version 1)
+Settings > Backup. JSON header + ciphertext:
+`format, version, created_at, includes_secrets, kdf ("argon2id-v19"), kdf_params, salt (16 B),
+aead ("xchacha20poly1305"), nonce (24 B), ciphertext`.
+* Key: Argon2id(backup password, salt, 64 MiB / t=3 / p=4) — a separate backup password
+  (min. 12 characters). Parameters read from a file are bounded as for the vault.
+* Plaintext: the whole state JSON (same schema as the vault state). Password-manager credentials
+  (`provider_secrets`) are included only if the user ticks the option.
+* AAD: every header field except nonce/ciphertext, so e.g. `includes_secrets` cannot be changed.
+* Export and restore both require the current master password again. Restore replaces all data
+  (after a preview of the counts and a confirmation); without credentials in the backup, the
+  current credentials of password managers with the same id are kept. Files written with mode
+  0600; never inside the app data folder.
+

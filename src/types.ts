@@ -164,6 +164,8 @@ export interface StateView {
   providers: ProviderView[];
   known_hosts: KnownHostKey[];
   settings: Settings;
+  /** Recently connected: host ids or "p:" + manual connection id, most recent first. */
+  recent: string[];
 }
 
 export interface Special {
@@ -341,3 +343,14 @@ export type TransferEvent =
   | { type: "skipped"; name: string; reason: string }
   | { type: "finished"; files: number; bytes: number }
   | { type: "failed"; message: string };
+
+export interface BackupSummary {
+  created_at: number;
+  includes_secrets: boolean;
+  contexts: number;
+  inventories: number;
+  hosts: number;
+  profiles: number;
+  providers: number;
+  known_hosts: number;
+}

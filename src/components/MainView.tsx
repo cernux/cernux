@@ -14,7 +14,7 @@ import SettingsDialog from "./SettingsDialog";
 import TerminalView from "./TerminalView";
 import { Modal, Toast, Toasts } from "./ui";
 import { IconClose, IconDetach, IconFolder, IconImport, IconInfo, IconLock, IconPlus, IconSettings } from "./icons";
-import { getSidebarWidth, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN } from "../prefs";
+import { getCollapsed, getSidebarWidth, setCollapsedPref, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN } from "../prefs";
 
 interface Tab {
   sessionId: string;
@@ -36,7 +36,13 @@ export default function MainView(props: { version: string }) {
   const [showSettings, setShowSettings] = useState(false);
   const [editHost, setEditHost] = useState<Host | null>(null);
   const [editProfile, setEditProfile] = useState<Profile | "new" | null>(null);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [collapsed, setCollapsedState] = useState<Record<string, boolean>>(getCollapsed);
+  const toggleGroup = (id: string) =>
+    setCollapsedState((x) => {
+      const n = { ...x, [id]: !x[id] };
+      setCollapsedPref(n);
+      return n;
+    });
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dragging, setDragging] = useState(false);
   const [info, setInfo] = useState<SessionInfo | null>(null);
@@ -108,6 +114,25 @@ export default function MainView(props: { version: string }) {
 
   // Activity heartbeat for the backend inactivity lock (throttled).
   useActivityPing();
+
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  // Ctrl+PageUp / Ctrl+PageDown: previous / next tab (also while a terminal has the focus).
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.shiftKey || e.altKey || (e.key !== "PageUp" && e.key !== "PageDown")) return;
+      if (document.querySelector(".modal-backdrop")) return;
+      e.preventDefault();
+      const ts = tabsRef.current;
+      if (ts.length < 2) return;
+      const i = Math.max(0, ts.findIndex((t) => t.sessionId === activeRef.current));
+      setActive(ts[(i + (e.key === "PageDown" ? 1 : ts.length - 1)) % ts.length].sessionId);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
 
   useEffect(() => {
     const close = () => setMenu(null);
@@ -188,9 +213,9 @@ export default function MainView(props: { version: string }) {
   const profilesShown = (st?.profiles ?? []).filter(
     (p) => !query || `${p.name} ${p.address} ${p.username}`.toLowerCase().includes(query.toLowerCase()),
   );
-  const renderProfile = (p: Profile) => (
+  const renderProfile = (p: Profile, key = p.id) => (
     <div
-      key={p.id}
+      key={key}
       className="host"
       onClick={() => connectProfile(p)}
       onContextMenu={(e) => {
@@ -210,6 +235,46 @@ export default function MainView(props: { version: string }) {
     </div>
   );
 
+  const renderHost = (h: Host, key = h.id) => {
+    const badge = hostBadge(h, connectedTitles.has(h.id));
+    const name = h.label ?? h.entry_title ?? h.hostname;
+    const addr = `${h.address}${h.port !== 22 ? `:${h.port}` : ""}`;
+    return (
+      <div
+        key={key}
+        className="host"
+        onClick={() => connectHost(h)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY, host: h });
+        }}
+        title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in the source file (review in Settings > Source files)" : ""}`}
+      >
+        <span className={`dot ${badge}`} />
+        {name ? (
+          <span className="host-text">
+            <span className="host-name">{name}</span>
+            <span className="host-sub mono">{addr}</span>
+          </span>
+        ) : (
+          <span className="mono">{addr}</span>
+        )}
+      </div>
+    );
+  };
+
+  // Recently connected (no search active), most recent first.
+  const recentItems = (st?.recent ?? [])
+    .slice(0, 5)
+    .map((r) => (r.startsWith("p:") ? st?.profiles.find((p) => `p:${p.id}` === r) : st?.hosts.find((h) => h.id === r)))
+    .filter((x): x is Host | Profile => !!x);
+
+  // Same host open twice: "web01", "web01 (2)", ...
+  const tabLabel = (tab: Tab) => {
+    const same = tabs.filter((t) => t.title === tab.title);
+    return same.length > 1 ? `${tab.title} (${same.indexOf(tab) + 1})` : tab.title;
+  };
+
   const hostAction = async (fn: () => Promise<unknown>) => {
     try {
       await fn();
@@ -226,6 +291,15 @@ export default function MainView(props: { version: string }) {
       <aside className="sidebar" style={{ width: sideWidth }}>
         <input className="search" placeholder={t("main.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="tree">
+          {!query && recentItems.length > 0 && (
+            <div className="group">
+              <div className="group-head" onClick={() => toggleGroup("__recent")}>
+                <span className="caret">{collapsed.__recent ? "▸" : "▾"}</span> <b>{t("main.recent")}</b>
+              </div>
+              {!collapsed.__recent &&
+                recentItems.map((x) => ("inventory_ids" in x ? renderHost(x as Host, `r:${x.id}`) : renderProfile(x as Profile, `r:${x.id}`)))}
+            </div>
+          )}
           {st.contexts.map((ctx) => {
             const invs = st.inventories.filter((i) => i.context_id === ctx.id);
             if (!invs.length) return null;
@@ -236,50 +310,22 @@ export default function MainView(props: { version: string }) {
               const c = collapsed[inv.id];
               return (
                 <div key={inv.id} className="group">
-                  <div className="group-head" onClick={() => setCollapsed((x) => ({ ...x, [inv.id]: !c }))} title={inv.sources.join(", ")}>
+                  <div className="group-head" onClick={() => toggleGroup(inv.id)} title={inv.sources.join(", ")}>
                     <span className="caret">{c ? "▸" : "▾"}</span> <b>{inv.name}</b>
                     {st.contexts.length > 1 && <span className="muted small"> · {ctx.name}</span>}
                   </div>
-                  {!c &&
-                    hosts.map((h) => {
-                      const badge = hostBadge(h, connectedTitles.has(h.id));
-                      return (
-                        <div
-                          key={h.id}
-                          className="host"
-                          onClick={() => connectHost(h)}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            setMenu({ x: e.clientX, y: e.clientY, host: h });
-                          }}
-                          title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in the source file (review in Settings > Source files)" : ""}`}
-                        >
-                          <span className={`dot ${badge}`} />
-                          {(() => {
-                            const name = h.label ?? h.entry_title ?? h.hostname;
-                            const addr = `${h.address}${h.port !== 22 ? `:${h.port}` : ""}`;
-                            return name ? (
-                              <span className="host-text">
-                                <span className="host-name">{name}</span>
-                                <span className="host-sub mono">{addr}</span>
-                              </span>
-                            ) : (
-                              <span className="mono">{addr}</span>
-                            );
-                          })()}
-                        </div>
-                      );
-                    })}
-                  {!c && listProfiles.map(renderProfile)}
+                  {!c && hosts.map((h) => renderHost(h))}
+                  {!c && listProfiles.map((p) => renderProfile(p))}
                 </div>
               );
             });
           })}
           <div className="group">
-            <div className="group-head">
-              <b>{t("main.manual")}</b>
+            <div className="group-head" onClick={() => toggleGroup("__manual")}>
+              <span className="caret">{collapsed.__manual ? "▸" : "▾"}</span> <b>{t("main.manual")}</b>
             </div>
-            {profilesShown.filter((p) => !p.list_id || !st.inventories.some((i) => i.id === p.list_id)).map(renderProfile)}
+            {!collapsed.__manual &&
+              profilesShown.filter((p) => !p.list_id || !st.inventories.some((i) => i.id === p.list_id)).map((p) => renderProfile(p))}
           </div>
           {!st.hosts.length && !st.profiles.length && <p className="muted small pad">{t("main.empty")}</p>}
         </div>
@@ -316,7 +362,7 @@ export default function MainView(props: { version: string }) {
                 }
               }}
             >
-              <span className={tab.closed ? "muted" : ""}>{tab.title}</span>
+              <span className={tab.closed ? "muted" : ""}>{tabLabel(tab)}</span>
               <button
                 className="icon"
                 title="Connection details"

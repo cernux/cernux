@@ -180,6 +180,7 @@ export default function ConnectFlow(props: {
         setConnected(true);
         if (ev.type === "connected") props.onConnected(ev.session_id, ev.title);
         else api.sftpOpenWindow(ev.sftp_id).catch((e) => props.toast("error", errorMessage(e)));
+        props.reload(); // "Recent" and associations changed in the backend
         // Remember the explicit sudo choice made in this dialog for the host.
         if (ev.type === "connected" && host && rememberSudoRef.current && pickedRef.current && (asRootRef.current !== host.sudo.enabled || asRootRef.current)) {
           api.hostSetSudo(host.id, { enabled: asRootRef.current, source: sudoSrcRef.current }).then(props.reload).catch(() => {});

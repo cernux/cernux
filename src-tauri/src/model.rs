@@ -43,9 +43,25 @@ pub struct State {
     pub known_hosts: Vec<KnownHostKey>,
     #[serde(default)]
     pub settings: Settings,
+    /// Recently connected sidebar items, most recent first (host id or "p:" + manual connection
+    /// id; references only). Shown as "Recent".
+    #[serde(default)]
+    pub recent: Vec<String>,
 }
 
+pub const MAX_RECENT: usize = 8;
+
 impl State {
+    /// Put a sidebar item first in "Recent".
+    pub fn mark_recent(&mut self, subject: &str) {
+        if subject.is_empty() {
+            return;
+        }
+        self.recent.retain(|r| r != subject);
+        self.recent.insert(0, subject.to_string());
+        self.recent.truncate(MAX_RECENT);
+    }
+
     pub fn new_default() -> State {
         State {
             schema_version: SCHEMA_VERSION,
@@ -57,6 +73,7 @@ impl State {
             profiles: vec![],
             known_hosts: vec![],
             settings: Settings::default(),
+            recent: vec![],
         }
     }
 

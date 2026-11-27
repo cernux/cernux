@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { getTheme, getZoom, setTheme, setZoom, THEMES, ThemeName, ZOOM_MAX, ZOOM_MIN } from "../prefs";
-import { open } from "@tauri-apps/plugin-dialog";
+import { getTermFontSize, getTheme, getZoom, setTermFontSize, setTheme, setZoom, TERM_FONT_MAX, TERM_FONT_MIN, THEMES, ThemeName, ZOOM_MAX, ZOOM_MIN } from "../prefs";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import { ask, askText } from "./dialogs";
 import { passwordStrength } from "../logic";
-import type { ProviderKind, ProviderView, Settings, StateView } from "../types";
+import type { BackupSummary, ProviderKind, ProviderView, Settings, StateView } from "../types";
 import { Field, Modal, SecretInput, StateBadge } from "./ui";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
@@ -15,7 +15,7 @@ const KIND_LABEL: Record<ProviderKind, string> = {
 };
 
 export default function SettingsDialog(props: { state: StateView; version: string; reload: () => void; toast: ToastFn; onClose: () => void }) {
-  const [tab, setTab] = useState<"providers" | "contexts" | "sources" | "general" | "hosts" | "security">("providers");
+  const [tab, setTab] = useState<"providers" | "contexts" | "sources" | "general" | "hosts" | "backup" | "security">("providers");
   return (
     <Modal title="Settings" onClose={props.onClose} wide>
       <div className="settings-tabs">
@@ -26,6 +26,7 @@ export default function SettingsDialog(props: { state: StateView; version: strin
             ["sources", "Source files"],
             ["general", "General"],
             ["hosts", "Known hosts"],
+            ["backup", "Backup"],
             ["security", "Security & about"],
           ] as const
         ).map(([k, l]) => (
@@ -39,6 +40,7 @@ export default function SettingsDialog(props: { state: StateView; version: strin
       {tab === "sources" && <SourceFiles {...props} />}
       {tab === "general" && <General {...props} />}
       {tab === "hosts" && <KnownHosts {...props} />}
+      {tab === "backup" && <Backup {...props} />}
       {tab === "security" && <Security {...props} />}
     </Modal>
   );
@@ -544,8 +546,33 @@ function Appearance() {
             </button>
           </div>
         </Field>
+        <TermFont />
       </div>
     </div>
+  );
+}
+
+function TermFont() {
+  const [size, setSize] = useState(getTermFontSize());
+  const f = (n: number) => {
+    setTermFontSize(n);
+    setSize(getTermFontSize());
+  };
+  return (
+    <Field label="Terminal font size">
+      <div className="row">
+        <button onClick={() => f(size - 1)} disabled={size <= TERM_FONT_MIN}>
+          −
+        </button>
+        <span className="mono">{size}px</span>
+        <button onClick={() => f(size + 1)} disabled={size >= TERM_FONT_MAX}>
+          +
+        </button>
+        <button className="link" onClick={() => f(13)}>
+          Reset
+        </button>
+      </div>
+    </Field>
   );
 }
 
@@ -673,6 +700,135 @@ function Security(props: { version: string; toast: ToastFn }) {
         SSH Client {props.version} — open source (Apache-2.0), local-first, no telemetry, no online account. Encryption protects data at rest
         while locked; it does not protect against malware or a compromised system while unlocked. See SECURITY.md.
       </p>
+    </div>
+  );
+}
+
+/** Encrypted backup / restore of all app data (hosts, lists, connections, managers, known server
+ * keys, settings). Both directions ask for the master password again. */
+function Backup(props: { reload: () => void; toast: ToastFn }) {
+  const [master, setMaster] = useState("");
+  const [b1, setB1] = useState("");
+  const [b2, setB2] = useState("");
+  const [withSecrets, setWithSecrets] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [file, setFile] = useState<string | null>(null);
+  const [rMaster, setRMaster] = useState("");
+  const [rPw, setRPw] = useState("");
+  const [summary, setSummary] = useState<BackupSummary | null>(null);
+
+  const doExport = async () => {
+    if (b1 !== b2) return props.toast("error", "The backup passwords do not match.");
+    const day = new Date().toISOString().slice(0, 10);
+    const path = await save({ title: "Save encrypted backup", defaultPath: `ssh-client-backup-${day}.sshcbak`, filters: [{ name: "SSH Client backup", extensions: ["sshcbak"] }] });
+    if (!path) return;
+    setBusy(true);
+    try {
+      await api.backupExport(master, b1, withSecrets, path);
+      props.toast("ok", "Encrypted backup saved.");
+      setB1("");
+      setB2("");
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    } finally {
+      setMaster("");
+      setBusy(false);
+    }
+  };
+
+  const choose = async () => {
+    const r = await open({ multiple: false, directory: false, title: "Choose a backup file", filters: [{ name: "SSH Client backup", extensions: ["sshcbak", "json"] }] });
+    if (typeof r === "string") {
+      setFile(r);
+      setSummary(null);
+    }
+  };
+
+  const check = async (restore: boolean) => {
+    if (!file) return;
+    if (restore) {
+      const ok = await ask(
+        "Replace ALL current data (hosts, lists, connections, password managers, known server keys, settings) with this backup? Open sessions keep running.",
+        { ok: "Replace", danger: true },
+      );
+      if (!ok) return;
+    }
+    setBusy(true);
+    try {
+      const s = await api.backupRestore(rMaster, rPw, file, restore);
+      setSummary(s);
+      if (restore) {
+        props.toast("ok", "Backup restored.");
+        props.reload();
+        setRMaster("");
+        setRPw("");
+        setFile(null);
+        setSummary(null);
+      }
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <h3>Export an encrypted backup</h3>
+      <p className="muted small">
+        Everything SSH Client knows (hosts, lists, manual connections, password-manager settings, entry references, known server keys,
+        settings), encrypted with a backup password (Argon2id + XChaCha20-Poly1305). Your password managers' vaults are never included.
+      </p>
+      <SecretInput label="Master password (confirm it is you)" value={master} onChange={setMaster} />
+      <div className="row">
+        <SecretInput label="Backup password (min. 12 characters)" value={b1} onChange={setB1} />
+        <SecretInput label="Confirm backup password" value={b2} onChange={setB2} />
+      </div>
+      {b1 && <small className="hint">Strength: {passwordStrength(b1).label}</small>}
+      <label className="check">
+        <input type="checkbox" checked={withSecrets} onChange={(e) => setWithSecrets(e.target.checked)} /> Include password-manager credentials
+        (Bitwarden API key and remembered master password, KeePassXC pairing keys)
+      </label>
+      {withSecrets && (
+        <p className="warn-text small">
+          Anyone with the file and the backup password could use these credentials. Without them, you only re-enter the API key / pair KeePass
+          again after restoring.
+        </p>
+      )}
+      <button className="primary" disabled={busy || !master || !b1 || !b2} onClick={doExport}>
+        {busy ? "Encrypting…" : "Export…"}
+      </button>
+
+      <h3>Restore a backup</h3>
+      <div className="row">
+        <button onClick={choose}>Choose backup file…</button>
+        {file && (
+          <span className="mono small" title={file}>
+            {file.split(/[\\/]/).pop()}
+          </span>
+        )}
+      </div>
+      {file && (
+        <>
+          <SecretInput label="Backup password" value={rPw} onChange={setRPw} />
+          <SecretInput label="Master password of this app (confirm it is you)" value={rMaster} onChange={setRMaster} />
+          {summary && (
+            <p className="small">
+              Backup from {new Date(summary.created_at * 1000).toLocaleString()}: {summary.hosts} hosts, {summary.inventories} lists,{" "}
+              {summary.profiles} manual connections, {summary.providers} password managers, {summary.known_hosts} known server keys
+              {summary.includes_secrets ? ", with password-manager credentials" : ", without password-manager credentials"}.
+            </p>
+          )}
+          <div className="row">
+            <button disabled={busy || !rPw || !rMaster} onClick={() => check(false)}>
+              Check
+            </button>
+            <button className="danger" disabled={busy || !rPw || !rMaster || !summary} onClick={() => check(true)}>
+              Replace current data with this backup
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

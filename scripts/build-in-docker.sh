@@ -36,3 +36,5 @@ docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" -w /work \
   -e XWIN_CACHE_DIR=/work/.cache/xwin -e APPIMAGE_EXTRACT_AND_RUN=1 \
   -e PATH=/work/.cache/cargo/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   "$IMAGE" bash -c "$CMD"
+# Drop stale copies of this crate and packages of older versions (dependencies are kept).
+[ -n "${NO_PRUNE:-}" ] || "$ROOT/scripts/prune-build-cache.sh" || true

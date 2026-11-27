@@ -58,6 +58,8 @@ pub fn run() {
             commands::vault_lock,
             commands::vault_change_password,
             commands::vault_reset,
+            commands::backup_export,
+            commands::backup_restore,
             commands::activity,
             commands::state_get,
             commands::settings_update,

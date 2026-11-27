@@ -210,3 +210,9 @@ td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--bord
 @media (max-width: 900px) { .sftp-row { grid-template-columns: 20px minmax(0, 1fr) 70px; } .sftp-date { display: none; } }
 .pre-wrap { white-space: pre-wrap; word-break: break-word; }
 .pw-chooser > p { margin: 10px; }
+
+/* Terminal search (Ctrl+Shift+F) */
+.term-search { position: absolute; top: 6px; right: 56px; z-index: 6; display: flex; align-items: center; gap: 2px; padding: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+.term-search input { width: 220px; padding: 3px 6px; }
+.term-search input.not-found { border-color: var(--bad); }
+.term-search button.icon { width: 24px; height: 24px; justify-content: center; }
