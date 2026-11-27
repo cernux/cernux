@@ -1,0 +1,377 @@
+//! SSH session manager (spec §6). The backend owns every session; windows only
+//! attach to a session's output stream, so detaching a tab into another window (or
+//! locking the app) never interrupts the SSH connection.
+
+pub mod connect;
+pub mod sudo;
+#[cfg(test)]
+mod it_tests;
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use russh::client::{Handle, Msg};
+use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect};
+use serde::Serialize;
+use tauri::ipc::Channel;
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
+
+use crate::error::{AppError, AppResult};
+
+/// In-memory scrollback per session (never written to disk).
+const SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TermEvent {
+    /// Terminal output (UTF-8 decoded incrementally on the backend).
+    Data { data: String },
+    Closed { reason: String },
+    /// The app was locked: the view must hide the terminal and detach.
+    Locked,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub title: String,
+    pub closed: bool,
+    pub window: Option<String>,
+}
+
+/// Incremental UTF-8 decoder that never splits multi-byte characters.
+#[derive(Default)]
+pub struct Utf8Stream {
+    pending: Vec<u8>,
+}
+
+impl Utf8Stream {
+    pub fn push(&mut self, data: &[u8]) -> String {
+        self.pending.extend_from_slice(data);
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(s) => {
+                    out.push_str(s);
+                    self.pending.clear();
+                    break;
+                }
+                Err(e) => {
+                    let valid = e.valid_up_to();
+                    out.push_str(std::str::from_utf8(&self.pending[..valid]).unwrap_or_default());
+                    match e.error_len() {
+                        None => {
+                            self.pending.drain(..valid);
+                            break;
+                        }
+                        Some(len) => {
+                            out.push('\u{fffd}');
+                            self.pending.drain(..valid + len);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Signals from the output reader to a running sudo flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SudoSignal {
+    PromptSeen,
+    Confirmed,
+}
+
+pub struct SudoWatch {
+    pub prompt_marker: Vec<u8>,
+    pub ok_marker: Vec<u8>,
+    tail: Vec<u8>,
+    pub tx: mpsc::UnboundedSender<SudoSignal>,
+}
+
+impl SudoWatch {
+    pub fn new(prompt_marker: Vec<u8>, ok_marker: Vec<u8>, tx: mpsc::UnboundedSender<SudoSignal>) -> Self {
+        SudoWatch { prompt_marker, ok_marker, tail: Vec::new(), tx }
+    }
+
+    /// Scan output (handles markers split across chunks).
+    pub fn feed(&mut self, data: &[u8]) {
+        let mut window = std::mem::take(&mut self.tail);
+        window.extend_from_slice(data);
+        let count = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).filter(|w| *w == needle).count();
+        for _ in 0..count(&window, &self.prompt_marker) {
+            let _ = self.tx.send(SudoSignal::PromptSeen);
+        }
+        if count(&window, &self.ok_marker) > 0 {
+            let _ = self.tx.send(SudoSignal::Confirmed);
+        }
+        // Keep a tail shorter than the markers so a match is never reported twice.
+        let keep = self.prompt_marker.len().max(self.ok_marker.len()).saturating_sub(1);
+        self.tail = window[window.len().saturating_sub(keep)..].to_vec();
+    }
+}
+
+struct Shared {
+    scrollback: VecDeque<u8>,
+    attached: Option<(Channel<TermEvent>, String)>,
+    decoder: Utf8Stream,
+    closed: Option<String>,
+    sudo: Option<SudoWatch>,
+}
+
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    writer: AsyncMutex<ChannelWriteHalf<Msg>>,
+    handle: AsyncMutex<Option<Handle<connect::ClientHandler>>>,
+    shared: std::sync::Mutex<Shared>,
+}
+
+impl Session {
+    fn on_output(&self, data: &[u8], unlocked: bool) {
+        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(w) = sh.sudo.as_mut() {
+            w.feed(data);
+        }
+        sh.scrollback.extend(data.iter().copied());
+        let excess = sh.scrollback.len().saturating_sub(SCROLLBACK_BYTES);
+        if excess > 0 {
+            sh.scrollback.drain(..excess);
+        }
+        if unlocked && sh.attached.is_some() {
+            let text = sh.decoder.push(data);
+            if !text.is_empty() {
+                let failed = sh.attached.as_ref().map(|(ch, _)| ch.send(TermEvent::Data { data: text }).is_err()).unwrap_or(false);
+                if failed {
+                    sh.attached = None;
+                }
+            }
+        }
+    }
+
+    fn mark_closed(&self, reason: String) {
+        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        sh.closed = Some(reason.clone());
+        sh.sudo = None;
+        if let Some((ch, _)) = &sh.attached {
+            let _ = ch.send(TermEvent::Closed { reason });
+        }
+    }
+
+    pub fn set_sudo_watch(&self, w: Option<SudoWatch>) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo = w;
+    }
+
+    pub async fn send(&self, data: &[u8]) -> AppResult<()> {
+        if self.is_closed() {
+            return Err(AppError::invalid("The session is closed."));
+        }
+        self.writer
+            .lock()
+            .await
+            .data_bytes(data.to_vec())
+            .await
+            .map_err(|_| AppError::Other("The SSH channel is closed.".into()))
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).closed.is_some()
+    }
+
+    fn info(&self) -> SessionInfo {
+        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        SessionInfo {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            closed: sh.closed.is_some(),
+            window: sh.attached.as_ref().map(|(_, w)| w.clone()),
+        }
+    }
+
+    async fn disconnect(&self) {
+        let _ = self.writer.lock().await.eof().await;
+        if let Some(h) = self.handle.lock().await.take() {
+            let _ = h.disconnect(Disconnect::ByApplication, "", "en").await;
+        }
+        self.mark_closed("Disconnected.".into());
+    }
+}
+
+pub struct SessionManager {
+    sessions: std::sync::Mutex<HashMap<String, Arc<Session>>>,
+    unlocked: Arc<AtomicBool>,
+}
+
+impl SessionManager {
+    pub fn new(unlocked: Arc<AtomicBool>) -> Self {
+        SessionManager { sessions: std::sync::Mutex::new(HashMap::new()), unlocked }
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Session>>> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn get(&self, id: &str) -> AppResult<Arc<Session>> {
+        self.map().get(id).cloned().ok_or_else(|| AppError::NotFound("session".into()))
+    }
+
+    /// Register a new session and start its output reader.
+    pub fn register(
+        &self,
+        title: String,
+        handle: Handle<connect::ClientHandler>,
+        read: ChannelReadHalf,
+        write: ChannelWriteHalf<Msg>,
+    ) -> Arc<Session> {
+        let s = Arc::new(Session {
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            writer: AsyncMutex::new(write),
+            handle: AsyncMutex::new(Some(handle)),
+            shared: std::sync::Mutex::new(Shared {
+                scrollback: VecDeque::new(),
+                attached: None,
+                decoder: Utf8Stream::default(),
+                closed: None,
+                sudo: None,
+            }),
+        });
+        self.map().insert(s.id.clone(), s.clone());
+        let unlocked = self.unlocked.clone();
+        let sess = s.clone();
+        tokio::spawn(async move {
+            let mut read = read;
+            let mut exit: Option<u32> = None;
+            loop {
+                match read.wait().await {
+                    Some(ChannelMsg::Data { data }) => sess.on_output(&data, unlocked.load(Ordering::SeqCst)),
+                    Some(ChannelMsg::ExtendedData { data, .. }) => sess.on_output(&data, unlocked.load(Ordering::SeqCst)),
+                    Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
+                    Some(ChannelMsg::Close) | None => break,
+                    _ => {}
+                }
+            }
+            let reason = match exit {
+                Some(c) => format!("Connection closed (exit status {c})."),
+                None => "Connection closed.".to_string(),
+            };
+            sess.mark_closed(reason);
+        });
+        s
+    }
+
+    /// Attach a window's view. Scrollback is replayed through the same channel so
+    /// ordering with live output is preserved.
+    pub fn attach(&self, id: &str, ch: Channel<TermEvent>, window: String) -> AppResult<()> {
+        let s = self.get(id)?;
+        let mut sh = s.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((old, _)) = sh.attached.take() {
+            let _ = old.send(TermEvent::Closed { reason: "Moved to another window.".into() });
+        }
+        let (a, b) = sh.scrollback.as_slices();
+        let mut replay = Vec::with_capacity(a.len() + b.len());
+        replay.extend_from_slice(a);
+        replay.extend_from_slice(b);
+        sh.decoder = Utf8Stream::default();
+        let text = String::from_utf8_lossy(&replay).to_string();
+        if !text.is_empty() {
+            let _ = ch.send(TermEvent::Data { data: text });
+        }
+        if let Some(reason) = &sh.closed {
+            let _ = ch.send(TermEvent::Closed { reason: reason.clone() });
+        }
+        sh.attached = Some((ch, window));
+        Ok(())
+    }
+
+    pub fn detach_window(&self, window: &str) {
+        for s in self.map().values() {
+            let mut sh = s.shared.lock().unwrap_or_else(|e| e.into_inner());
+            if sh.attached.as_ref().is_some_and(|(_, w)| w == window) {
+                sh.attached = None;
+            }
+        }
+    }
+
+    pub fn list(&self) -> Vec<SessionInfo> {
+        self.map().values().map(|s| s.info()).collect()
+    }
+
+    pub async fn resize(&self, id: &str, cols: u32, rows: u32) -> AppResult<()> {
+        let s = self.get(id)?;
+        let cols = cols.clamp(2, 1000);
+        let rows = rows.clamp(2, 500);
+        let _ = s.writer.lock().await.window_change(cols, rows, 0, 0).await;
+        Ok(())
+    }
+
+    pub async fn close(&self, id: &str) -> AppResult<()> {
+        let s = self.map().remove(id);
+        if let Some(s) = s {
+            s.disconnect().await;
+        }
+        Ok(())
+    }
+
+    /// On lock: detach every view (no output reaches any window while locked) and
+    /// optionally disconnect everything (setting `disconnect_on_lock`).
+    pub async fn on_lock(&self, disconnect: bool) {
+        let all: Vec<Arc<Session>> = self.map().values().cloned().collect();
+        for s in &all {
+            let mut sh = s.shared.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((ch, _)) = sh.attached.take() {
+                let _ = ch.send(TermEvent::Locked);
+            }
+            sh.sudo = None;
+        }
+        if disconnect {
+            for s in all {
+                self.close(&s.id).await.ok();
+            }
+        }
+    }
+
+    pub async fn close_all(&self) {
+        let ids: Vec<String> = self.map().keys().cloned().collect();
+        for id in ids {
+            let _ = self.close(&id).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_stream_handles_split_sequences() {
+        let mut d = Utf8Stream::default();
+        let bytes = "olá ☕".as_bytes();
+        let (a, b) = bytes.split_at(bytes.len() - 2);
+        let mut s = d.push(a);
+        s.push_str(&d.push(b));
+        assert_eq!(s, "olá ☕");
+        assert_eq!(d.push(b"\xffok"), "\u{fffd}ok");
+    }
+
+    #[test]
+    fn sudo_watch_split_markers_and_echo_safety() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut w = SudoWatch::new(b"SSHC%abc%:".to_vec(), b"SSHC_abc_OK".to_vec(), tx);
+        // Echo of the typed command must not trigger anything.
+        w.feed(b" sudo -p 'SSHC%%abc%%: ' true && printf 'SSHC_%s_OK\\n' abc\r\n");
+        assert!(rx.try_recv().is_err());
+        // Marker split across two chunks.
+        w.feed(b"SSHC%a");
+        w.feed(b"bc%: ");
+        assert_eq!(rx.try_recv().unwrap(), SudoSignal::PromptSeen);
+        assert!(rx.try_recv().is_err());
+        // A fake generic prompt does nothing.
+        w.feed(b"Password: ");
+        assert!(rx.try_recv().is_err());
+        w.feed(b"\r\nSSHC_abc_OK\r\n");
+        assert_eq!(rx.try_recv().unwrap(), SudoSignal::Confirmed);
+    }
+}

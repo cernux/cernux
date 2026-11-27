@@ -1,0 +1,262 @@
+import { useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api, errorMessage } from "../api";
+import type { AgentIdentityView, Host, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig } from "../types";
+import { Field, Modal, StateBadge } from "./ui";
+
+type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
+
+function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => void; allowSame: boolean }) {
+  const v = props.value;
+  return (
+    <div className="row">
+      <label className="check">
+        <input type="checkbox" checked={v.enabled} onChange={(e) => props.onChange({ ...v, enabled: e.target.checked })} /> Become root with
+        sudo -i after login (opt-in)
+      </label>
+      {v.enabled && (
+        <select
+          value={v.source.type === "provider_ref" ? "manual" : v.source.type}
+          onChange={(e) => props.onChange({ ...v, source: e.target.value === "manual" ? { type: "manual" } : { type: "same_password" } })}
+        >
+          {props.allowSame && <option value="same_password">sudo password = SSH credential</option>}
+          <option value="manual">ask me each time</option>
+        </select>
+      )}
+    </div>
+  );
+}
+
+export function HostEditor(props: { host: Host; state: StateView; onClose: () => void; toast: ToastFn }) {
+  const h = props.host;
+  const [port, setPort] = useState(String(h.port));
+  const [hostname, setHostname] = useState(h.hostname ?? "");
+  const [label, setLabel] = useState(h.label ?? "");
+  const [username, setUsername] = useState(h.username ?? "");
+  const [sudo, setSudo] = useState<SudoConfig>(h.sudo);
+  const providerName = (id: string) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)";
+
+  const save = async () => {
+    try {
+      await api.hostUpdate(h.id, {
+        port: Number(port),
+        hostname: hostname || null,
+        label: label || null,
+        username: username || null,
+        sudo,
+      });
+      props.onClose();
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    }
+  };
+
+  return (
+    <Modal title={`Edit ${h.address}`} onClose={props.onClose}>
+      <div className="row">
+        <Field label="SSH port">
+          <input value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} />
+        </Field>
+        <Field label="Default username (optional)">
+          <input value={username} onChange={(e) => setUsername(e.target.value)} />
+        </Field>
+      </div>
+      <div className="row">
+        <Field label="Hostname (display only)">
+          <input value={hostname} onChange={(e) => setHostname(e.target.value)} />
+        </Field>
+        <Field label="Label">
+          <input value={label} onChange={(e) => setLabel(e.target.value)} />
+        </Field>
+      </div>
+      <SudoEditor value={sudo} onChange={setSudo} allowSame />
+      <h3>Where credentials were found</h3>
+      {h.associations.length === 0 && <p className="muted small">Never searched. Only references are stored, never passwords.</p>}
+      <ul className="small">
+        {h.associations.map((a) => (
+          <li key={a.provider_instance_id + a.credential_ref}>
+            {providerName(a.provider_instance_id)} — <span className="mono">{a.credential_ref.slice(0, 18)}</span> — {a.status.replace("_", " ")}
+          </li>
+        ))}
+      </ul>
+      <div className="actions">
+        <button className="primary" onClick={save}>
+          Save
+        </button>
+        <button onClick={props.onClose}>Cancel</button>
+      </div>
+    </Modal>
+  );
+}
+
+export function ProfileEditor(props: { profile: Profile | null; state: StateView; onClose: () => void; toast: ToastFn }) {
+  const p = props.profile;
+  const st = props.state;
+  const [name, setName] = useState(p?.name ?? "");
+  const [contextId, setContextId] = useState<string>(p?.context_id ?? "");
+  const [address, setAddress] = useState(p?.address ?? "");
+  const [port, setPort] = useState(String(p?.port ?? st.settings.default_port));
+  const [username, setUsername] = useState(p?.username ?? "");
+  const [auth, setAuth] = useState<ProfileAuth>(p?.auth ?? { type: "ask_password" });
+  const [sudo, setSudo] = useState<SudoConfig>(p?.sudo ?? { enabled: false, source: { type: "same_password" } });
+  const [identities, setIdentities] = useState<AgentIdentityView[] | null>(null);
+  const [found, setFound] = useState<ProviderResult[] | null>(null);
+
+  const save = async () => {
+    try {
+      await api.profileSave({
+        id: p?.id ?? null,
+        name: name || address,
+        context_id: contextId || null,
+        address,
+        port: Number(port),
+        username,
+        auth,
+        sudo,
+      });
+      props.onClose();
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    }
+  };
+
+  const loadAgent = async () => {
+    try {
+      setIdentities(await api.agentIdentities());
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    }
+  };
+
+  const searchProviders = async () => {
+    try {
+      const r = await api.credentialsSearch({ type: "address", address, context_id: contextId || null }, "all_allowed", []);
+      setFound(r.results);
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    }
+  };
+
+  return (
+    <Modal title={p ? `Edit ${p.name}` : "New manual connection"} onClose={props.onClose} wide>
+      <div className="row">
+        <Field label="Name">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="optional" />
+        </Field>
+        <Field label="Context (password-manager scope)">
+          <select value={contextId} onChange={(e) => setContextId(e.target.value)}>
+            <option value="">None (all managers)</option>
+            {st.contexts.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      <div className="row">
+        <Field label="Host / IP">
+          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="ssh.example.test or 192.0.2.10" />
+        </Field>
+        <Field label="Port">
+          <input value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} />
+        </Field>
+        <Field label="Username">
+          <input value={username} onChange={(e) => setUsername(e.target.value)} />
+        </Field>
+      </div>
+      <Field label="Authentication">
+        <select
+          value={auth.type}
+          onChange={(e) => {
+            const v = e.target.value;
+            setAuth(
+              v === "key_file"
+                ? { type: "key_file", path: "" }
+                : v === "agent"
+                  ? { type: "agent", fingerprint: null }
+                  : v === "provider_ref"
+                    ? { type: "provider_ref", provider_id: "", credential_ref: "" }
+                    : { type: "ask_password" },
+            );
+          }}
+        >
+          <option value="ask_password">Ask for the password when connecting (never stored)</option>
+          <option value="provider_ref">Credential from a password manager</option>
+          <option value="key_file">Private key file (only its path is stored)</option>
+          <option value="agent">SSH agent</option>
+        </select>
+      </Field>
+      {auth.type === "key_file" && (
+        <div className="row">
+          <input className="grow mono" value={auth.path} readOnly placeholder="No file selected" />
+          <button
+            onClick={async () => {
+              const f = await open({ multiple: false, directory: false, title: "Select private key" });
+              if (typeof f === "string") setAuth({ type: "key_file", path: f });
+            }}
+          >
+            Browse…
+          </button>
+        </div>
+      )}
+      {auth.type === "agent" && (
+        <div>
+          <button onClick={loadAgent}>List agent identities</button>
+          {identities && (
+            <select
+              value={auth.fingerprint ?? ""}
+              onChange={(e) => setAuth({ type: "agent", fingerprint: e.target.value || null })}
+            >
+              <option value="">Ask me when connecting</option>
+              {identities.map((i) => (
+                <option key={i.fingerprint} value={i.fingerprint}>
+                  {i.comment || i.algorithm} — {i.fingerprint}
+                </option>
+              ))}
+            </select>
+          )}
+          {auth.fingerprint && <p className="mono small">{auth.fingerprint}</p>}
+        </div>
+      )}
+      {auth.type === "provider_ref" && (
+        <div>
+          <button disabled={!address} onClick={searchProviders}>
+            Search password managers for {address || "the host"}
+          </button>
+          {auth.credential_ref && (
+            <p className="small">
+              Selected: {st.providers.find((x) => x.id === auth.provider_id)?.name} / <span className="mono">{auth.credential_ref}</span>
+            </p>
+          )}
+          {found?.map((r) => (
+            <div key={r.provider_id} className="provider-block">
+              <b>{r.provider_name}</b> <StateBadge state={r.state} /> <span className="muted small">{r.message}</span>
+              {r.candidates.map((c) => (
+                <label key={c.credential_ref} className="candidate">
+                  <input
+                    type="radio"
+                    name="pc"
+                    checked={auth.provider_id === r.provider_id && auth.credential_ref === c.credential_ref}
+                    onChange={() => setAuth({ type: "provider_ref", provider_id: r.provider_id, credential_ref: c.credential_ref })}
+                  />
+                  {c.title} — {c.username ?? "no username"}
+                </label>
+              ))}
+            </div>
+          ))}
+          {found && found.some((r) => r.state !== "READY") && (
+            <p className="muted small">Unlock or pair managers from Settings → Password managers, then search again.</p>
+          )}
+        </div>
+      )}
+      <SudoEditor value={sudo} onChange={setSudo} allowSame={auth.type === "ask_password" || auth.type === "provider_ref"} />
+      <div className="actions">
+        <button className="primary" disabled={!address || !username} onClick={save}>
+          Save
+        </button>
+        <button onClick={props.onClose}>Cancel</button>
+      </div>
+    </Modal>
+  );
+}

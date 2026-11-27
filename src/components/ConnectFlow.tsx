@@ -1,0 +1,525 @@
+import { useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api, errorMessage } from "../api";
+import { autoPick } from "../logic";
+import type {
+  ConnectEvent,
+  ConnectRequest,
+  CredentialChoice,
+  Host,
+  Profile,
+  ProviderResult,
+  SearchResult,
+  SudoSource,
+  Target,
+} from "../types";
+import { Modal, SecretInput, StateBadge } from "./ui";
+
+export interface FlowSpec {
+  key: string;
+  target: Target;
+  host?: Host;
+  profile?: Profile;
+  /** auto: connect directly when exactly one confirmed match; pick: always show picker; all: search every allowed manager */
+  mode: "auto" | "pick" | "all";
+  asRoot: boolean;
+  size: { cols: number; rows: number };
+}
+
+type Prompt = Extract<
+  ConnectEvent,
+  { type: "host_key_unknown" | "input_required" | "keyboard_interactive" | "choose_agent_identity" }
+>;
+
+const STAGES: Record<string, string> = {
+  connecting: "Connecting and verifying the server identity…",
+  fetching_credential: "Fetching the credential from the password manager…",
+  authenticating: "Authenticating…",
+  opening_shell: "Opening terminal…",
+};
+
+export default function ConnectFlow(props: {
+  spec: FlowSpec;
+  onConnected: (sessionId: string, title: string) => void;
+  onDone: () => void;
+  toast: (kind: "info" | "error" | "ok", text: string) => void;
+  reload: () => void;
+}) {
+  const { spec } = props;
+  const host = spec.host;
+  const [phase, setPhase] = useState<"searching" | "picking" | "connecting" | "failed">(host ? "searching" : "connecting");
+  const [search, setSearch] = useState<SearchResult | null>(null);
+  const [scope, setScope] = useState<"associated" | "all_allowed">(spec.mode === "all" ? "all_allowed" : "associated");
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const [selected, setSelected] = useState<{ provider_id: string; credential_ref: string } | null>(null);
+  const [username, setUsername] = useState(host?.username ?? "");
+  const [asRoot, setAsRoot] = useState(spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot));
+  const [sudoSrc, setSudoSrc] = useState<SudoSource>(host?.sudo.source ?? spec.profile?.sudo.source ?? { type: "same_password" });
+  const [unlockPw, setUnlockPw] = useState<Record<string, string>>({});
+  const [busyProvider, setBusyProvider] = useState<string | null>(null);
+  const [stage, setStage] = useState<string>("connecting");
+  const [prompt, setPrompt] = useState<Prompt | null>(null);
+  const [changed, setChanged] = useState<Extract<ConnectEvent, { type: "host_key_changed" }> | null>(null);
+  const [failure, setFailure] = useState<{ message: string; credential_status: string | null } | null>(null);
+  const [connected, setConnected] = useState(false);
+  const connectId = useRef<string | null>(null);
+  const chosen = useRef<CredentialChoice | null>(null);
+  const started = useRef(false);
+
+  const runSearch = async (sc = scope, skip = skipped) => {
+    if (!host) return;
+    setPhase("searching");
+    try {
+      const r = await api.credentialsSearch({ type: "host", host_id: host.id }, sc, skip);
+      setSearch(r);
+      props.reload();
+      const pick = spec.mode === "auto" && sc === "associated" && !started.current ? autoPick(r.results) : null;
+      if (pick) {
+        startConnect({ type: "provider_ref", ...pick });
+      } else {
+        const pref = r.results.flatMap((x) => x.candidates.map((c) => ({ x, c }))).find((y) => y.c.preferred);
+        if (pref) setSelected({ provider_id: pref.x.provider_id, credential_ref: pref.c.credential_ref });
+        setPhase("picking");
+      }
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+      props.onDone();
+    }
+  };
+
+  const initialized = useRef(false);
+  useEffect(() => {
+    // StrictMode runs effects twice in development: never start two connections.
+    if (initialized.current) return;
+    initialized.current = true;
+    if (host) runSearch();
+    else startConnect(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const startConnect = (cred: CredentialChoice | null) => {
+    started.current = true;
+    chosen.current = cred;
+    setPhase("connecting");
+    setFailure(null);
+    setStage("connecting");
+    const req: ConnectRequest = {
+      target: spec.target,
+      credential: cred,
+      username: username.trim() || null,
+      sudo: asRoot ? sudoSrc : null,
+      cols: spec.size.cols,
+      rows: spec.size.rows,
+    };
+    api
+      .connectStart(req, onEvent)
+      .then((id) => (connectId.current = id))
+      .catch((e) => {
+        setFailure({ message: errorMessage(e), credential_status: null });
+        setPhase("failed");
+      });
+  };
+
+  const onEvent = (ev: ConnectEvent) => {
+    switch (ev.type) {
+      case "stage":
+        setStage(ev.stage);
+        break;
+      case "host_key_unknown":
+      case "input_required":
+      case "keyboard_interactive":
+      case "choose_agent_identity":
+        setPrompt(ev);
+        break;
+      case "host_key_changed":
+        setChanged(ev);
+        break;
+      case "connected":
+        setConnected(true);
+        props.onConnected(ev.session_id, ev.title);
+        if (host && chosen.current?.type === "provider_ref") {
+          api
+            .associationConfirm(host.id, chosen.current.provider_id, chosen.current.credential_ref)
+            .then(props.reload)
+            .catch(() => {});
+        }
+        break;
+      case "sudo":
+        props.toast(
+          ev.status === "elevated" || ev.status === "password_sent" || ev.status === "started"
+            ? "info"
+            : ev.status === "rejected" || ev.status === "failed"
+              ? "error"
+              : "info",
+          `sudo: ${ev.message}`,
+        );
+        break;
+      case "failed":
+        setPrompt(null);
+        setFailure({ message: ev.message, credential_status: ev.credential_status });
+        setPhase("failed");
+        props.reload();
+        break;
+      case "done":
+        setPrompt(null);
+        setPhase((p) => {
+          if (p !== "failed") props.onDone();
+          return p;
+        });
+        break;
+    }
+  };
+
+  const respond = (r: Parameters<typeof api.connectRespond>[1]) => {
+    if (!prompt) return;
+    const id = prompt.request_id;
+    setPrompt(null);
+    api.connectRespond(id, r).catch((e) => props.toast("error", errorMessage(e)));
+  };
+
+  const cancel = () => {
+    if (connectId.current) api.connectCancel(connectId.current).catch(() => {});
+    props.onDone();
+  };
+
+  const providerAction = async (r: ProviderResult) => {
+    setBusyProvider(r.provider_id);
+    try {
+      if (r.action === "enter_master_password") {
+        const pw = unlockPw[r.provider_id] ?? "";
+        setUnlockPw((m) => ({ ...m, [r.provider_id]: "" }));
+        const out = await api.providerAuthenticate(r.provider_id, pw);
+        if (out.state !== "READY") props.toast("error", out.message ?? "Unlock failed.");
+      } else if (r.action === "pair") {
+        props.toast("info", `Approve the pairing request in ${r.provider_name} and give it a name.`);
+        const out = await api.providerAuthenticate(r.provider_id, null);
+        props.toast(out.state === "READY" ? "ok" : "error", out.message ?? out.state);
+      }
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    } finally {
+      setBusyProvider(null);
+    }
+    runSearch();
+  };
+
+  // ------------------------------------------------------------- render
+  const prompts = (
+    <>
+      {prompt?.type === "host_key_unknown" && <HostKeyPrompt ev={prompt} respond={respond} />}
+      {prompt?.type === "input_required" && <InputPrompt ev={prompt} respond={respond} />}
+      {prompt?.type === "keyboard_interactive" && <KiPrompt ev={prompt} respond={respond} />}
+      {prompt?.type === "choose_agent_identity" && (
+        <Modal title="Choose SSH agent identity" onClose={() => respond({ type: "agent_identity", index: null })}>
+          <p>Only the selected key will be offered to the server.</p>
+          {prompt.identities.map((i, n) => (
+            <button key={i.fingerprint} className="list-item" onClick={() => respond({ type: "agent_identity", index: n })}>
+              <b>{i.comment || "(no comment)"}</b> <span className="mono">{i.algorithm}</span>
+              <br />
+              <span className="mono small">{i.fingerprint}</span>
+            </button>
+          ))}
+        </Modal>
+      )}
+      {changed && (
+        <Modal title="WARNING: host key changed" onClose={() => setChanged(null)}>
+          <p className="error">
+            The identity of {changed.host}:{changed.port} is different from the one stored. This can mean a reinstalled server — or
+            an attack. No credential was sent.
+          </p>
+          <p>
+            Expected: <span className="mono">{changed.expected_fingerprint}</span>
+            <br />
+            Presented ({changed.algorithm}): <span className="mono">{changed.presented_fingerprint}</span>
+          </p>
+          <p>Verify the new fingerprint through an independent channel. Then remove the old key in Settings → Known hosts.</p>
+        </Modal>
+      )}
+    </>
+  );
+
+  if (phase === "searching")
+    return (
+      <Modal title={`Searching credentials for ${host?.address}`} onClose={props.onDone}>
+        <p className="muted">
+          Querying {scope === "associated" ? "the password managers where this host is known" : "all allowed password managers"}…
+          Your password manager may ask you to approve access.
+        </p>
+      </Modal>
+    );
+
+  if (phase === "picking" && search && host) {
+    const total = search.results.reduce((n, r) => n + r.candidates.length, 0);
+    const notReady = search.results.filter((r) => !r.complete && !skipped.includes(r.provider_id));
+    return (
+      <Modal title={`Connect to ${host.label ?? host.address}`} onClose={props.onDone} wide>
+        <p className="muted small">
+          {search.scope_used === "associated"
+            ? "Searched only the managers where this host was found before."
+            : "Searched all managers allowed for this context."}
+          {search.missing_associations > 0 &&
+            ` ${search.missing_associations} previously known credential(s) were not returned this time (moved, removed or access denied).`}
+        </p>
+        {(!search.complete || notReady.length > 0) && (
+          <p className="warn-text small">Search incomplete: a missing result here does not mean the host is absent from skipped or unavailable managers.</p>
+        )}
+        {search.results.length === 0 && <p>No password manager is configured or allowed for this context. Use a manual method below.</p>}
+        {search.results.map((r) => {
+          const isSkipped = r.skipped || skipped.includes(r.provider_id);
+          return (
+            <div key={r.provider_id} className="provider-block">
+              <div className="provider-head">
+                <b>{r.provider_name}</b> <StateBadge state={isSkipped ? "CANCELLED" : r.state} />
+                {r.message && <span className="muted small"> {isSkipped ? "Skipped." : r.message}</span>}
+              </div>
+              {!isSkipped && !r.complete && (
+                <div className="provider-actions">
+                  {r.action === "enter_master_password" && (
+                    <>
+                      <SecretInput
+                        value={unlockPw[r.provider_id] ?? ""}
+                        onChange={(v) => setUnlockPw((m) => ({ ...m, [r.provider_id]: v }))}
+                        placeholder={`${r.provider_name} master password`}
+                        onEnter={() => providerAction(r)}
+                      />
+                      <button disabled={busyProvider === r.provider_id} onClick={() => providerAction(r)}>
+                        Unlock
+                      </button>
+                    </>
+                  )}
+                  {r.action === "pair" && (
+                    <button disabled={busyProvider === r.provider_id} onClick={() => providerAction(r)}>
+                      {busyProvider === r.provider_id ? "Waiting for approval…" : "Pair"}
+                    </button>
+                  )}
+                  {(r.action === "open_external_app" || r.action === "retry") && <button onClick={() => runSearch()}>Retry</button>}
+                  <button
+                    className="link"
+                    onClick={() => {
+                      setSkipped((s) => [...s, r.provider_id]);
+                    }}
+                  >
+                    Skip this manager
+                  </button>
+                </div>
+              )}
+              {r.candidates.map((c) => {
+                const sel = selected?.provider_id === r.provider_id && selected.credential_ref === c.credential_ref;
+                return (
+                  <label key={c.credential_ref} className={sel ? "candidate selected" : "candidate"}>
+                    <input
+                      type="radio"
+                      name="cand"
+                      checked={sel}
+                      onChange={() => {
+                        setSelected({ provider_id: r.provider_id, credential_ref: c.credential_ref });
+                        if (!host.username && c.username) setUsername("");
+                      }}
+                    />
+                    <span>
+                      <b>{c.title}</b> — {c.username ?? <i>no username</i>}
+                      {c.location && <span className="muted small"> · {c.location}</span>}
+                      {c.confirmed && <span className="badge ok">used before</span>}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          );
+        })}
+        {total > 1 && <p className="small muted">Several credentials match: choose one. Nothing is tried automatically.</p>}
+        <div className="row">
+          <label className="field grow">
+            <span>Username (optional override)</span>
+            <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="from the credential" />
+          </label>
+        </div>
+        <div className="row">
+          <label className="check">
+            <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root with sudo -i after login
+          </label>
+          {asRoot && (
+            <select
+              value={sudoSrc.type}
+              onChange={(e) => setSudoSrc(e.target.value === "manual" ? { type: "manual" } : { type: "same_password" })}
+            >
+              <option value="same_password">sudo password = same credential</option>
+              <option value="manual">ask me for the sudo password</option>
+            </select>
+          )}
+        </div>
+        <div className="actions">
+          <button className="primary" disabled={!selected} onClick={() => selected && startConnect({ type: "provider_ref", ...selected })}>
+            Connect
+          </button>
+          {search.scope_used === "associated" && (
+            <button
+              onClick={() => {
+                setScope("all_allowed");
+                runSearch("all_allowed");
+              }}
+            >
+              Search all allowed managers
+            </button>
+          )}
+          <button onClick={() => startConnect({ type: "ask_password" })}>Type password</button>
+          <button onClick={() => startConnect({ type: "agent", fingerprint: null })}>SSH agent</button>
+          <button
+            onClick={async () => {
+              const p = await open({ multiple: false, directory: false, title: "Select private key" });
+              if (typeof p === "string") startConnect({ type: "key_file", path: p });
+            }}
+          >
+            Key file…
+          </button>
+          <button className="link" onClick={props.onDone}>
+            Cancel
+          </button>
+        </div>
+        {prompts}
+      </Modal>
+    );
+  }
+
+  if (phase === "failed" && failure)
+    return (
+      <Modal title="Connection failed" onClose={props.onDone}>
+        <p className="error">{failure.message}</p>
+        <div className="actions">
+          {host && (
+            <button
+              onClick={() => {
+                setScope("all_allowed");
+                runSearch("all_allowed");
+              }}
+            >
+              Search all allowed managers
+            </button>
+          )}
+          {host && <button onClick={() => runSearch()}>Choose credential</button>}
+          <button onClick={props.onDone}>Close</button>
+        </div>
+        {prompts}
+      </Modal>
+    );
+
+  // connecting
+  return (
+    <>
+      {!connected && !prompt && (
+        <Modal title={`Connecting to ${host?.label ?? host?.address ?? spec.profile?.name ?? ""}`} onClose={cancel}>
+          <p className="muted">{STAGES[stage] ?? stage}</p>
+          <button onClick={cancel}>Cancel</button>
+        </Modal>
+      )}
+      {prompts}
+    </>
+  );
+}
+
+function HostKeyPrompt(props: {
+  ev: Extract<ConnectEvent, { type: "host_key_unknown" }>;
+  respond: (r: { type: "host_key"; accept: boolean }) => void;
+}) {
+  const { ev } = props;
+  return (
+    <Modal title="Unknown server identity" onClose={() => props.respond({ type: "host_key", accept: false })}>
+      <p>
+        First connection to <b>{ev.host}</b> port {ev.port}. Confirm that this fingerprint belongs to the server before trusting it:
+      </p>
+      <p className="mono fingerprint">
+        {ev.algorithm}
+        <br />
+        {ev.fingerprint}
+      </p>
+      <p className="muted small">On the server: ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</p>
+      <div className="actions">
+        <button className="primary" onClick={() => props.respond({ type: "host_key", accept: true })}>
+          Trust and continue
+        </button>
+        <button onClick={() => props.respond({ type: "host_key", accept: false })}>Reject</button>
+      </div>
+    </Modal>
+  );
+}
+
+function InputPrompt(props: {
+  ev: Extract<ConnectEvent, { type: "input_required" }>;
+  respond: (r: { type: "input"; value: string | null }) => void;
+}) {
+  const [v, setV] = useState("");
+  const send = () => {
+    const val = v;
+    setV("");
+    props.respond({ type: "input", value: val });
+  };
+  const isText = props.ev.kind === "username";
+  return (
+    <Modal title={props.ev.label} onClose={() => props.respond({ type: "input", value: null })}>
+      {isText ? (
+        <label className="field">
+          <input autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && send()} />
+        </label>
+      ) : (
+        <SecretInput value={v} onChange={setV} autoFocus onEnter={send} />
+      )}
+      <p className="muted small">Used once for this operation; never stored.</p>
+      <div className="actions">
+        <button className="primary" onClick={send}>
+          OK
+        </button>
+        <button onClick={() => props.respond({ type: "input", value: null })}>Cancel</button>
+      </div>
+    </Modal>
+  );
+}
+
+function KiPrompt(props: {
+  ev: Extract<ConnectEvent, { type: "keyboard_interactive" }>;
+  respond: (r: { type: "keyboard"; answers: { value: string; use_credential: boolean }[] | null }) => void;
+}) {
+  const { ev } = props;
+  const [vals, setVals] = useState(ev.prompts.map(() => ({ value: "", use_credential: false })));
+  const send = () => {
+    const a = vals;
+    setVals(ev.prompts.map(() => ({ value: "", use_credential: false })));
+    props.respond({ type: "keyboard", answers: a });
+  };
+  return (
+    <Modal title={ev.name || "Server authentication"} onClose={() => props.respond({ type: "keyboard", answers: null })}>
+      {ev.instructions && <p>{ev.instructions}</p>}
+      <p className="muted small">These questions come from the server. Answer them yourself.</p>
+      {ev.prompts.map((p, i) => (
+        <div key={i}>
+          <label className="field">
+            <span>{p.prompt}</span>
+            <input
+              type={p.echo ? "text" : "password"}
+              autoComplete="off"
+              disabled={vals[i].use_credential}
+              value={vals[i].value}
+              onChange={(e) => setVals(vals.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
+              onKeyDown={(e) => e.key === "Enter" && send()}
+            />
+          </label>
+          {!p.echo && ev.can_use_credential && (
+            <label className="check small">
+              <input
+                type="checkbox"
+                checked={vals[i].use_credential}
+                onChange={(e) => setVals(vals.map((x, j) => (j === i ? { value: "", use_credential: e.target.checked } : x)))}
+              />
+              Answer this prompt with the selected credential's password
+            </label>
+          )}
+        </div>
+      ))}
+      <div className="actions">
+        <button className="primary" onClick={send}>
+          Send
+        </button>
+        <button onClick={() => props.respond({ type: "keyboard", answers: null })}>Cancel</button>
+      </div>
+    </Modal>
+  );
+}

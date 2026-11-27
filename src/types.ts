@@ -1,0 +1,246 @@
+// Mirrors of backend DTOs. None of these ever contain secrets.
+
+export type ProviderKind = "keepassxc" | "keepass2_natmsg" | "bitwarden";
+export type ProviderState =
+  | "NOT_CONFIGURED"
+  | "LOCKED"
+  | "AUTH_REQUIRED"
+  | "READY"
+  | "DENIED"
+  | "OFFLINE"
+  | "ERROR"
+  | "NOT_FOUND"
+  | "CANCELLED";
+export type ProviderAction = "enter_master_password" | "pair" | "open_external_app" | "configure" | "retry";
+export type AssociationStatus = "found" | "confirmed" | "stale" | "not_matching" | "provider_removed";
+
+export interface AppErrorT {
+  kind: string;
+  message: string;
+}
+
+export interface VaultStatus {
+  exists: boolean;
+  unlocked: boolean;
+  version: string;
+  min_password_chars: number;
+}
+
+export interface Context {
+  id: string;
+  name: string;
+  allowed_providers: string[] | null;
+}
+
+export interface Inventory {
+  id: string;
+  context_id: string;
+  name: string;
+  sources: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Association {
+  provider_instance_id: string;
+  credential_ref: string;
+  status: AssociationStatus;
+  last_verified_at: number | null;
+}
+
+export type SudoSource =
+  | { type: "same_password" }
+  | { type: "manual" }
+  | { type: "provider_ref"; provider_id: string; credential_ref: string };
+
+export interface SudoConfig {
+  enabled: boolean;
+  source: SudoSource;
+}
+
+export interface Host {
+  id: string;
+  context_id: string;
+  address: string;
+  port: number;
+  hostname: string | null;
+  label: string | null;
+  username: string | null;
+  inventory_ids: string[];
+  associations: Association[];
+  preferred_reference: { provider_id: string; credential_ref: string } | null;
+  sudo: SudoConfig;
+}
+
+export type ProfileAuth =
+  | { type: "ask_password" }
+  | { type: "provider_ref"; provider_id: string; credential_ref: string }
+  | { type: "key_file"; path: string }
+  | { type: "agent"; fingerprint: string | null };
+
+export interface Profile {
+  id: string;
+  name: string;
+  context_id: string | null;
+  address: string;
+  port: number;
+  username: string;
+  auth: ProfileAuth;
+  sudo: SudoConfig;
+}
+
+export interface ProviderView {
+  id: string;
+  kind: ProviderKind;
+  name: string;
+  enabled: boolean;
+  endpoint: string | null;
+  server_url: string | null;
+  cli_path: string | null;
+  has_api_key: boolean;
+  paired_databases: number;
+}
+
+export interface KnownHostKey {
+  scope: string;
+  host: string;
+  port: number;
+  algorithm: string;
+  fingerprint: string;
+  public_key: string;
+  added_at: number;
+}
+
+export interface Settings {
+  auto_lock_minutes: number;
+  disconnect_on_lock: boolean;
+  default_port: number;
+  keepalive_secs: number;
+  max_import_mib: number;
+}
+
+export interface StateView {
+  contexts: Context[];
+  inventories: Inventory[];
+  hosts: Host[];
+  profiles: Profile[];
+  providers: ProviderView[];
+  known_hosts: KnownHostKey[];
+  settings: Settings;
+}
+
+export interface Special {
+  text: string;
+  reason: string;
+}
+
+export interface ImportReport {
+  inventory_id: string;
+  context_id: string;
+  file_name: string;
+  added: number;
+  already_present: number;
+  special: Special[];
+  truncated: boolean;
+  missing: { host_id: string; address: string }[];
+}
+
+export interface CandidateView {
+  credential_ref: string;
+  title: string;
+  username: string | null;
+  location: string | null;
+  associated: boolean;
+  confirmed: boolean;
+  preferred: boolean;
+}
+
+export interface ProviderResult {
+  provider_id: string;
+  provider_name: string;
+  kind: ProviderKind;
+  state: ProviderState;
+  complete: boolean;
+  skipped: boolean;
+  message: string | null;
+  action: ProviderAction | null;
+  candidates: CandidateView[];
+}
+
+export interface SearchResult {
+  scope_used: "associated" | "all_allowed";
+  complete: boolean;
+  results: ProviderResult[];
+  missing_associations: number;
+}
+
+export type SearchTarget =
+  | { type: "host"; host_id: string }
+  | { type: "address"; address: string; context_id: string | null };
+
+export type Target = { type: "host"; host_id: string } | { type: "profile"; profile_id: string };
+
+export type CredentialChoice =
+  | { type: "provider_ref"; provider_id: string; credential_ref: string }
+  | { type: "ask_password" }
+  | { type: "key_file"; path: string }
+  | { type: "agent"; fingerprint: string | null };
+
+export interface ConnectRequest {
+  target: Target;
+  credential: CredentialChoice | null;
+  username: string | null;
+  sudo: SudoSource | null;
+  cols: number;
+  rows: number;
+}
+
+export type InputKind = "username" | "password" | "key_passphrase" | "sudo_password";
+export type SudoStatus = "started" | "password_sent" | "elevated" | "rejected" | "not_confirmed" | "cancelled" | "failed";
+
+export interface AgentIdentityView {
+  fingerprint: string;
+  algorithm: string;
+  comment: string;
+}
+
+export type ConnectEvent =
+  | { type: "stage"; stage: string }
+  | { type: "host_key_unknown"; request_id: string; host: string; port: number; algorithm: string; fingerprint: string }
+  | {
+      type: "host_key_changed";
+      host: string;
+      port: number;
+      algorithm: string;
+      expected_fingerprint: string;
+      presented_fingerprint: string;
+    }
+  | { type: "input_required"; request_id: string; kind: InputKind; label: string }
+  | {
+      type: "keyboard_interactive";
+      request_id: string;
+      name: string;
+      instructions: string;
+      prompts: { prompt: string; echo: boolean }[];
+      can_use_credential: boolean;
+    }
+  | { type: "choose_agent_identity"; request_id: string; identities: AgentIdentityView[] }
+  | { type: "connected"; session_id: string; title: string }
+  | { type: "failed"; message: string; credential_status: string | null }
+  | { type: "sudo"; status: SudoStatus; message: string }
+  | { type: "done" };
+
+export type ConnectResponse =
+  | { type: "host_key"; accept: boolean }
+  | { type: "input"; value: string | null }
+  | { type: "keyboard"; answers: { value: string; use_credential: boolean }[] | null }
+  | { type: "agent_identity"; index: number | null };
+
+export type TermEvent = { type: "data"; data: string } | { type: "closed"; reason: string } | { type: "locked" };
+
+export interface SessionInfo {
+  id: string;
+  title: string;
+  closed: boolean;
+  window: string | null;
+}

@@ -1,0 +1,51 @@
+# Local vault format (version 1)
+
+File: `<app data dir>/vault.json` (Linux: `~/.local/share/io.github.sshclient.desktop/`,
+Windows: `%APPDATA%\io.github.sshclient.desktop\`, macOS: `~/Library/Application Support/io.github.sshclient.desktop/`).
+Permissions 0600 (file) / 0700 (dir) on Unix.
+
+```json
+{
+  "format": "ssh-client-vault",
+  "version": 1,
+  "vault_id": "<uuid v4>",
+  "kdf": "argon2id-v19",
+  "kdf_params": { "m_kib": 65536, "t": 3, "p": 4 },
+  "salt": "<base64, 16 random bytes>",
+  "aead": "xchacha20poly1305",
+  "dek_nonce": "<base64, 24 bytes>",
+  "dek_ciphertext": "<base64, 32-byte DEK + 16-byte tag>",
+  "state_nonce": "<base64, 24 bytes, fresh on every save>",
+  "state_ciphertext": "<base64, encrypted state JSON + tag>"
+}
+```
+
+## Derivation
+
+```
+KEK       = Argon2id(password_utf8, salt, m_kib, t, p, out=32)
+AAD_hdr   = "format|version|vault_id|kdf|m|t|p|salt|aead"
+DEK       = XChaCha20-Poly1305-Open(KEK, dek_nonce, dek_ciphertext, AAD_hdr)   # fails => wrong password or tampering
+K_state   = HKDF-SHA256(ikm=DEK, salt=vault_id, info="ssh-client/state/v1")
+AAD_state = "format|version|vault_id|state"
+state     = XChaCha20-Poly1305-Open(K_state, state_nonce, state_ciphertext, AAD_state)
+```
+
+* The password is used as raw UTF-8 bytes, never truncated (max 4096 bytes), minimum 12 characters.
+* Parameters read from disk must satisfy: 19 MiB ≤ m ≤ 1 GiB, 1 ≤ t ≤ 10, 1 ≤ p ≤ 16,
+  m ≥ 8p, and (t ≥ 2 or m ≥ 46 MiB) — the OWASP Argon2id floor. Otherwise the vault is refused.
+* Nonces are 192-bit random values (XChaCha), so random generation per save is safe.
+* Changing the password: verify current → new salt → new KEK → re-wrap the **same** DEK with a
+  new nonce → re-seal state → atomic write. Old copies of the file (backups) remain openable with
+  the old password.
+
+## State schema (`schema_version` 1)
+
+See `src-tauri/src/model.rs`. Contents: contexts, inventories (names, source file names),
+hosts (normalized address, port, optional label/hostname/username, credential **references**,
+sudo opt-in), provider instances (non-secret config), provider auth material
+(Bitwarden personal API key; KeePass association id + public identification key), manual
+profiles (key file *path*, never key content), trusted host keys, settings.
+
+Never stored: app master password, password-manager master passwords, SSH/sudo passwords, key
+passphrases, private keys, `BW_SESSION`, terminal output.

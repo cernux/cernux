@@ -1,0 +1,48 @@
+# KeePassXC and KeePass 2 integration
+
+## Setup — KeePassXC
+1. KeePassXC ≥ 2.7 running, database unlocked.
+2. KeePassXC → Settings → Browser Integration → **Enable browser integration** (this starts
+   the local socket/pipe server; no browser needs to be selected).
+3. SSH Client → Settings → Password managers → **+ KeePassXC** → **Pair**. KeePassXC shows a
+   dialog: approve it and give the connection a name (e.g. "SSH Client laptop").
+4. In each entry used for SSH, set the URL to `ssh://<ip>` (or add an additional URL).
+
+KeePassXC may ask you to allow access to matching entries ("Remember" is handled by KeePassXC).
+To revoke: KeePassXC → Database → Database settings → Browser Integration → remove the key;
+SSH Client will then ask to pair again. SSH Client never bypasses this.
+
+## Setup — KeePass 2 (experimental)
+Install the KeePassNatMsg plugin in KeePass 2.x, unlock the database, then add
+"KeePass 2 + KeePassNatMsg" in SSH Client and pair. Endpoint: Windows
+`\\.\pipe\keepassxc\<USERNAME>\kpxc_server`; Linux/Mono `$XDG_RUNTIME_DIR/kpxc_server` or
+`/tmp/kpxc_server`.
+
+## Protocol (as implemented)
+* Transport: Unix socket (owner must be the current user) or Windows named pipe; one JSON
+  message per write; responses parsed as a JSON stream; unsolicited notifications ignored.
+* `change-public-keys` (plain) → per-session NaCl key exchange.
+* Encrypted messages: `crypto_box` (X25519 + XSalsa20-Poly1305), libsodium layout
+  `MAC‖ciphertext`, base64. Response nonce must equal request nonce incremented (LE).
+* `test-associate` with stored `{id, key}` before any `get-logins`.
+* `associate` with our session key and a separate identification public key.
+* `get-logins` with `url = ssh://<ip>` (fallback `https://<ip>`) and `keys` list.
+* Error mapping: 1 → database locked; 8 → pairing required; 6 → denied; 15 → no logins.
+* Never used: `lock-database`, `set-login`, `generate-password`.
+
+## Sources consulted (2026-11-27)
+* keepassxc-browser `keepassxc-protocol.md`
+* KeePassXC `src/browser/BrowserShared.cpp`, `BrowserHost.cpp`, `BrowserAction.cpp`,
+  `BrowserMessageBuilder.cpp`, `BrowserService.cpp` (partial), `src/proxy/NativeMessagingProxy.cpp`
+* KeePassNatMsg `KeePassNatMsgExt.cs`, `Protocol/Actions.cs`, `Protocol/Listener/*.cs` (GPL-3.0,
+  maintenance mode — read for interoperability only, no code copied)
+* KeePassRPC README and `KeePassRPCExt.cs` (evaluated, not implemented)
+
+## Manual validation checklist (to complete before calling it stable)
+- [ ] Linux/Windows/macOS: pair, approve, search by `ssh://ip`, connect
+- [ ] Locked database → "unlock in KeePassXC" state, association kept (A12)
+- [ ] Deny access → no secret, no stale marking (A13)
+- [ ] Revoke key in KeePassXC → re-pair requested
+- [ ] Two databases open, two associations
+- [ ] Entry with bare IP in URL / additional URL
+- [ ] KeePass 2 + KeePassNatMsg on Windows

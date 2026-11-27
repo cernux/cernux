@@ -1,0 +1,756 @@
+//! Connection orchestrator (spec §4.1 tail, §6.2, §6.3).
+//!
+//! Order: TCP -> key exchange -> **host key verification** (TOFU with explicit user
+//! confirmation; changed keys block) -> fetch the selected secret *now* from the provider
+//! -> exactly one authentication attempt with the chosen method -> PTY shell -> optional
+//! controlled sudo. Interactive questions go to the UI through a per-connection channel;
+//! answers come back through `connect_respond`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
+use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::{MethodKind, MethodSet};
+use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+use tokio::sync::{mpsc, oneshot};
+use zeroize::Zeroizing;
+
+use super::sudo::{self, SudoStatus};
+use super::SudoSignal;
+use crate::error::{AppError, AppResult};
+use crate::model::{now_secs, validate_username, AssociationStatus, KnownHostKey, SudoSource};
+use crate::providers::{HostQuery, ResolveError};
+use crate::state::AppState;
+
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
+const TCP_TIMEOUT: Duration = Duration::from_secs(20);
+const SUDO_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_KEY_FILE: u64 = 64 * 1024;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Target {
+    Host { host_id: String },
+    Profile { profile_id: String },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CredentialChoice {
+    ProviderRef { provider_id: String, credential_ref: String },
+    AskPassword,
+    KeyFile { path: String },
+    Agent { fingerprint: Option<String> },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConnectRequest {
+    pub target: Target,
+    /// For hosts: required. For profiles: overrides the profile's method if present.
+    pub credential: Option<CredentialChoice>,
+    pub username: Option<String>,
+    /// `None` = no elevation (opt-in only).
+    pub sudo: Option<SudoSource>,
+    pub cols: u32,
+    pub rows: u32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    Username,
+    Password,
+    KeyPassphrase,
+    SudoPassword,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct KiPrompt {
+    pub prompt: String,
+    pub echo: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentIdentityView {
+    pub fingerprint: String,
+    pub algorithm: String,
+    pub comment: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ConnectEvent {
+    Stage { stage: String },
+    HostKeyUnknown { request_id: String, host: String, port: u16, algorithm: String, fingerprint: String },
+    HostKeyChanged { host: String, port: u16, algorithm: String, expected_fingerprint: String, presented_fingerprint: String },
+    InputRequired { request_id: String, kind: InputKind, label: String },
+    KeyboardInteractive { request_id: String, name: String, instructions: String, prompts: Vec<KiPrompt>, can_use_credential: bool },
+    ChooseAgentIdentity { request_id: String, identities: Vec<AgentIdentityView> },
+    Connected { session_id: String, title: String },
+    /// `credential_status`: "gone" | "not_matching" lets the UI offer a new search.
+    Failed { message: String, credential_status: Option<String> },
+    Sudo { status: SudoStatus, message: String },
+    Done,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct KiAnswer {
+    pub value: String,
+    #[serde(default)]
+    pub use_credential: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ConnectResponse {
+    HostKey { accept: bool },
+    Input { value: Option<String> },
+    Keyboard { answers: Option<Vec<KiAnswer>> },
+    AgentIdentity { index: Option<usize> },
+}
+
+pub struct Ctx {
+    pub app: Arc<AppState>,
+    pub events: Channel<ConnectEvent>,
+    pub epoch: u64,
+}
+
+impl Ctx {
+    pub fn emit(&self, e: ConnectEvent) {
+        let _ = self.events.send(e);
+    }
+
+    fn alive(&self) -> AppResult<()> {
+        if !self.app.is_unlocked() || self.app.epoch() != self.epoch {
+            Err(AppError::Locked)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn ask(&self, make: impl FnOnce(String) -> ConnectEvent) -> AppResult<ConnectResponse> {
+        self.alive()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.app.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), tx);
+        self.emit(make(id.clone()));
+        let r = tokio::time::timeout(PROMPT_TIMEOUT, rx).await;
+        self.app.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        match r {
+            Ok(Ok(resp)) => {
+                self.alive()?;
+                Ok(resp)
+            }
+            _ => Err(AppError::Cancelled),
+        }
+    }
+
+    async fn ask_input(&self, kind: InputKind, label: String) -> AppResult<Zeroizing<String>> {
+        match self.ask(|id| ConnectEvent::InputRequired { request_id: id, kind, label }).await? {
+            ConnectResponse::Input { value: Some(v) } => Ok(Zeroizing::new(v)),
+            _ => Err(AppError::Cancelled),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum HostKeyOutcome {
+    Pending,
+    Trusted,
+    Accepted(KnownHostKey),
+    Rejected,
+    Changed { algorithm: String, expected: String, presented: String },
+}
+
+pub struct ClientHandler {
+    ctx: Arc<Ctx>,
+    scope: String,
+    host: String,
+    port: u16,
+    known: Option<KnownHostKey>,
+    outcome: Arc<std::sync::Mutex<HostKeyOutcome>>,
+}
+
+impl ClientHandler {
+    fn set(&self, o: HostKeyOutcome) {
+        *self.outcome.lock().unwrap_or_else(|e| e.into_inner()) = o;
+    }
+}
+
+impl client::Handler for ClientHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        // Host certificates are not trusted via a CA here: we pin the host's own key.
+        let key: PublicKey = match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            PublicKeyOrCertificate::Certificate(c) => PublicKey::from(c.public_key().clone()),
+        };
+        let fp = key.fingerprint(HashAlg::Sha256).to_string();
+        let alg = key.algorithm().to_string();
+        if let Some(k) = &self.known {
+            if k.fingerprint == fp {
+                self.set(HostKeyOutcome::Trusted);
+                return Ok(true);
+            }
+            // Unexpected change: block before any credential is sent (A22).
+            self.set(HostKeyOutcome::Changed { algorithm: alg, expected: k.fingerprint.clone(), presented: fp });
+            return Ok(false);
+        }
+        let (host, port) = (self.host.clone(), self.port);
+        let resp = self
+            .ctx
+            .ask(|id| ConnectEvent::HostKeyUnknown { request_id: id, host, port, algorithm: alg.clone(), fingerprint: fp.clone() })
+            .await;
+        match resp {
+            Ok(ConnectResponse::HostKey { accept: true }) => {
+                let public_key = key.to_openssh().unwrap_or_default();
+                self.set(HostKeyOutcome::Accepted(KnownHostKey {
+                    scope: self.scope.clone(),
+                    host: self.host.clone(),
+                    port: self.port,
+                    algorithm: alg,
+                    fingerprint: fp,
+                    public_key,
+                    added_at: now_secs(),
+                }));
+                Ok(true)
+            }
+            _ => {
+                self.set(HostKeyOutcome::Rejected);
+                Ok(false)
+            }
+        }
+    }
+}
+
+/// Everything needed to connect, snapshotted from the encrypted state.
+struct Plan {
+    scope: String,
+    context_id: Option<String>,
+    host_id: Option<String>,
+    address: String,
+    port: u16,
+    username: Option<String>,
+    credential: CredentialChoice,
+    known: Option<KnownHostKey>,
+    keepalive: u32,
+    title: String,
+}
+
+async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
+    app.read(|s| -> AppResult<Plan> {
+        let (scope, context_id, host_id, address, port, username, default_cred, title) = match &req.target {
+            Target::Host { host_id } => {
+                let h = s.host(host_id)?;
+                let title = h.label.clone().or(h.hostname.clone()).unwrap_or_else(|| h.address.clone());
+                (h.context_id.clone(), Some(h.context_id.clone()), Some(h.id.clone()), h.address.clone(), h.port, h.username.clone(), None, title)
+            }
+            Target::Profile { profile_id } => {
+                let p = s.profile(profile_id)?;
+                let cred = match &p.auth {
+                    crate::model::ProfileAuth::AskPassword => CredentialChoice::AskPassword,
+                    crate::model::ProfileAuth::ProviderRef { provider_id, credential_ref } => CredentialChoice::ProviderRef {
+                        provider_id: provider_id.clone(),
+                        credential_ref: credential_ref.clone(),
+                    },
+                    crate::model::ProfileAuth::KeyFile { path } => CredentialChoice::KeyFile { path: path.clone() },
+                    crate::model::ProfileAuth::Agent { fingerprint } => CredentialChoice::Agent { fingerprint: fingerprint.clone() },
+                };
+                (
+                    p.context_id.clone().unwrap_or_else(|| "manual".into()),
+                    p.context_id.clone(),
+                    None,
+                    p.address.clone(),
+                    p.port,
+                    Some(p.username.clone()),
+                    Some(cred),
+                    p.name.clone(),
+                )
+            }
+        };
+        let credential = req
+            .credential
+            .clone()
+            .or(default_cred)
+            .ok_or_else(|| AppError::invalid("Choose a credential first."))?;
+        // Provider scope is enforced in the backend, never widened silently.
+        let check_provider = |pid: &str| -> AppResult<()> {
+            if s.allowed_providers(context_id.as_deref()).iter().any(|p| p == pid) {
+                Ok(())
+            } else {
+                Err(AppError::invalid("This password manager is not allowed for this context (or was removed)."))
+            }
+        };
+        if let CredentialChoice::ProviderRef { provider_id, .. } = &credential {
+            check_provider(provider_id)?;
+        }
+        if let Some(SudoSource::ProviderRef { provider_id, .. }) = &req.sudo {
+            check_provider(provider_id)?;
+        }
+        let username = req.username.clone().filter(|u| !u.is_empty()).or(username);
+        if let Some(u) = &username {
+            validate_username(u)?;
+        }
+        let known = s.known_host(&scope, &address, port).cloned();
+        Ok(Plan {
+            scope,
+            context_id,
+            host_id,
+            address,
+            port,
+            username,
+            credential,
+            known,
+            keepalive: s.settings.keepalive_secs,
+            title: format!("{title}"),
+        })
+    })
+    .await?
+}
+
+fn has(methods: &MethodSet, m: MethodKind) -> bool {
+    methods.iter().any(|x| *x == m)
+}
+
+async fn mark_association(app: &AppState, host_id: &Option<String>, provider_id: &str, cref: &str, status: AssociationStatus) {
+    if let Some(hid) = host_id {
+        let _ = app
+            .mutate(|s| {
+                let h = s.host_mut(hid)?;
+                for a in h.associations.iter_mut() {
+                    if a.provider_instance_id == provider_id && a.credential_ref == cref {
+                        a.status = status;
+                        if status == AssociationStatus::Confirmed {
+                            a.last_verified_at = Some(now_secs());
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .await;
+    }
+}
+
+fn resolve_error(e: ResolveError) -> (String, Option<String>) {
+    match e {
+        ResolveError::Gone => (e.to_string(), Some("gone".into())),
+        ResolveError::NotMatching => (e.to_string(), Some("not_matching".into())),
+        ResolveError::Unavailable { message, .. } => (message, None),
+    }
+}
+
+/// Run one connection attempt. Emits `Connected`/`Failed` and finally `Done`.
+pub async fn run(ctx: Arc<Ctx>, req: ConnectRequest) {
+    match run_inner(&ctx, &req).await {
+        Ok(()) => {}
+        Err((message, credential_status)) => ctx.emit(ConnectEvent::Failed { message, credential_status }),
+    }
+    ctx.emit(ConnectEvent::Done);
+}
+
+type Fail = (String, Option<String>);
+
+fn fail(e: AppError) -> Fail {
+    (e.to_string(), None)
+}
+
+async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
+    let app = ctx.app.clone();
+    let plan = make_plan(&app, req).await.map_err(fail)?;
+    ctx.alive().map_err(fail)?;
+
+    // ---- 1. TCP + key exchange + host key verification
+    ctx.emit(ConnectEvent::Stage { stage: "connecting".into() });
+    let stream = tokio::time::timeout(TCP_TIMEOUT, tokio::net::TcpStream::connect((plan.address.as_str(), plan.port)))
+        .await
+        .map_err(|_| ("Connection timed out.".to_string(), None))?
+        .map_err(|e| (format!("Could not connect: {}", e.kind()), None))?;
+    let _ = stream.set_nodelay(true);
+    let config = Arc::new(client::Config {
+        keepalive_interval: (plan.keepalive > 0).then(|| Duration::from_secs(plan.keepalive as u64)),
+        keepalive_max: 3,
+        inactivity_timeout: None,
+        ..Default::default()
+    });
+    let outcome = Arc::new(std::sync::Mutex::new(HostKeyOutcome::Pending));
+    let handler = ClientHandler {
+        ctx: ctx.clone(),
+        scope: plan.scope.clone(),
+        host: plan.address.clone(),
+        port: plan.port,
+        known: plan.known.clone(),
+        outcome: outcome.clone(),
+    };
+    let conn = client::connect_stream(config, stream, handler).await;
+    let hk = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut handle = match (conn, hk) {
+        (_, HostKeyOutcome::Changed { algorithm, expected, presented }) => {
+            ctx.emit(ConnectEvent::HostKeyChanged {
+                host: plan.address.clone(),
+                port: plan.port,
+                algorithm,
+                expected_fingerprint: expected,
+                presented_fingerprint: presented,
+            });
+            return Err((
+                "HOST KEY CHANGED. The connection was blocked before sending any credential. Verify the new key independently; \
+                 only then remove the old key in Settings > Known hosts."
+                    .into(),
+                None,
+            ));
+        }
+        (_, HostKeyOutcome::Rejected) => return Err(("Host key not trusted. Connection aborted.".into(), None)),
+        (Ok(h), HostKeyOutcome::Trusted | HostKeyOutcome::Accepted(_)) => h,
+        (Err(e), _) => return Err((format!("SSH handshake failed: {e}"), None)),
+        (Ok(_), HostKeyOutcome::Pending) => return Err(("Host key was not verified.".into(), None)),
+    };
+    let accepted = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let HostKeyOutcome::Accepted(k) = accepted {
+        app.mutate(|s| {
+            s.known_hosts.retain(|x| !(x.scope == k.scope && x.host == k.host && x.port == k.port));
+            s.known_hosts.push(k);
+            Ok(())
+        })
+        .await
+        .map_err(fail)?;
+    }
+    ctx.alive().map_err(fail)?;
+
+    // ---- 2. Obtain the credential now (never cached between connections)
+    let mut username = plan.username.clone();
+    let mut password: Option<Zeroizing<String>> = None;
+    let query = HostQuery { address: plan.address.clone(), port: plan.port };
+    if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
+        ctx.emit(ConnectEvent::Stage { stage: "fetching_credential".into() });
+        let p = app.provider(provider_id).await.map_err(fail)?;
+        match p.resolve(credential_ref, &query).await {
+            Ok(r) => {
+                if username.is_none() {
+                    username = r.username.clone();
+                }
+                password = Some(r.password);
+            }
+            Err(e) => {
+                let st = match e {
+                    ResolveError::Gone => Some(AssociationStatus::Stale),
+                    ResolveError::NotMatching => Some(AssociationStatus::NotMatching),
+                    _ => None,
+                };
+                if let Some(st) = st {
+                    mark_association(&app, &plan.host_id, provider_id, credential_ref, st).await;
+                }
+                return Err(resolve_error(e));
+            }
+        }
+    }
+    let username = match username {
+        Some(u) => u,
+        None => {
+            let u = ctx.ask_input(InputKind::Username, "Username".into()).await.map_err(fail)?;
+            u.trim().to_string()
+        }
+    };
+    validate_username(&username).map_err(fail)?;
+    ctx.alive().map_err(fail)?;
+
+    // ---- 3. Exactly one authentication with the chosen method
+    ctx.emit(ConnectEvent::Stage { stage: "authenticating".into() });
+    let none = handle.authenticate_none(username.clone()).await.map_err(|e| (format!("Authentication error: {e}"), None))?;
+    let mut authed = matches!(none, AuthResult::Success);
+    let mut methods = match none {
+        AuthResult::Success => MethodSet::empty(),
+        AuthResult::Failure { remaining_methods, .. } => remaining_methods,
+    };
+    let mut ki_uses_credential = false;
+
+    if !authed {
+        let res: AuthResult = match &plan.credential {
+            CredentialChoice::ProviderRef { .. } | CredentialChoice::AskPassword => {
+                if password.is_none() && has(&methods, MethodKind::Password) {
+                    password = Some(ctx.ask_input(InputKind::Password, format!("Password for {username}@{}", plan.address)).await.map_err(fail)?);
+                }
+                if has(&methods, MethodKind::Password) {
+                    let pw = password.as_ref().map(|p| p.as_str().to_string()).unwrap_or_default();
+                    handle.authenticate_password(username.clone(), pw).await.map_err(|e| (format!("Authentication error: {e}"), None))?
+                } else if has(&methods, MethodKind::KeyboardInteractive) {
+                    ki_uses_credential = password.is_some();
+                    AuthResult::Failure { remaining_methods: methods.clone(), partial_success: true }
+                } else {
+                    return Err(("The server does not accept password authentication for this user.".into(), None));
+                }
+            }
+            CredentialChoice::KeyFile { path } => {
+                let key = load_key(ctx, path).await?;
+                let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
+                handle
+                    .authenticate_publickey(username.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+                    .await
+                    .map_err(|e| (format!("Authentication error: {e}"), None))?
+            }
+            CredentialChoice::Agent { fingerprint } => agent_auth(ctx, &mut handle, &username, fingerprint.as_deref()).await?,
+        };
+        match res {
+            AuthResult::Success => authed = true,
+            AuthResult::Failure { remaining_methods, partial_success } => {
+                // Continue only into keyboard-interactive (MFA / KI-only servers), answered by the user.
+                if (partial_success || ki_uses_credential) && has(&remaining_methods, MethodKind::KeyboardInteractive) {
+                    authed = keyboard_interactive(ctx, &mut handle, &username, password.as_ref()).await?;
+                }
+                methods = remaining_methods;
+            }
+        }
+    }
+    let _ = methods;
+    if !authed {
+        return Err(("Authentication failed. No other credential was tried automatically.".into(), None));
+    }
+    if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
+        mark_association(&app, &plan.host_id, provider_id, credential_ref, AssociationStatus::Confirmed).await;
+    }
+    ctx.alive().map_err(fail)?;
+
+    // ---- 4. PTY + shell
+    ctx.emit(ConnectEvent::Stage { stage: "opening_shell".into() });
+    let channel = handle.channel_open_session().await.map_err(|e| (format!("Could not open a session: {e}"), None))?;
+    channel
+        .request_pty(false, "xterm-256color", req.cols.clamp(2, 1000), req.rows.clamp(2, 500), 0, 0, &[])
+        .await
+        .map_err(|e| (format!("PTY request failed: {e}"), None))?;
+    channel.request_shell(false).await.map_err(|e| (format!("Shell request failed: {e}"), None))?;
+    let (read, write) = channel.split();
+    let title = format!("{}@{}", username, plan.title);
+    let session = app.sessions.register(title.clone(), handle, read, write);
+    ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title });
+    let _ = plan.context_id;
+
+    // ---- 5. Optional sudo (opt-in)
+    if let Some(src) = &req.sudo {
+        run_sudo(ctx, &session, src, password.take(), &query, &plan).await;
+    }
+    drop(password);
+    Ok(())
+}
+
+async fn load_key(ctx: &Ctx, path: &str) -> Result<russh::keys::PrivateKey, Fail> {
+    let p = std::path::Path::new(path);
+    let meta = std::fs::metadata(p)
+        .map_err(|_| ("Private key file not found. Edit the connection and select its new location.".to_string(), None))?;
+    if !meta.is_file() || meta.len() > MAX_KEY_FILE {
+        return Err(("This is not a valid private key file.".into(), None));
+    }
+    let content = Zeroizing::new(std::fs::read_to_string(p).map_err(|_| ("Cannot read the private key file.".to_string(), None))?);
+    match russh::keys::decode_secret_key(&content, None) {
+        Ok(k) => Ok(k),
+        Err(russh::keys::Error::KeyIsEncrypted) => {
+            let pass = ctx
+                .ask_input(InputKind::KeyPassphrase, "Passphrase for the private key".into())
+                .await
+                .map_err(fail)?;
+            russh::keys::decode_secret_key(&content, Some(pass.as_str()))
+                .map_err(|_| ("Wrong passphrase or unsupported key.".to_string(), None))
+        }
+        Err(_) => Err(("Unsupported or corrupt private key.".into(), None)),
+    }
+}
+
+type DynAgent = russh::keys::agent::client::AgentClient<Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>>;
+
+pub async fn connect_agent() -> Result<DynAgent, String> {
+    #[cfg(unix)]
+    {
+        russh::keys::agent::client::AgentClient::connect_env()
+            .await
+            .map(|a| a.dynamic())
+            .map_err(|_| "No SSH agent found (SSH_AUTH_SOCK).".to_string())
+    }
+    #[cfg(windows)]
+    {
+        match russh::keys::agent::client::AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
+            Ok(a) => Ok(a.dynamic()),
+            Err(_) => russh::keys::agent::client::AgentClient::connect_pageant()
+                .await
+                .map(|a| a.dynamic())
+                .map_err(|_| "No SSH agent found (OpenSSH Authentication Agent or Pageant).".to_string()),
+        }
+    }
+}
+
+pub async fn agent_identities() -> Result<Vec<(PublicKey, AgentIdentityView)>, String> {
+    let mut agent = connect_agent().await?;
+    let ids = agent.request_identities().await.map_err(|_| "The SSH agent did not answer.".to_string())?;
+    Ok(ids
+        .into_iter()
+        .filter_map(|i| match i {
+            russh::keys::agent::AgentIdentity::PublicKey { key, comment } => {
+                let view = AgentIdentityView {
+                    fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+                    algorithm: key.algorithm().to_string(),
+                    comment,
+                };
+                Some((key, view))
+            }
+            _ => None,
+        })
+        .collect())
+}
+
+/// Offer exactly one selected agent identity (no spraying of all keys).
+async fn agent_auth(ctx: &Ctx, handle: &mut client::Handle<ClientHandler>, user: &str, fingerprint: Option<&str>) -> Result<AuthResult, Fail> {
+    let ids = agent_identities().await.map_err(|m| (m, None))?;
+    if ids.is_empty() {
+        return Err(("The SSH agent has no identities.".into(), None));
+    }
+    let key = match fingerprint {
+        Some(fp) => ids
+            .iter()
+            .find(|(_, v)| v.fingerprint == fp)
+            .map(|(k, _)| k.clone())
+            .ok_or_else(|| ("The selected identity is not loaded in the SSH agent.".to_string(), None))?,
+        None if ids.len() == 1 => ids[0].0.clone(),
+        None => {
+            let views = ids.iter().map(|(_, v)| v.clone()).collect();
+            match ctx.ask(|id| ConnectEvent::ChooseAgentIdentity { request_id: id, identities: views }).await.map_err(fail)? {
+                ConnectResponse::AgentIdentity { index: Some(i) } if i < ids.len() => ids[i].0.clone(),
+                _ => return Err(fail(AppError::Cancelled)),
+            }
+        }
+    };
+    let mut agent = connect_agent().await.map_err(|m| (m, None))?;
+    let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
+    handle
+        .authenticate_publickey_with(user.to_string(), key, hash, &mut agent)
+        .await
+        .map_err(|_| ("The SSH agent refused or failed to sign.".to_string(), None))
+}
+
+/// Keyboard-interactive: every prompt is shown to the user; the selected credential is
+/// used for a prompt only if the user explicitly ticks it.
+async fn keyboard_interactive(
+    ctx: &Ctx,
+    handle: &mut client::Handle<ClientHandler>,
+    user: &str,
+    credential: Option<&Zeroizing<String>>,
+) -> Result<bool, Fail> {
+    let mut resp = handle
+        .authenticate_keyboard_interactive_start(user.to_string(), None)
+        .await
+        .map_err(|e| (format!("Authentication error: {e}"), None))?;
+    for _round in 0..10 {
+        match resp {
+            KeyboardInteractiveAuthResponse::Success => return Ok(true),
+            KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+            KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
+                let answers = if prompts.is_empty() {
+                    vec![]
+                } else {
+                    let views: Vec<KiPrompt> = prompts.iter().map(|p| KiPrompt { prompt: p.prompt.clone(), echo: p.echo }).collect();
+                    let n = views.len();
+                    let r = ctx
+                        .ask(|id| ConnectEvent::KeyboardInteractive {
+                            request_id: id,
+                            name,
+                            instructions,
+                            prompts: views,
+                            can_use_credential: credential.is_some(),
+                        })
+                        .await
+                        .map_err(fail)?;
+                    let ConnectResponse::Keyboard { answers: Some(a) } = r else {
+                        return Err(fail(AppError::Cancelled));
+                    };
+                    if a.len() != n {
+                        return Err(("Invalid answers.".into(), None));
+                    }
+                    a.into_iter()
+                        .map(|x| if x.use_credential { credential.map(|c| c.to_string()).unwrap_or_default() } else { x.value })
+                        .collect()
+                };
+                resp = handle
+                    .authenticate_keyboard_interactive_respond(answers)
+                    .await
+                    .map_err(|e| (format!("Authentication error: {e}"), None))?;
+            }
+        }
+    }
+    Ok(false)
+}
+
+async fn run_sudo(
+    ctx: &Ctx,
+    session: &Arc<super::Session>,
+    src: &SudoSource,
+    mut same_password: Option<Zeroizing<String>>,
+    query: &HostQuery,
+    plan: &Plan,
+) {
+    let emit = |status: SudoStatus, message: &str| ctx.emit(ConnectEvent::Sudo { status, message: message.into() });
+    let p = sudo::plan();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    session.set_sudo_watch(Some(super::SudoWatch::new(p.prompt_marker.clone(), p.ok_marker.clone(), tx)));
+    // Give the remote shell a moment to start before typing.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    if session.send(p.command.as_bytes()).await.is_err() {
+        session.set_sudo_watch(None);
+        emit(SudoStatus::Failed, "Could not send the sudo command.");
+        return;
+    }
+    emit(SudoStatus::Started, "Elevating with sudo...");
+    let deadline = tokio::time::Instant::now() + SUDO_TIMEOUT;
+    let mut sent = false;
+    loop {
+        let sig = tokio::time::timeout_at(deadline, rx.recv()).await;
+        match sig {
+            Err(_) | Ok(None) => {
+                emit(SudoStatus::NotConfirmed, "sudo was not confirmed. Nothing else will be sent automatically.");
+                break;
+            }
+            Ok(Some(SudoSignal::Confirmed)) => {
+                emit(SudoStatus::Elevated, "sudo accepted; root shell started (sudo -i).");
+                break;
+            }
+            Ok(Some(SudoSignal::PromptSeen)) if sent => {
+                // Second prompt => the password was rejected. Never retry automatically.
+                emit(SudoStatus::Rejected, "sudo rejected the password. You can type it manually in the terminal.");
+                break;
+            }
+            Ok(Some(SudoSignal::PromptSeen)) => {
+                let secret: Result<Zeroizing<String>, (SudoStatus, String)> = match src {
+                    SudoSource::SamePassword => same_password
+                        .take()
+                        .ok_or((SudoStatus::Failed, "No SSH password available for sudo (key/agent login). Type it in the terminal.".into())),
+                    SudoSource::Manual => ctx
+                        .ask_input(InputKind::SudoPassword, format!("sudo password on {}", plan.address))
+                        .await
+                        .map_err(|_| (SudoStatus::Cancelled, "sudo password not provided. Type it in the terminal or cancel with Ctrl+C.".into())),
+                    SudoSource::ProviderRef { provider_id, credential_ref } => match ctx.app.provider(provider_id).await {
+                        Ok(p) => p.resolve(credential_ref, query).await.map(|r| r.password).map_err(|e| (SudoStatus::Failed, e.to_string())),
+                        Err(e) => Err((SudoStatus::Failed, e.to_string())),
+                    },
+                };
+                match secret {
+                    Ok(pw) => {
+                        let mut line = Zeroizing::new(Vec::with_capacity(pw.len() + 1));
+                        line.extend_from_slice(pw.as_bytes());
+                        line.push(b'\n');
+                        if session.send(&line).await.is_err() {
+                            emit(SudoStatus::Failed, "The session closed.");
+                            break;
+                        }
+                        sent = true;
+                        emit(SudoStatus::PasswordSent, "sudo password sent once.");
+                    }
+                    Err((st, m)) => {
+                        emit(st, &m);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    session.set_sudo_watch(None);
+    drop(same_password);
+}
+
