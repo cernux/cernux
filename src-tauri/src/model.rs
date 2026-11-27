@@ -69,7 +69,9 @@ impl State {
             ));
         }
         // Future migrations go here (ver < SCHEMA_VERSION), each tested.
-        serde_json::from_value(v).map_err(|_| AppError::Integrity)
+        let mut st: State = serde_json::from_value(v).map_err(|_| AppError::Integrity)?;
+        st.providers.iter_mut().for_each(ProviderInstance::normalize);
+        Ok(st)
     }
 
     pub fn context(&self, id: &str) -> Option<&Context> {
@@ -238,6 +240,31 @@ pub struct ProviderInstance {
 
 fn default_true() -> bool {
     true
+}
+
+/// File extensions of certificates/keys (never a CLI executable).
+pub const CERT_EXTENSIONS: &[&str] = &["crt", "cer", "pem", "der", "p7b", "p12", "pfx", "key"];
+
+pub fn is_certificate_path(p: &str) -> bool {
+    let ext = std::path::Path::new(p).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    CERT_EXTENSIONS.contains(&ext.as_str())
+}
+
+impl ProviderInstance {
+    /// Fix obvious field mix-ups: clean quoted paths, and move a certificate that was put in
+    /// "path to the bw executable" into "CA certificate file" when that field is empty.
+    pub fn normalize(&mut self) {
+        self.cli_path = self.cli_path.as_deref().and_then(clean_path);
+        self.ca_cert_path = self.ca_cert_path.as_deref().and_then(clean_path);
+        self.endpoint = self.endpoint.as_deref().and_then(clean_path);
+        if self.kind == ProviderKind::Bitwarden && self.cli_path.as_deref().is_some_and(is_certificate_path) {
+            if self.ca_cert_path.is_none() {
+                self.ca_cert_path = self.cli_path.take();
+            } else if self.ca_cert_path == self.cli_path {
+                self.cli_path = None;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -412,6 +439,28 @@ mod tests {
         assert!(normalize_address("-oProxyCommand=x").is_err());
         assert!(normalize_address("a b").is_err());
         assert!(normalize_address("host;rm").is_err());
+    }
+
+    #[test]
+    fn certificate_in_cli_path_moves_to_ca() {
+        let mut p = ProviderInstance {
+            id: "b".into(),
+            kind: ProviderKind::Bitwarden,
+            name: "vw".into(),
+            enabled: true,
+            endpoint: None,
+            server_url: None,
+            cli_path: Some("\"C:\\Users\\x\\vaultwarden.crt\"".into()),
+            ca_cert_path: None,
+            use_system_ca: true,
+        };
+        p.normalize();
+        assert_eq!(p.cli_path, None);
+        assert_eq!(p.ca_cert_path.as_deref(), Some("C:\\Users\\x\\vaultwarden.crt"));
+        // Both set to a cert and a different CA: keep (the user gets the explicit error).
+        p.cli_path = Some("other.pem".into());
+        p.normalize();
+        assert_eq!(p.cli_path.as_deref(), Some("other.pem"));
     }
 
     #[test]
