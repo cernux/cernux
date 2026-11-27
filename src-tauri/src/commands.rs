@@ -1,0 +1,1215 @@
+//! IPC commands (spec §9: strict allowlist, parameter validation, lock checks).
+//!
+//! * No generic shell/file/JS execution command exists.
+//! * Every command except vault bootstrap requires the unlocked state.
+//! * Only the main window may manage data; detached terminal windows (label `term-*`)
+//!   may only use terminal commands for the session they display.
+//! * Responses never contain secrets: provider auth material is reduced to booleans.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::ipc::{Channel, InvokeBody, Request};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+
+use crate::discovery::{self, Special};
+use crate::error::{AppError, AppResult};
+use crate::model::*;
+use crate::providers::{AuthInput, Candidate, ProviderAction, ProviderState};
+use crate::secret::Sensitive;
+use crate::ssh::connect::{self, ConnectEvent, ConnectRequest, ConnectResponse, Ctx};
+use crate::ssh::{SessionInfo, TermEvent};
+use crate::state::AppState;
+
+type S<'a> = State<'a, Arc<AppState>>;
+
+const MAIN: &str = "main";
+
+fn main_only(w: &WebviewWindow) -> AppResult<()> {
+    if w.label() == MAIN {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// Main window, or the detached window that owns this session.
+fn session_window_ok(st: &AppState, w: &WebviewWindow, session_id: &str) -> AppResult<()> {
+    if w.label() == MAIN {
+        return Ok(());
+    }
+    let map = st.detached.lock().unwrap_or_else(|e| e.into_inner());
+    if map.get(w.label()).is_some_and(|s| s == session_id) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+fn clean_name(s: &str, what: &str) -> AppResult<String> {
+    let t = s.trim();
+    if t.is_empty() || t.chars().count() > 120 || t.chars().any(|c| c.is_control()) {
+        return Err(AppError::invalid(format!("Invalid {what}.")));
+    }
+    Ok(t.to_string())
+}
+
+fn opt_name(s: Option<String>, what: &str) -> AppResult<Option<String>> {
+    match s.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()) {
+        Some(x) => clean_name(&x, what).map(Some),
+        None => Ok(None),
+    }
+}
+
+// ------------------------------------------------------------------ vault
+
+#[derive(Serialize)]
+pub struct VaultStatus {
+    exists: bool,
+    unlocked: bool,
+    version: String,
+    min_password_chars: usize,
+}
+
+#[tauri::command]
+pub async fn vault_status(st: S<'_>) -> AppResult<VaultStatus> {
+    Ok(VaultStatus {
+        exists: crate::vault::exists(&st.data_dir),
+        unlocked: st.is_unlocked(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        min_password_chars: crate::vault::MIN_PASSWORD_CHARS,
+    })
+}
+
+#[tauri::command]
+pub async fn vault_create(w: WebviewWindow, st: S<'_>, password: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.create(password).await
+}
+
+#[tauri::command]
+pub async fn vault_unlock(w: WebviewWindow, st: S<'_>, password: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.unlock(password).await
+}
+
+#[tauri::command]
+pub async fn vault_lock(st: S<'_>) -> AppResult<()> {
+    st.lock("manual").await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn vault_change_password(w: WebviewWindow, st: S<'_>, current: String, new: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.change_password(current, new).await
+}
+
+#[tauri::command]
+pub async fn vault_reset(w: WebviewWindow, st: S<'_>, confirm: String) -> AppResult<()> {
+    main_only(&w)?;
+    if confirm != "RESET" {
+        return Err(AppError::invalid("Type RESET to confirm."));
+    }
+    st.reset().await
+}
+
+#[tauri::command]
+pub async fn activity(st: S<'_>) -> AppResult<()> {
+    st.require_unlocked()
+}
+
+// ------------------------------------------------------------------ state view
+
+#[derive(Serialize)]
+pub struct ProviderView {
+    #[serde(flatten)]
+    inst: ProviderInstance,
+    has_api_key: bool,
+    paired_databases: usize,
+}
+
+#[derive(Serialize)]
+pub struct StateView {
+    contexts: Vec<Context>,
+    inventories: Vec<Inventory>,
+    hosts: Vec<Host>,
+    profiles: Vec<Profile>,
+    providers: Vec<ProviderView>,
+    known_hosts: Vec<KnownHostKey>,
+    settings: Settings,
+}
+
+#[tauri::command]
+pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
+    main_only(&w)?;
+    st.read(|s| StateView {
+        contexts: s.contexts.clone(),
+        inventories: s.inventories.clone(),
+        hosts: s.hosts.clone(),
+        profiles: s.profiles.clone(),
+        providers: s
+            .providers
+            .iter()
+            .map(|p| {
+                let sec = s.provider_secrets.get(&p.id);
+                ProviderView {
+                    inst: p.clone(),
+                    has_api_key: matches!(sec, Some(ProviderSecret::Bitwarden { client_id, client_secret }) if !client_id.is_empty() && !client_secret.is_empty()),
+                    paired_databases: match sec {
+                        Some(ProviderSecret::Keepass { associations }) => associations.len(),
+                        _ => 0,
+                    },
+                }
+            })
+            .collect(),
+        known_hosts: s.known_hosts.clone(),
+        settings: s.settings.clone(),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn settings_update(w: WebviewWindow, st: S<'_>, settings: Settings) -> AppResult<()> {
+    main_only(&w)?;
+    settings.validate()?;
+    st.mutate(|s| {
+        s.settings = settings;
+        Ok(())
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ contexts & inventories
+
+#[tauri::command]
+pub async fn context_create(w: WebviewWindow, st: S<'_>, name: String) -> AppResult<String> {
+    main_only(&w)?;
+    let name = clean_name(&name, "context name")?;
+    st.mutate(|s| {
+        let id = new_id();
+        s.contexts.push(Context { id: id.clone(), name, allowed_providers: None });
+        Ok(id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn context_update(
+    w: WebviewWindow,
+    st: S<'_>,
+    id: String,
+    name: String,
+    allowed_providers: Option<Vec<String>>,
+) -> AppResult<()> {
+    main_only(&w)?;
+    let name = clean_name(&name, "context name")?;
+    st.mutate(|s| {
+        if let Some(list) = &allowed_providers {
+            if list.iter().any(|p| s.provider(p).is_none()) {
+                return Err(AppError::invalid("Unknown password manager."));
+            }
+        }
+        let c = s.contexts.iter_mut().find(|c| c.id == id).ok_or_else(|| AppError::NotFound("context".into()))?;
+        c.name = name;
+        c.allowed_providers = allowed_providers;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn context_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        if s.inventories.iter().any(|i| i.context_id == id) || s.hosts.iter().any(|h| h.context_id == id) {
+            return Err(AppError::invalid("Delete the inventories of this context first."));
+        }
+        s.contexts.retain(|c| c.id != id);
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct ImportMeta {
+    file_name: String,
+    inventory_id: Option<String>,
+    context_id: Option<String>,
+    new_context_name: Option<String>,
+    inventory_name: Option<String>,
+    /// The file is the full new version of the inventory: report hosts no longer present.
+    #[serde(default)]
+    replace: bool,
+}
+
+#[derive(Serialize)]
+pub struct MissingHost {
+    host_id: String,
+    address: String,
+}
+
+#[derive(Serialize)]
+pub struct ImportReport {
+    inventory_id: String,
+    context_id: String,
+    file_name: String,
+    added: usize,
+    already_present: usize,
+    special: Vec<Special>,
+    truncated: bool,
+    missing: Vec<MissingHost>,
+}
+
+/// Import one text file (raw bytes in the request body; metadata JSON in a header).
+/// The content is parsed as untrusted data and dropped; only addresses are kept.
+#[tauri::command]
+pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>) -> AppResult<ImportReport> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let meta_raw = request
+        .headers()
+        .get("x-import-meta")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::invalid("Missing import metadata."))?;
+    let meta_json = percent_decode(meta_raw).ok_or_else(|| AppError::invalid("Invalid import metadata."))?;
+    let meta: ImportMeta = serde_json::from_str(&meta_json).map_err(|_| AppError::invalid("Invalid import metadata."))?;
+    let file_name = clean_name(&meta.file_name, "file name")?;
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(AppError::invalid("Expected file content."));
+    };
+    let (limit, default_port) = st.read(|s| (s.settings.max_import_mib as usize * 1024 * 1024, s.settings.default_port)).await?;
+    if bytes.len() > limit {
+        return Err(AppError::invalid(format!("{file_name} is larger than the import limit ({} MiB).", limit / 1024 / 1024)));
+    }
+    let bytes = bytes.clone();
+    let ex = tokio::task::spawn_blocking(move || -> Result<discovery::Extraction, discovery::DecodeError> {
+        let text = zeroize::Zeroizing::new(discovery::decode_text(&bytes)?);
+        Ok(discovery::extract(&text, 10_000))
+    })
+    .await
+    .map_err(|_| AppError::Other("internal error".into()))?
+    .map_err(|e| AppError::invalid(format!("{file_name}: {e}")))?;
+
+    let inv_name = opt_name(meta.inventory_name.clone(), "inventory name")?;
+    let new_ctx = opt_name(meta.new_context_name.clone(), "context name")?;
+    st.mutate(move |s| {
+        let now = now_secs();
+        // Context
+        let context_id = if let Some(inv_id) = &meta.inventory_id {
+            s.inventories.iter().find(|i| &i.id == inv_id).ok_or_else(|| AppError::NotFound("inventory".into()))?.context_id.clone()
+        } else if let Some(cid) = &meta.context_id {
+            s.context(cid).ok_or_else(|| AppError::NotFound("context".into()))?.id.clone()
+        } else {
+            let name = new_ctx.unwrap_or_else(|| "Default".into());
+            match s.contexts.iter().find(|c| c.name == name) {
+                Some(c) => c.id.clone(),
+                None => {
+                    let id = new_id();
+                    s.contexts.push(Context { id: id.clone(), name, allowed_providers: None });
+                    id
+                }
+            }
+        };
+        // Inventory
+        let inventory_id = match &meta.inventory_id {
+            Some(id) => id.clone(),
+            None => {
+                let id = new_id();
+                s.inventories.push(Inventory {
+                    id: id.clone(),
+                    context_id: context_id.clone(),
+                    name: inv_name.unwrap_or_else(|| file_name.clone()),
+                    sources: vec![],
+                    created_at: now,
+                    updated_at: now,
+                });
+                id
+            }
+        };
+        let (mut added, mut present) = (0, 0);
+        for addr in &ex.hosts {
+            // Same address already in this inventory (any port) or in the context at the default port.
+            let existing = s
+                .hosts
+                .iter()
+                .position(|h| h.context_id == context_id && h.address == *addr && h.inventory_ids.contains(&inventory_id))
+                .or_else(|| s.hosts.iter().position(|h| h.context_id == context_id && h.address == *addr && h.port == default_port));
+            match existing {
+                Some(i) => {
+                    let h = &mut s.hosts[i];
+                    if !h.inventory_ids.contains(&inventory_id) {
+                        h.inventory_ids.push(inventory_id.clone());
+                    }
+                    present += 1;
+                }
+                None => {
+                    s.hosts.push(Host {
+                        id: new_id(),
+                        context_id: context_id.clone(),
+                        address: addr.clone(),
+                        port: default_port,
+                        hostname: None,
+                        label: None,
+                        username: None,
+                        inventory_ids: vec![inventory_id.clone()],
+                        associations: vec![],
+                        preferred_reference: None,
+                        sudo: SudoConfig::default(),
+                    });
+                    added += 1;
+                }
+            }
+        }
+        let missing = if meta.replace {
+            s.hosts
+                .iter()
+                .filter(|h| h.inventory_ids.contains(&inventory_id) && !ex.hosts.contains(&h.address))
+                .map(|h| MissingHost { host_id: h.id.clone(), address: h.address.clone() })
+                .collect()
+        } else {
+            vec![]
+        };
+        let inv = s.inventories.iter_mut().find(|i| i.id == inventory_id).ok_or_else(|| AppError::NotFound("inventory".into()))?;
+        if !inv.sources.contains(&file_name) {
+            inv.sources.push(file_name.clone());
+        }
+        inv.updated_at = now;
+        Ok(ImportReport {
+            inventory_id,
+            context_id,
+            file_name,
+            added,
+            already_present: present,
+            special: ex.special,
+            truncated: ex.truncated,
+            missing,
+        })
+    })
+    .await
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[tauri::command]
+pub async fn inventory_rename(w: WebviewWindow, st: S<'_>, id: String, name: String) -> AppResult<()> {
+    main_only(&w)?;
+    let name = clean_name(&name, "inventory name")?;
+    st.mutate(|s| {
+        s.inventories.iter_mut().find(|i| i.id == id).ok_or_else(|| AppError::NotFound("inventory".into()))?.name = name;
+        Ok(())
+    })
+    .await
+}
+
+fn detach_hosts(s: &mut crate::model::State, inventory_id: &str, host_ids: Option<&[String]>) {
+    for h in s.hosts.iter_mut() {
+        if host_ids.is_none_or(|ids| ids.contains(&h.id)) {
+            h.inventory_ids.retain(|i| i != inventory_id);
+        }
+    }
+    // Hosts that belonged only to this inventory are removed with their associations.
+    s.hosts.retain(|h| !h.inventory_ids.is_empty());
+}
+
+#[tauri::command]
+pub async fn inventory_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        detach_hosts(s, &id, None);
+        s.inventories.retain(|i| i.id != id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn inventory_remove_hosts(w: WebviewWindow, st: S<'_>, inventory_id: String, host_ids: Vec<String>) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        detach_hosts(s, &inventory_id, Some(&host_ids));
+        Ok(())
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ hosts
+
+#[derive(Deserialize)]
+pub struct HostPatch {
+    port: u16,
+    hostname: Option<String>,
+    label: Option<String>,
+    username: Option<String>,
+    sudo: SudoConfig,
+}
+
+#[tauri::command]
+pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: HostPatch) -> AppResult<()> {
+    main_only(&w)?;
+    if patch.port == 0 {
+        return Err(AppError::invalid("Invalid port."));
+    }
+    let hostname = match patch.hostname.filter(|h| !h.trim().is_empty()) {
+        Some(h) => Some(normalize_address(&h)?),
+        None => None,
+    };
+    let username = patch.username.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+    if let Some(u) = &username {
+        validate_username(u)?;
+    }
+    let label = opt_name(patch.label, "label")?;
+    st.mutate(|s| {
+        if let SudoSource::ProviderRef { provider_id, .. } = &patch.sudo.source {
+            if s.provider(provider_id).is_none() {
+                return Err(AppError::invalid("Unknown password manager."));
+            }
+        }
+        let h = s.host(&host_id)?.clone();
+        if s.hosts.iter().any(|o| o.id != h.id && o.context_id == h.context_id && o.address == h.address && o.port == patch.port) {
+            return Err(AppError::invalid("This host/port already exists in this context."));
+        }
+        let h = s.host_mut(&host_id)?;
+        h.port = patch.port;
+        h.hostname = hostname;
+        h.label = label;
+        h.username = username;
+        h.sudo = patch.sudo;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn host_remove(w: WebviewWindow, st: S<'_>, host_id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        s.hosts.retain(|h| h.id != host_id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn host_clear_associations(w: WebviewWindow, st: S<'_>, host_id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        let h = s.host_mut(&host_id)?;
+        h.associations.clear();
+        h.preferred_reference = None;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn association_confirm(w: WebviewWindow, st: S<'_>, host_id: String, provider_id: String, credential_ref: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        let allowed = s.allowed_providers(Some(&s.host(&host_id)?.context_id));
+        if !allowed.contains(&provider_id) {
+            return Err(AppError::invalid("This password manager is not allowed for this context."));
+        }
+        let h = s.host_mut(&host_id)?;
+        match h.associations.iter_mut().find(|a| a.provider_instance_id == provider_id && a.credential_ref == credential_ref) {
+            Some(a) => {
+                a.status = AssociationStatus::Confirmed;
+                a.last_verified_at = Some(now_secs());
+            }
+            None => h.associations.push(Association {
+                provider_instance_id: provider_id.clone(),
+                credential_ref: credential_ref.clone(),
+                status: AssociationStatus::Confirmed,
+                last_verified_at: Some(now_secs()),
+            }),
+        }
+        h.preferred_reference = Some(CredentialRef { provider_id, credential_ref });
+        Ok(())
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ credential search
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchScope {
+    /// Only providers where this host already has usable associations (fallback: all allowed).
+    Associated,
+    /// Explicit search in every allowed provider.
+    AllAllowed,
+}
+
+#[derive(Serialize)]
+pub struct CandidateView {
+    #[serde(flatten)]
+    candidate: Candidate,
+    associated: bool,
+    confirmed: bool,
+    preferred: bool,
+}
+
+#[derive(Serialize)]
+pub struct ProviderResult {
+    provider_id: String,
+    provider_name: String,
+    kind: ProviderKind,
+    state: ProviderState,
+    complete: bool,
+    skipped: bool,
+    message: Option<String>,
+    action: Option<ProviderAction>,
+    candidates: Vec<CandidateView>,
+}
+
+#[derive(Serialize)]
+pub struct SearchResult {
+    scope_used: &'static str,
+    complete: bool,
+    results: Vec<ProviderResult>,
+    /// Associations that the queried providers did not return this time.
+    missing_associations: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SearchTarget {
+    Host { host_id: String },
+    Address { address: String, context_id: Option<String> },
+}
+
+/// Spec §4.1 algorithm: query only associated providers when known; otherwise every
+/// allowed provider. Never widens scope silently; partial results are flagged.
+#[tauri::command]
+pub async fn credentials_search(
+    w: WebviewWindow,
+    st: S<'_>,
+    target: SearchTarget,
+    scope: SearchScope,
+    skip: Vec<String>,
+) -> AppResult<SearchResult> {
+    main_only(&w)?;
+    let epoch = st.epoch();
+    let (host, address, allowed, names) = st
+        .read(|s| -> AppResult<_> {
+            let (host, address, ctx) = match &target {
+                SearchTarget::Host { host_id } => {
+                    let h = s.host(host_id)?.clone();
+                    let a = h.address.clone();
+                    let c = h.context_id.clone();
+                    (Some(h), a, Some(c))
+                }
+                SearchTarget::Address { address, context_id } => (None, normalize_address(address)?, context_id.clone()),
+            };
+            let allowed = s.allowed_providers(ctx.as_deref());
+            let names: std::collections::HashMap<String, (String, ProviderKind)> =
+                s.providers.iter().map(|p| (p.id.clone(), (p.name.clone(), p.kind))).collect();
+            Ok((host, address, allowed, names))
+        })
+        .await??;
+
+    let associated: Vec<String> = host
+        .as_ref()
+        .map(|h| {
+            let mut v: Vec<String> = h
+                .associations
+                .iter()
+                .filter(|a| a.is_usable() && allowed.contains(&a.provider_instance_id))
+                .map(|a| a.provider_instance_id.clone())
+                .collect();
+            v.dedup();
+            v
+        })
+        .unwrap_or_default();
+    let (scope_used, targets) = if scope == SearchScope::Associated && !associated.is_empty() {
+        ("associated", associated)
+    } else {
+        ("all_allowed", allowed.clone())
+    };
+
+    let query = crate::providers::HostQuery { address: address.clone(), port: host.as_ref().map(|h| h.port).unwrap_or(22) };
+    let mut set = tokio::task::JoinSet::new();
+    let mut results = Vec::new();
+    for pid in &targets {
+        let (name, kind) = names.get(pid).cloned().unwrap_or_else(|| ("?".into(), ProviderKind::Keepassxc));
+        if skip.contains(pid) {
+            results.push(ProviderResult {
+                provider_id: pid.clone(),
+                provider_name: name,
+                kind,
+                state: ProviderState::Cancelled,
+                complete: false,
+                skipped: true,
+                message: Some("Skipped by you: this search is incomplete.".into()),
+                action: None,
+                candidates: vec![],
+            });
+            continue;
+        }
+        let p = st.provider(pid).await?;
+        let q = query.clone();
+        let pid = pid.clone();
+        set.spawn(async move {
+            let out = tokio::time::timeout(std::time::Duration::from_secs(150), p.search(&q))
+                .await
+                .unwrap_or_else(|_| crate::providers::SearchOutcome::not_ready(ProviderState::Error, "Timed out.", Some(ProviderAction::Retry)));
+            (pid, name, kind, out)
+        });
+    }
+    let mut outcomes = Vec::new();
+    while let Some(r) = set.join_next().await {
+        if let Ok(x) = r {
+            outcomes.push(x);
+        }
+    }
+    if st.epoch() != epoch || !st.is_unlocked() {
+        return Err(AppError::Locked);
+    }
+
+    // Persist references found (all of them, not just the chosen one: A11).
+    let mut missing = 0;
+    if let Some(h) = &host {
+        let found: Vec<(String, String, bool)> = outcomes
+            .iter()
+            .flat_map(|(pid, _, _, o)| o.candidates.iter().map(move |c| (pid.clone(), c.credential_ref.clone(), o.complete)))
+            .collect();
+        let complete_ready: Vec<String> =
+            outcomes.iter().filter(|(_, _, _, o)| o.complete && o.state == ProviderState::Ready).map(|(p, ..)| p.clone()).collect();
+        let hid = h.id.clone();
+        missing = st
+            .mutate(|s| {
+                let h = s.host_mut(&hid)?;
+                let now = now_secs();
+                for (pid, cref, _) in &found {
+                    match h.associations.iter_mut().find(|a| &a.provider_instance_id == pid && &a.credential_ref == cref) {
+                        Some(a) => {
+                            if a.status != AssociationStatus::Confirmed {
+                                a.status = AssociationStatus::Found;
+                            }
+                            a.last_verified_at = Some(now);
+                        }
+                        None => h.associations.push(Association {
+                            provider_instance_id: pid.clone(),
+                            credential_ref: cref.clone(),
+                            status: AssociationStatus::Found,
+                            last_verified_at: Some(now),
+                        }),
+                    }
+                }
+                // Associated refs not returned by a provider that answered completely are
+                // flagged NotMatching (never deleted; the user decides).
+                let mut missing = 0;
+                for a in h.associations.iter_mut() {
+                    if complete_ready.contains(&a.provider_instance_id)
+                        && a.is_usable()
+                        && !found.iter().any(|(p, c, _)| p == &a.provider_instance_id && c == &a.credential_ref)
+                    {
+                        a.status = AssociationStatus::NotMatching;
+                        missing += 1;
+                    }
+                }
+                Ok(missing)
+            })
+            .await?;
+    }
+    let host_now = match &host {
+        Some(h) => Some(st.read(|s| s.host(&h.id).cloned()).await??),
+        None => None,
+    };
+    for (pid, name, kind, o) in outcomes {
+        let candidates = o
+            .candidates
+            .into_iter()
+            .map(|c| {
+                let a = host_now
+                    .as_ref()
+                    .and_then(|h| h.associations.iter().find(|a| a.provider_instance_id == pid && a.credential_ref == c.credential_ref));
+                let preferred = host_now
+                    .as_ref()
+                    .and_then(|h| h.preferred_reference.as_ref())
+                    .is_some_and(|r| r.provider_id == pid && r.credential_ref == c.credential_ref);
+                CandidateView {
+                    associated: a.is_some(),
+                    confirmed: a.is_some_and(|a| a.status == AssociationStatus::Confirmed),
+                    preferred,
+                    candidate: c,
+                }
+            })
+            .collect();
+        results.push(ProviderResult {
+            provider_id: pid,
+            provider_name: name,
+            kind,
+            state: o.state,
+            complete: o.complete,
+            skipped: false,
+            message: o.message,
+            action: o.action,
+            candidates,
+        });
+    }
+    results.sort_by(|a, b| a.provider_name.cmp(&b.provider_name));
+    let complete = scope_used == "all_allowed" && results.iter().all(|r| r.complete);
+    Ok(SearchResult { scope_used, complete, results, missing_associations: missing })
+}
+
+// ------------------------------------------------------------------ providers
+
+#[derive(Deserialize)]
+pub struct ProviderInput {
+    id: Option<String>,
+    kind: ProviderKind,
+    name: String,
+    enabled: bool,
+    endpoint: Option<String>,
+    server_url: Option<String>,
+    cli_path: Option<String>,
+    /// Bitwarden personal API key; `None`/empty keeps the stored value.
+    client_id: Option<String>,
+    client_secret: Option<String>,
+}
+
+#[tauri::command]
+pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) -> AppResult<String> {
+    main_only(&w)?;
+    let name = clean_name(&input.name, "name")?;
+    let trim = |o: Option<String>| o.map(|x| x.trim().to_string()).filter(|x| !x.is_empty());
+    let inst_tmp = ProviderInstance {
+        id: input.id.clone().unwrap_or_default(),
+        kind: input.kind,
+        name,
+        enabled: input.enabled,
+        endpoint: trim(input.endpoint),
+        server_url: trim(input.server_url),
+        cli_path: trim(input.cli_path),
+    };
+    // Static validation through the connector itself.
+    crate::providers::build(&inst_tmp, None, &st.runtime_dir())
+        .validate_config()
+        .map_err(AppError::Invalid)?;
+    let client_id = trim(input.client_id).map(Sensitive::new);
+    let client_secret = trim(input.client_secret).map(Sensitive::new);
+    let id = st
+        .mutate(|s| {
+            let id = match &input.id {
+                Some(id) => {
+                    let p = s.providers.iter_mut().find(|p| &p.id == id).ok_or_else(|| AppError::NotFound("password manager".into()))?;
+                    if p.kind != inst_tmp.kind {
+                        return Err(AppError::invalid("The type of a password manager cannot be changed."));
+                    }
+                    *p = ProviderInstance { id: id.clone(), ..inst_tmp.clone() };
+                    id.clone()
+                }
+                None => {
+                    let id = new_id();
+                    s.providers.push(ProviderInstance { id: id.clone(), ..inst_tmp.clone() });
+                    id
+                }
+            };
+            if inst_tmp.kind == ProviderKind::Bitwarden {
+                let (old_id, old_sec) = match s.provider_secrets.get(&id) {
+                    Some(ProviderSecret::Bitwarden { client_id, client_secret }) => (Some(client_id.clone()), Some(client_secret.clone())),
+                    _ => (None, None),
+                };
+                if let (Some(cid), Some(cs)) = (client_id.or(old_id), client_secret.or(old_sec)) {
+                    if !cid.expose().starts_with("user.") {
+                        return Err(AppError::invalid(
+                            "Use a *personal* API key (client_id starts with \"user.\"), not an organization key.",
+                        ));
+                    }
+                    s.provider_secrets.insert(id.clone(), ProviderSecret::Bitwarden { client_id: cid, client_secret: cs });
+                }
+            }
+            Ok(id)
+        })
+        .await?;
+    st.rebuild_provider(&id).await?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn provider_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        s.providers.retain(|p| p.id != id);
+        s.provider_secrets.remove(&id);
+        for h in s.hosts.iter_mut() {
+            for a in h.associations.iter_mut().filter(|a| a.provider_instance_id == id) {
+                a.status = AssociationStatus::ProviderRemoved;
+            }
+            if h.preferred_reference.as_ref().is_some_and(|r| r.provider_id == id) {
+                h.preferred_reference = None;
+            }
+        }
+        for c in s.contexts.iter_mut() {
+            if let Some(list) = c.allowed_providers.as_mut() {
+                list.retain(|p| p != &id);
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    st.rebuild_provider(&id).await
+}
+
+#[tauri::command]
+pub async fn provider_forget_pairing(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        s.provider_secrets.remove(&id);
+        Ok(())
+    })
+    .await?;
+    st.rebuild_provider(&id).await
+}
+
+#[derive(Serialize)]
+pub struct ProviderStatusView {
+    state: ProviderState,
+    message: Option<String>,
+    action: Option<ProviderAction>,
+}
+
+#[tauri::command]
+pub async fn provider_status(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<ProviderStatusView> {
+    main_only(&w)?;
+    let p = st.provider(&id).await?;
+    let (state, message, action) = p.status().await;
+    Ok(ProviderStatusView { state, message, action })
+}
+
+/// Pair (KeePass) or unlock (Bitwarden: master password typed by the user, never stored).
+#[tauri::command]
+pub async fn provider_authenticate(w: WebviewWindow, st: S<'_>, id: String, password: Option<String>) -> AppResult<ProviderStatusView> {
+    main_only(&w)?;
+    let p = st.provider(&id).await?;
+    let epoch = st.epoch();
+    let input = match password {
+        Some(pw) => AuthInput::MasterPassword(Sensitive::new(pw)),
+        None => AuthInput::None,
+    };
+    let out = p.authenticate(input).await;
+    if st.epoch() != epoch {
+        p.lock().await;
+        return Err(AppError::Locked);
+    }
+    if let Some(sec) = out.updated_secret {
+        st.mutate(|s| {
+            s.provider_secrets.insert(id.clone(), sec);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(ProviderStatusView { state: out.state, message: out.message, action: None })
+}
+
+#[tauri::command]
+pub async fn provider_lock(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.provider(&id).await?.lock().await;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ profiles
+
+#[derive(Deserialize)]
+pub struct ProfileInput {
+    id: Option<String>,
+    name: String,
+    context_id: Option<String>,
+    address: String,
+    port: u16,
+    username: String,
+    auth: ProfileAuth,
+    sudo: SudoConfig,
+}
+
+#[tauri::command]
+pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> AppResult<String> {
+    main_only(&w)?;
+    let name = clean_name(&input.name, "name")?;
+    let address = normalize_address(&input.address)?;
+    let username = input.username.trim().to_string();
+    validate_username(&username)?;
+    if input.port == 0 {
+        return Err(AppError::invalid("Invalid port."));
+    }
+    if let ProfileAuth::KeyFile { path } = &input.auth {
+        if path.trim().is_empty() || path.chars().any(|c| c.is_control()) {
+            return Err(AppError::invalid("Select a private key file."));
+        }
+    }
+    st.mutate(|s| {
+        if let Some(c) = &input.context_id {
+            if s.context(c).is_none() {
+                return Err(AppError::NotFound("context".into()));
+            }
+        }
+        for pid in [
+            match &input.auth {
+                ProfileAuth::ProviderRef { provider_id, .. } => Some(provider_id),
+                _ => None,
+            },
+            match &input.sudo.source {
+                SudoSource::ProviderRef { provider_id, .. } => Some(provider_id),
+                _ => None,
+            },
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if s.provider(pid).is_none() {
+                return Err(AppError::invalid("Unknown password manager."));
+            }
+        }
+        let p = Profile {
+            id: input.id.clone().unwrap_or_else(new_id),
+            name,
+            context_id: input.context_id.clone(),
+            address,
+            port: input.port,
+            username,
+            auth: input.auth.clone(),
+            sudo: input.sudo.clone(),
+        };
+        let id = p.id.clone();
+        match s.profiles.iter_mut().find(|x| x.id == id) {
+            Some(x) => *x = p,
+            None if input.id.is_some() => return Err(AppError::NotFound("connection".into())),
+            None => s.profiles.push(p),
+        }
+        Ok(id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn profile_duplicate(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<String> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        let mut p = s.profile(&id)?.clone();
+        p.id = new_id();
+        p.name = format!("{} (copy)", p.name).chars().take(120).collect();
+        let nid = p.id.clone();
+        s.profiles.push(p);
+        Ok(nid)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn profile_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        s.profiles.retain(|p| p.id != id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn known_host_remove(w: WebviewWindow, st: S<'_>, scope: String, host: String, port: u16) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        s.known_hosts.retain(|k| !(k.scope == scope && k.host == host && k.port == port));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn agent_identities(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<connect::AgentIdentityView>> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    connect::agent_identities().await.map(|v| v.into_iter().map(|(_, v)| v).collect()).map_err(AppError::Other)
+}
+
+// ------------------------------------------------------------------ SSH
+
+#[tauri::command]
+pub async fn connect_start(w: WebviewWindow, st: S<'_>, request: ConnectRequest, on_event: Channel<ConnectEvent>) -> AppResult<String> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let id = new_id();
+    let ctx = Arc::new(Ctx { app: st.inner().clone(), events: on_event, epoch: st.epoch() });
+    let app = st.inner().clone();
+    let cid = id.clone();
+    let h = tokio::spawn(async move {
+        connect::run(ctx, request).await;
+        app.connects.lock().unwrap_or_else(|e| e.into_inner()).remove(&cid);
+    });
+    st.connects.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), h.abort_handle());
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn connect_respond(w: WebviewWindow, st: S<'_>, request_id: String, response: ConnectResponse) -> AppResult<()> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let tx = st.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&request_id);
+    match tx {
+        Some(tx) => {
+            let _ = tx.send(response);
+            Ok(())
+        }
+        None => Err(AppError::NotFound("request".into())),
+    }
+}
+
+#[tauri::command]
+pub async fn connect_cancel(w: WebviewWindow, st: S<'_>, connect_id: String) -> AppResult<()> {
+    main_only(&w)?;
+    if let Some(h) = st.connects.lock().unwrap_or_else(|e| e.into_inner()).remove(&connect_id) {
+        h.abort();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn session_attach(w: WebviewWindow, st: S<'_>, session_id: String, on_event: Channel<TermEvent>) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    st.sessions.attach(&session_id, on_event, w.label().to_string())
+}
+
+#[tauri::command]
+pub async fn session_input(w: WebviewWindow, st: S<'_>, session_id: String, data: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    if data.len() > 1024 * 1024 {
+        return Err(AppError::invalid("Paste too large."));
+    }
+    st.sessions.get(&session_id)?.send(data.as_bytes()).await
+}
+
+#[tauri::command]
+pub async fn session_resize(w: WebviewWindow, st: S<'_>, session_id: String, cols: u32, rows: u32) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    st.sessions.resize(&session_id, cols, rows).await
+}
+
+#[tauri::command]
+pub async fn session_close(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    st.sessions.close(&session_id).await
+}
+
+#[tauri::command]
+pub async fn session_list(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<SessionInfo>> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    Ok(st.sessions.list())
+}
+
+// ------------------------------------------------------------------ windows
+
+#[tauri::command]
+pub async fn window_detach(app: AppHandle, w: WebviewWindow, st: S<'_>, session_id: String, title: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    st.sessions.get(&session_id)?;
+    let label = format!("term-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    st.detached.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone(), session_id);
+    let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
+    let res = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(format!("{title} - SSH Client"))
+        .inner_size(960.0, 600.0)
+        .min_inner_size(400.0, 240.0)
+        .build();
+    if res.is_err() {
+        st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+        return Err(AppError::Other("Could not open a new window.".into()));
+    }
+    Ok(())
+}
+
+/// Called by a detached window to learn which session it shows.
+#[tauri::command]
+pub async fn window_session(w: WebviewWindow, st: S<'_>) -> AppResult<Option<String>> {
+    if w.label() == MAIN {
+        return Ok(None);
+    }
+    st.require_unlocked()?;
+    Ok(st.detached.lock().unwrap_or_else(|e| e.into_inner()).get(w.label()).cloned())
+}
+
+#[derive(Serialize, Clone)]
+pub struct ReattachEvent {
+    session_id: String,
+}
+
+/// Detached window -> back into a main-window tab (session untouched).
+#[tauri::command]
+pub async fn window_reattach(app: AppHandle, w: WebviewWindow, st: S<'_>) -> AppResult<()> {
+    let sid = st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(w.label());
+    if let Some(sid) = sid {
+        st.sessions.detach_window(w.label());
+        let _ = app.emit_to(MAIN, "session-reattach", ReattachEvent { session_id: sid });
+    }
+    let _ = w.close();
+    Ok(())
+}
+
+/// Window destroyed (user closed a detached window): give the session back to main.
+pub fn on_window_destroyed(app: &AppHandle, label: &str) {
+    let st = app.state::<Arc<AppState>>();
+    st.sessions.detach_window(label);
+    let sid = st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+    if let Some(sid) = sid {
+        if st.is_unlocked() {
+            let _ = app.emit_to(MAIN, "session-reattach", ReattachEvent { session_id: sid });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(percent_decode("%7B%22a%22%3A1%7D").unwrap(), "{\"a\":1}");
+        assert_eq!(percent_decode("caf%C3%A9").unwrap(), "café");
+        assert!(percent_decode("%zz").is_none());
+    }
+
+    #[test]
+    fn detach_hosts_removes_orphans_only() {
+        let mut s = crate::model::State::new_default();
+        let mk = |id: &str, invs: &[&str]| Host {
+            id: id.into(),
+            context_id: "c".into(),
+            address: format!("10.0.0.{}", id.len()),
+            port: 22,
+            hostname: None,
+            label: None,
+            username: None,
+            inventory_ids: invs.iter().map(|x| x.to_string()).collect(),
+            associations: vec![],
+            preferred_reference: None,
+            sudo: SudoConfig::default(),
+        };
+        s.hosts.push(mk("a", &["i1"]));
+        s.hosts.push(mk("bb", &["i1", "i2"]));
+        detach_hosts(&mut s, "i1", None);
+        assert_eq!(s.hosts.len(), 1);
+        assert_eq!(s.hosts[0].inventory_ids, vec!["i2".to_string()]);
+    }
+}

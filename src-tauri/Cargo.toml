@@ -1,0 +1,55 @@
+[package]
+name = "ssh-client"
+version = "0.1.0"
+description = "Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
+authors = ["SSH Client contributors"]
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.90"
+
+[lib]
+name = "ssh_client_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+tauri = { version = "2.12", features = [] }
+tauri-plugin-dialog = "2.8"
+tauri-plugin-clipboard-manager = "2.5"
+tauri-plugin-single-instance = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+base64 = "0.22"
+rand = "0.8"
+hex = "0.4"
+
+# Cryptography: maintained RustCrypto implementations only (no hand-written primitives).
+argon2 = { version = "0.5", features = ["zeroize"] }
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+zeroize = { version = "1.8", features = ["derive"] }
+crypto_box = { version = "0.9", features = ["salsa20"] }
+
+# SSH: pure-Rust client, ring backend (portable cross-compilation, no cmake/nasm).
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

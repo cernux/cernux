@@ -1,0 +1,22 @@
+# Windows cross-compile environment (NSIS installer, x86_64-pc-windows-msvc).
+# Debian 13 is used because Tauri's NSIS template needs NSIS >= 3.09 (Win\RestartManager.nsh);
+# the resulting .exe does not depend on this image's glibc. Linux bundles use ./Dockerfile (Debian 12).
+FROM rust:1-trixie
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      nsis lld llvm clang curl ca-certificates xz-utils file \
+    && rm -rf /var/lib/apt/lists/* && makensis -VERSION
+
+ARG NODE_VERSION=24.22.3
+RUN set -eux; cd /tmp; \
+    curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"; \
+    grep " node-v${NODE_VERSION}-linux-x64.tar.xz\$" SHASUMS256.txt | sha256sum -c -; \
+    tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" -C /usr/local --strip-components=1; \
+    rm -f node-v* SHASUMS256.txt
+
+RUN rustup target add x86_64-pc-windows-msvc \
+ && cargo install --locked cargo-xwin \
+ && rm -rf /usr/local/cargo/registry && chmod -R a+rwX /usr/local/cargo /usr/local/rustup
+WORKDIR /work

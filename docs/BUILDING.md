@@ -1,0 +1,63 @@
+# Building
+
+## Requirements (native build)
+* Rust stable ≥ 1.90 (`rustup`), Node.js LTS ≥ 22.12 (tested with 24.22.3)
+* Linux: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
+  (official list: https://v2.tauri.app/start/prerequisites/)
+* Windows: Microsoft C++ Build Tools + WebView2 (preinstalled on Windows 10/11)
+* macOS: Xcode Command Line Tools
+
+```sh
+npm ci
+npm run tauri dev          # development
+npm test                   # frontend unit tests
+(cd src-tauri && cargo test --lib)          # backend unit tests
+bash scripts/test-ssh-integration.sh        # real SSH tests (needs docker)
+npm run tauri build        # installers for the current OS
+```
+
+Outputs: `src-tauri/target/release/bundle/{deb,rpm,appimage,nsis,msi,dmg,macos}/`.
+
+## Reproducible container (Linux + Windows cross-compile)
+`build/docker/Dockerfile` (Debian 12: Rust, Node checksum-verified, Tauri Linux dependencies) builds
+the Linux bundles against an older glibc for wider compatibility. `build/docker/Dockerfile.windows`
+(Debian 13: NSIS ≥ 3.09 required by Tauri's installer template, LLVM/LLD/clang, `cargo-xwin`) builds
+the Windows installer.
+
+```sh
+docker build --network host -t ssh-client-build:local build/docker
+docker build --network host -t ssh-client-build-win:local -f build/docker/Dockerfile.windows build/docker
+scripts/build-in-docker.sh linux      # deb, rpm, AppImage
+scripts/build-in-docker.sh windows    # NSIS setup.exe (x86_64-pc-windows-msvc)
+```
+
+Windows cross-compilation follows Tauri's documented, "less tested" path
+(https://v2.tauri.app/distribute/windows-installer/): only the NSIS installer can be produced
+(MSI requires WiX on Windows), and `cargo-xwin` downloads the Microsoft CRT/SDK headers
+(Microsoft licence terms apply). For release builds prefer the Windows runner in CI.
+
+## macOS
+Apple's SDK and tooling only run on macOS, so `.app`/`.dmg` bundles cannot be produced from
+Linux or Windows. Use the `release` GitHub Actions workflow (macOS runners for arm64 and x64)
+or build on a Mac with `npm run tauri build -- --target aarch64-apple-darwin`.
+
+## Releases
+Push a tag `vX.Y.Z` → `.github/workflows/release.yml` builds Windows, Linux and macOS installers
+into a draft GitHub release, adds build-provenance attestations, `SHA256SUMS.txt` and a CycloneDX
+SBOM. Installers are **not code-signed yet** (Windows signing and Apple notarization have costs
+and requirements; see `docs/LIMITATIONS.md`). Never ask users to disable OS security globally.
+
+Verify a download:
+```sh
+sha256sum -c SHA256SUMS.txt --ignore-missing
+gh attestation verify <file> --repo <owner>/<repo>
+```
+
+## GUI smoke / end-to-end test (Linux)
+Performed for v0.1.0 in a clean `debian:bookworm-slim` container with Xvfb and `xdotool`:
+install the `.deb` → create master password → import pasted inventory (3 hosts, 3 special
+candidates, embedded password ignored) → manual connection to the disposable OpenSSH container →
+host-key prompt (fingerprint matched `ssh-keygen -lf` on the server) → password → `sudo -i`
+(uid 0) → lock → unlock (session and scrollback preserved) → detach to window → type →
+re-attach → scan of `$HOME` and `/tmp` for plaintext secrets/IPs/names: none found.
+Note: WebKitGTK under Xvfb may need `WEBKIT_DISABLE_DMABUF_RENDERER=1`.

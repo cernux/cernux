@@ -1,0 +1,117 @@
+# Technical decisions
+
+Decisions taken while implementing `SSH_CLIENT_SPEC.md` v0.1, with deviations from the
+spec's *proposals*. Product requirements marked **mandatory** in the spec were not changed.
+
+| # | Topic | Decision | Status |
+|---|---|---|---|
+| D01 | Desktop stack | **Tauri 2.12** + Rust backend + React 19/TypeScript + xterm.js 6 (spec §9 proposal kept). | Adopted |
+| D02 | SSH implementation | **`russh` 0.65** (pure Rust, Apache-2.0, `ring` backend) instead of spawning system OpenSSH. | Adopted |
+| D03 | Local storage | **Single AEAD-encrypted JSON vault file** instead of SQLCipher. | Adopted (deviation) |
+| D04 | KDF / AEAD | Argon2id (m=64 MiB, t=3, p=4) → KEK; random DEK wrapped with XChaCha20-Poly1305; HKDF-SHA256 per-purpose key. | Adopted |
+| D05 | KeePassXC | keepassxc-browser protocol over KeePassXC's local socket / named pipe, own identity, explicit pairing. | Adopted, mock-tested |
+| D06 | KeePass 2 | Same protocol via the **KeePassNatMsg** plugin endpoint (`kpxc_server`). KeePassRPC not implemented. | Experimental |
+| D07 | Bitwarden/Vaultwarden | Official `bw` CLI, isolated **ephemeral** `BITWARDENCLI_APPDATA_DIR` per instance, wiped on lock/exit/startup. | Adopted, mock-tested |
+| D08 | Sudo | Random one-time `sudo -p` prompt marker, password sent at most once, success confirmed by a printf marker. | Adopted, integration-tested |
+| D09 | Host keys | App-owned known-hosts in the vault, scoped per **context** + host + port; TOFU with explicit confirmation; changes block. | Adopted |
+| D10 | Sessions during lock | Keep SSH sessions in the backend without any view/interaction (spec proposal); opt-in "disconnect on lock". | Adopted |
+| D11 | Single instance | `tauri-plugin-single-instance` to avoid two processes writing the vault. | Adopted |
+| D12 | Licence | Apache-2.0 (spec proposal). All direct dependencies are MIT/Apache-2.0 compatible (see below). | Adopted |
+| D13 | UI language | English UI through a small `t()` layer (`src/i18n.ts`) ready for translation. | Adopted |
+| D15 | `freezePrototype` | Disabled: freezing `Object.prototype` breaks xterm.js 6 (it assigns `obj.toString`, which throws on a frozen prototype). Mitigated by strict CSP (`script-src 'self'`), no remote content and backend-side authorization of every command. | Adopted |
+| D14 | Identifier | `io.github.sshclient.desktop` — provisional, must change with the final product name. | Provisional |
+
+## D02 — Why russh instead of system OpenSSH
+
+The spec allows "OpenSSH do sistema ou biblioteca SSH mantida e auditável, após prova de conceito".
+OpenSSH does not accept passwords by argument; feeding it securely needs `SSH_ASKPASS` helpers,
+a PTY wrapper per platform (ConPTY on Windows) and parsing of `ssh` prompts — all of which are
+the risky parts the spec warns about. `russh` gives us, in-process and identically on Windows,
+Linux and macOS: password, public key (encrypted OpenSSH/PEM/PPK keys), agent (Unix socket,
+Windows OpenSSH pipe, Pageant), keyboard-interactive, PTY, resize and a host-key callback that
+runs **before** any credential is sent.
+
+Proof of concept: `src-tauri/src/ssh/it_tests.rs` runs against a disposable OpenSSH 9.2 server
+(Debian bookworm container): password auth, encrypted ed25519 key, host key accept/reject/change,
+sudo with password, wrong sudo password, NOPASSWD. All pass on Linux. Windows/macOS have not been
+run against a real server yet (see `docs/SUPPORT_MATRIX.md`).
+
+`ring` was chosen over `aws-lc-rs` because it cross-compiles to Windows MSVC with `cargo-xwin`
+without CMake/NASM.
+
+## D03 — Why not SQLCipher
+
+SQLCipher would add a C dependency with platform-specific builds (OpenSSL/CommonCrypto/BCrypt)
+and its own licensing notices, for a data set that is small (hosts, references, settings).
+The spec explicitly allows an "armazenamento AEAD autenticado com transações atómicas e schema
+versionado". Implementation (`src-tauri/src/vault.rs`):
+
+* the whole state is serialized and sealed with a fresh random 192-bit nonce on every save;
+* write = temp file (0600) → fsync → atomic rename → fsync(dir): no WAL/journal in clear text;
+* `schema_version` with forward-version refusal and a place for tested migrations;
+* any tampering (header, KDF params, ciphertext) fails closed; KDF parameters read from disk are
+  bounded (no downgrade below the OWASP floor, no memory-exhaustion values).
+
+Trade-off: the full state is rewritten at every change. Acceptable up to tens of thousands of
+hosts; revisit if profiling shows otherwise.
+
+## D04 — Cryptography details
+
+See `docs/VAULT_FORMAT.md`. Libraries: RustCrypto `argon2` 0.5, `chacha20poly1305` 0.10,
+`hkdf` 0.12, `sha2` 0.10, `zeroize` 1.8. No primitive is implemented in this project.
+
+## D05/D06 — KeePass
+
+Sources reviewed (KeePassXC `develop` branch): `keepassxc-protocol.md`, `BrowserShared.cpp`,
+`BrowserHost.cpp`, `BrowserAction.cpp`, `BrowserMessageBuilder.cpp`, `NativeMessagingProxy.cpp`;
+KeePassNatMsg: `KeePassNatMsgExt.cs`, `Protocol/Actions.cs`, `Protocol/Listener/*`.
+
+* The client generates its own session key pair and its own identification key; the user
+  approves and names the association **inside KeePassXC**. We do not impersonate a browser
+  extension and never touch KeePassXC's browser settings.
+* We never call `lock-database`, never receive the KeePass master password and never open KDBX.
+* Responses are verified: nonce = request nonce + 1 (little-endian, like `sodium_increment`),
+  and inner nonce must match.
+* Unix sockets owned by another user are refused.
+* KeePassXC reports "no logins" both when nothing matches and when the user denies access, so a
+  missing entry is **never** marked stale (it becomes `not_matching` and the user decides).
+* KeePassRPC (Kee) was evaluated and not implemented: SRP + WebSocket with a browser-origin
+  allow-list; adding it would mean emulating a browser origin, which the spec forbids without
+  consent.
+* Windows named-pipe names for KeePassXC are derived from the Qt `QLocalServer` name; the exact
+  mapping is **not yet verified on Windows**, so three candidates are tried and an override field
+  is available.
+
+## D07 — Bitwarden CLI isolation
+
+Documented flags/env used: `bw config server`, `bw login --apikey` with `BW_CLIENTID`/`BW_CLIENTSECRET`,
+`bw unlock --passwordenv <VAR> --raw`, `BW_SESSION` (env, never `--session` argv), `bw sync`,
+`bw list items --search`, `bw get item`, `bw lock`, `bw logout`, `BITWARDENCLI_APPDATA_DIR`,
+`--nointeraction`. Child processes get a cleared environment plus an allow-list (PATH, HOME,
+proxies, `NODE_EXTRA_CA_CERTS`...), no shell, stdin closed, `kill_on_drop`.
+
+The CLI writes its own `data.json` (server config, tokens, encrypted vault cache) inside the
+isolated dir. Because the spec forbids claiming "no tokens on disk" without validation, that
+directory is treated as **sensitive and ephemeral**: created with 0700, `bw lock` + `bw logout`
++ recursive delete on app lock, exit, and at next start after a crash. Residual risk documented
+in `docs/LIMITATIONS.md`.
+
+## D08 — Sudo
+
+See the module documentation in `src-tauri/src/ssh/sudo.rs`. The command line is visible in the
+terminal (transparent to the user); the secret never is. Rejected passwords are not retried.
+
+## Dependency licences (direct)
+
+| Component | Licence |
+|---|---|
+| tauri, tauri plugins, @tauri-apps/* | Apache-2.0 OR MIT |
+| russh, ssh-key | Apache-2.0 |
+| RustCrypto (argon2, chacha20poly1305, hkdf, sha2, crypto_box) | Apache-2.0 OR MIT |
+| tokio, serde, uuid, base64, rand, hex, thiserror, async-trait | MIT OR Apache-2.0 |
+| React, xterm.js | MIT |
+| Vite, Vitest, TypeScript | MIT / Apache-2.0 |
+
+KeePassXC (GPL), KeePassNatMsg (GPL-3.0) and Bitwarden CLI (GPL-3.0) are **external programs**
+communicated with over documented local protocols/process boundaries; no code was copied.
+A full transitive licence/SBOM report is produced in CI (see `.github/workflows/ci.yml`).

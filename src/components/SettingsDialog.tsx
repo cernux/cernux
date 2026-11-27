@@ -1,0 +1,459 @@
+import { useState } from "react";
+import { api, errorMessage } from "../api";
+import { passwordStrength } from "../logic";
+import type { ProviderKind, ProviderView, Settings, StateView } from "../types";
+import { Field, Modal, SecretInput, StateBadge } from "./ui";
+
+type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
+const KIND_LABEL: Record<ProviderKind, string> = {
+  keepassxc: "KeePassXC",
+  keepass2_natmsg: "KeePass 2 + KeePassNatMsg (experimental)",
+  bitwarden: "Bitwarden / Vaultwarden (bw CLI)",
+};
+
+export default function SettingsDialog(props: { state: StateView; version: string; reload: () => void; toast: ToastFn; onClose: () => void }) {
+  const [tab, setTab] = useState<"providers" | "contexts" | "general" | "hosts" | "security">("providers");
+  return (
+    <Modal title="Settings" onClose={props.onClose} wide>
+      <div className="settings-tabs">
+        {(
+          [
+            ["providers", "Password managers"],
+            ["contexts", "Contexts"],
+            ["general", "General"],
+            ["hosts", "Known hosts"],
+            ["security", "Security & about"],
+          ] as const
+        ).map(([k, l]) => (
+          <button key={k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>
+            {l}
+          </button>
+        ))}
+      </div>
+      {tab === "providers" && <Providers {...props} />}
+      {tab === "contexts" && <Contexts {...props} />}
+      {tab === "general" && <General {...props} />}
+      {tab === "hosts" && <KnownHosts {...props} />}
+      {tab === "security" && <Security {...props} />}
+    </Modal>
+  );
+}
+
+function Providers(props: { state: StateView; reload: () => void; toast: ToastFn }) {
+  const [editing, setEditing] = useState<ProviderView | { kind: ProviderKind } | null>(null);
+  const [status, setStatus] = useState<Record<string, { state: string; message: string | null; action: string | null }>>({});
+  const [pw, setPw] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const check = async (id: string) => {
+    setBusy(id);
+    try {
+      const s = await api.providerStatus(id);
+      setStatus((m) => ({ ...m, [id]: s }));
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const auth = async (p: ProviderView, password: string | null) => {
+    setBusy(p.id);
+    if (password === null) props.toast("info", `Approve the request in ${p.name}.`);
+    try {
+      const out = await api.providerAuthenticate(p.id, password);
+      props.toast(out.state === "READY" ? "ok" : "error", out.message ?? out.state);
+      props.reload();
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    } finally {
+      setPw((m) => ({ ...m, [p.id]: "" }));
+      setBusy(null);
+      check(p.id);
+    }
+  };
+
+  if (editing) return <ProviderForm init={editing} onDone={() => (setEditing(null), props.reload())} toast={props.toast} />;
+
+  return (
+    <div>
+      <p className="muted small">
+        SSH Client never stores the master passwords of your password managers and never copies your vaults. Only references to entries are
+        remembered.
+      </p>
+      {props.state.providers.length === 0 && <p>No password manager configured yet.</p>}
+      {props.state.providers.map((p) => {
+        const s = status[p.id];
+        return (
+          <div key={p.id} className="provider-block">
+            <div className="provider-head">
+              <b>{p.name}</b> <span className="muted small">{KIND_LABEL[p.kind]}</span> {!p.enabled && <span className="badge warn">disabled</span>}
+              {s && <StateBadge state={s.state} />}
+            </div>
+            {s?.message && <div className="muted small">{s.message}</div>}
+            <div className="provider-actions">
+              <button disabled={busy === p.id} onClick={() => check(p.id)}>
+                Check status
+              </button>
+              {p.kind !== "bitwarden" && (
+                <>
+                  <button disabled={busy === p.id} onClick={() => auth(p, null)}>
+                    {p.paired_databases ? "Pair another database" : "Pair"}
+                  </button>
+                  {p.paired_databases > 0 && (
+                    <button
+                      onClick={async () => {
+                        if (!confirm("Forget all pairings with this KeePass instance? (Also remove them inside KeePass.)")) return;
+                        await api.providerForgetPairing(p.id).catch((e) => props.toast("error", errorMessage(e)));
+                        props.reload();
+                      }}
+                    >
+                      Forget pairing ({p.paired_databases})
+                    </button>
+                  )}
+                </>
+              )}
+              {p.kind === "bitwarden" && (
+                <>
+                  <SecretInput
+                    value={pw[p.id] ?? ""}
+                    onChange={(v) => setPw((m) => ({ ...m, [p.id]: v }))}
+                    placeholder="Bitwarden master password"
+                    onEnter={() => auth(p, pw[p.id] ?? "")}
+                  />
+                  <button disabled={busy === p.id || !pw[p.id]} onClick={() => auth(p, pw[p.id] ?? "")}>
+                    Unlock
+                  </button>
+                  <button onClick={() => api.providerLock(p.id).then(() => check(p.id))}>Lock</button>
+                </>
+              )}
+              <button onClick={() => setEditing(p)}>Edit</button>
+              <button
+                className="danger"
+                onClick={async () => {
+                  if (!confirm(`Remove ${p.name}? Hosts associated with it will need a new association.`)) return;
+                  await api.providerDelete(p.id).catch((e) => props.toast("error", errorMessage(e)));
+                  props.reload();
+                }}
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        );
+      })}
+      <div className="actions">
+        <button onClick={() => setEditing({ kind: "keepassxc" })}>+ KeePassXC</button>
+        <button onClick={() => setEditing({ kind: "bitwarden" })}>+ Bitwarden / Vaultwarden</button>
+        <button onClick={() => setEditing({ kind: "keepass2_natmsg" })}>+ KeePass 2 (KeePassNatMsg)</button>
+      </div>
+    </div>
+  );
+}
+
+function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDone: () => void; toast: ToastFn }) {
+  const existing = "id" in props.init ? props.init : null;
+  const kind = props.init.kind;
+  const [name, setName] = useState(existing?.name ?? KIND_LABEL[kind].split(" (")[0]);
+  const [enabled, setEnabled] = useState(existing?.enabled ?? true);
+  const [endpoint, setEndpoint] = useState(existing?.endpoint ?? "");
+  const [serverUrl, setServerUrl] = useState(existing?.server_url ?? "");
+  const [cliPath, setCliPath] = useState(existing?.cli_path ?? "");
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+
+  const save = async () => {
+    try {
+      await api.providerSave({
+        id: existing?.id ?? null,
+        kind,
+        name,
+        enabled,
+        endpoint: endpoint || null,
+        server_url: serverUrl || null,
+        cli_path: cliPath || null,
+        client_id: clientId || null,
+        client_secret: clientSecret || null,
+      });
+      setClientSecret("");
+      props.onDone();
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    }
+  };
+
+  return (
+    <div>
+      <h3>{existing ? `Edit ${existing.name}` : `Add ${KIND_LABEL[kind]}`}</h3>
+      <div className="row">
+        <Field label="Display name">
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <label className="check">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Enabled
+        </label>
+      </div>
+      {kind !== "bitwarden" && (
+        <>
+          <p className="small">
+            {kind === "keepassxc"
+              ? "Requirements: KeePassXC running, database unlocked, and Settings → Browser Integration enabled. Pairing shows a KeePassXC dialog where you approve and name SSH Client. Recommended: put ssh://<ip> in the entry's URL field."
+              : "Requirements: KeePass 2 running with the KeePassNatMsg plugin and the database unlocked. This integration is experimental and has not yet been validated against a real installation."}
+          </p>
+          <Field label="Socket / named pipe override (optional)" hint="Leave empty to use the standard locations.">
+            <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className="mono" />
+          </Field>
+        </>
+      )}
+      {kind === "bitwarden" && (
+        <>
+          <p className="small">
+            Uses the official Bitwarden CLI (bw) in an isolated, temporary data folder: your own CLI login is never touched. The personal API key
+            only authenticates; your master password is asked when the vault must be unlocked and is never stored.
+          </p>
+          <Field label="Server URL (empty = Bitwarden cloud)">
+            <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="https://vault.example.test" />
+          </Field>
+          <div className="row">
+            <Field label={`Personal API key client_id${existing?.has_api_key ? " (stored; leave empty to keep)" : ""}`}>
+              <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="user.xxxxxxxx-…" autoComplete="off" />
+            </Field>
+            <SecretInput label="client_secret" value={clientSecret} onChange={setClientSecret} />
+          </div>
+          <Field label="Path to bw executable (optional)">
+            <input value={cliPath} onChange={(e) => setCliPath(e.target.value)} className="mono" />
+          </Field>
+          <p className="muted small">An API key login is not equivalent to two-factor authentication.</p>
+        </>
+      )}
+      <div className="actions">
+        <button className="primary" onClick={save}>
+          Save
+        </button>
+        <button onClick={props.onDone}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn }) {
+  const st = props.state;
+  const upd = async (id: string, name: string, allowed: string[] | null) => {
+    try {
+      await api.contextUpdate(id, name, allowed);
+      props.reload();
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    }
+  };
+  return (
+    <div>
+      <p className="muted small">
+        A context (client/environment) limits which password managers may be searched for its hosts. The scope is never widened silently.
+      </p>
+      {st.contexts.map((c) => (
+        <div key={c.id} className="provider-block">
+          <div className="row">
+            <input defaultValue={c.name} onBlur={(e) => e.target.value !== c.name && upd(c.id, e.target.value, c.allowed_providers)} />
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={c.allowed_providers === null}
+                onChange={(e) => upd(c.id, c.name, e.target.checked ? null : st.providers.map((p) => p.id))}
+              />
+              All configured managers
+            </label>
+            <button
+              className="danger"
+              onClick={() =>
+                api
+                  .contextDelete(c.id)
+                  .then(props.reload)
+                  .catch((e) => props.toast("error", errorMessage(e)))
+              }
+            >
+              Delete
+            </button>
+          </div>
+          {c.allowed_providers !== null && (
+            <div className="row">
+              {st.providers.map((p) => (
+                <label key={p.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={c.allowed_providers!.includes(p.id)}
+                    onChange={(e) =>
+                      upd(
+                        c.id,
+                        c.name,
+                        e.target.checked ? [...c.allowed_providers!, p.id] : c.allowed_providers!.filter((x) => x !== p.id),
+                      )
+                    }
+                  />
+                  {p.name}
+                </label>
+              ))}
+            </div>
+          )}
+          <div className="small muted">
+            Inventories:{" "}
+            {st.inventories
+              .filter((i) => i.context_id === c.id)
+              .map((i) => (
+                <span key={i.id} className="chip">
+                  {i.name}{" "}
+                  <button
+                    className="icon"
+                    title="Delete inventory"
+                    onClick={() => {
+                      if (confirm(`Delete inventory ${i.name}? Hosts only in this inventory are removed.`))
+                        api
+                          .inventoryDelete(i.id)
+                          .then(props.reload)
+                          .catch((e) => props.toast("error", errorMessage(e)));
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+          </div>
+        </div>
+      ))}
+      <button
+        onClick={async () => {
+          const n = prompt("Context name");
+          if (n) await api.contextCreate(n).then(props.reload).catch((e) => props.toast("error", errorMessage(e)));
+        }}
+      >
+        + New context
+      </button>
+    </div>
+  );
+}
+
+function General(props: { state: StateView; reload: () => void; toast: ToastFn }) {
+  const [s, setS] = useState<Settings>(props.state.settings);
+  const num = (k: keyof Settings) => (e: React.ChangeEvent<HTMLInputElement>) => setS({ ...s, [k]: Number(e.target.value.replace(/\D/g, "")) });
+  return (
+    <div>
+      <div className="row">
+        <Field label="Auto-lock after inactivity (minutes)">
+          <input value={s.auto_lock_minutes} onChange={num("auto_lock_minutes")} />
+        </Field>
+        <Field label="Default SSH port">
+          <input value={s.default_port} onChange={num("default_port")} />
+        </Field>
+      </div>
+      <div className="row">
+        <Field label="SSH keepalive (seconds, 0 = off)">
+          <input value={s.keepalive_secs} onChange={num("keepalive_secs")} />
+        </Field>
+        <Field label="Max import size (MiB)">
+          <input value={s.max_import_mib} onChange={num("max_import_mib")} />
+        </Field>
+      </div>
+      <label className="check">
+        <input type="checkbox" checked={s.disconnect_on_lock} onChange={(e) => setS({ ...s, disconnect_on_lock: e.target.checked })} />
+        Disconnect all SSH sessions when the app locks (otherwise they stay open in the background, without any interaction, until unlock)
+      </label>
+      <div className="actions">
+        <button
+          className="primary"
+          onClick={() =>
+            api
+              .settingsUpdate(s)
+              .then(() => (props.toast("ok", "Saved."), props.reload()))
+              .catch((e) => props.toast("error", errorMessage(e)))
+          }
+        >
+          Save
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function KnownHosts(props: { state: StateView; reload: () => void; toast: ToastFn }) {
+  const ctxName = (id: string) => (id === "manual" ? "manual" : (props.state.contexts.find((c) => c.id === id)?.name ?? id));
+  return (
+    <div>
+      <p className="muted small">Server identities you confirmed. Remove an entry only after verifying a new key independently.</p>
+      <table className="small">
+        <thead>
+          <tr>
+            <th>Context</th>
+            <th>Host</th>
+            <th>Key</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {props.state.known_hosts.map((k) => (
+            <tr key={k.scope + k.host + k.port}>
+              <td>{ctxName(k.scope)}</td>
+              <td className="mono">
+                {k.host}:{k.port}
+              </td>
+              <td className="mono">
+                {k.algorithm} {k.fingerprint}
+              </td>
+              <td>
+                <button
+                  className="danger"
+                  onClick={() => {
+                    if (confirm(`Forget the key of ${k.host}:${k.port}?`))
+                      api
+                        .knownHostRemove(k.scope, k.host, k.port)
+                        .then(props.reload)
+                        .catch((e) => props.toast("error", errorMessage(e)));
+                  }}
+                >
+                  Forget
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Security(props: { version: string; toast: ToastFn }) {
+  const [cur, setCur] = useState("");
+  const [n1, setN1] = useState("");
+  const [n2, setN2] = useState("");
+  const [busy, setBusy] = useState(false);
+  const change = async () => {
+    if (n1 !== n2) return props.toast("error", "The new passwords do not match.");
+    setBusy(true);
+    try {
+      await api.vaultChangePassword(cur, n1);
+      props.toast("ok", "Master password changed. Old backups of the vault still open with the old password.");
+    } catch (e) {
+      props.toast("error", errorMessage(e));
+    } finally {
+      setCur("");
+      setN1("");
+      setN2("");
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      <h3>Change master password</h3>
+      <SecretInput label="Current password" value={cur} onChange={setCur} />
+      <SecretInput label="New password" value={n1} onChange={setN1} />
+      {n1 && <small className="hint">Strength: {passwordStrength(n1).label}</small>}
+      <SecretInput label="Confirm new password" value={n2} onChange={setN2} onEnter={change} />
+      <button className="primary" disabled={busy || !cur || !n1} onClick={change}>
+        {busy ? "Re-encrypting…" : "Change password"}
+      </button>
+      <h3>About</h3>
+      <p className="small">
+        SSH Client {props.version} — open source (Apache-2.0), local-first, no telemetry, no online account. Encryption protects data at rest
+        while locked; it does not protect against malware or a compromised system while unlocked. See SECURITY.md.
+      </p>
+    </div>
+  );
+}

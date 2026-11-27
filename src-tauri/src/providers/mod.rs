@@ -1,0 +1,170 @@
+//! Credential provider contract (spec §4.3).
+//!
+//! Providers return **metadata only** to the rest of the app; secrets are produced
+//! exclusively by `resolve()` as a short-lived, zeroizing [`Resolved`] value used by the
+//! SSH layer and never serialized to the frontend, logs or events.
+
+pub mod bitwarden;
+pub mod keepass;
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::Serialize;
+use zeroize::Zeroizing;
+
+use crate::model::{ProviderInstance, ProviderKind, ProviderSecret};
+use crate::secret::Sensitive;
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ProviderState {
+    NotConfigured,
+    Locked,
+    AuthRequired,
+    Ready,
+    Denied,
+    Offline,
+    Error,
+    NotFound,
+    Cancelled,
+}
+
+/// What the user can do to move a provider forward. Shown as a button in the UI.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAction {
+    /// Ask the user for the provider's own master password (Bitwarden unlock).
+    EnterMasterPassword,
+    /// Run the pairing/association flow (KeePassXC shows its own dialog).
+    Pair,
+    /// Ask the user to open/unlock the external application, then retry.
+    OpenExternalApp,
+    /// Fix configuration in Settings.
+    Configure,
+    Retry,
+}
+
+/// Part of the stable connector contract (spec §4.3); used by tests and future UI.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize)]
+pub struct Capabilities {
+    pub search_by_host: bool,
+    pub needs_external_app: bool,
+    pub lockable: bool,
+    pub returns_secrets_with_metadata: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct HostQuery {
+    /// Normalized IP or hostname.
+    pub address: String,
+    /// Available to connectors that can match on port (none of the current ones do).
+    #[allow(dead_code)]
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Candidate {
+    pub credential_ref: String,
+    pub title: String,
+    pub username: Option<String>,
+    /// Folder / group / organization hint, to distinguish similar entries.
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchOutcome {
+    pub state: ProviderState,
+    pub candidates: Vec<Candidate>,
+    /// False if the provider could not answer authoritatively (locked, offline, timeout,
+    /// denied...). A partial search never means "this host has no credentials".
+    pub complete: bool,
+    pub message: Option<String>,
+    pub action: Option<ProviderAction>,
+}
+
+impl SearchOutcome {
+    pub fn not_ready(state: ProviderState, message: impl Into<String>, action: Option<ProviderAction>) -> Self {
+        SearchOutcome { state, candidates: vec![], complete: false, message: Some(message.into()), action }
+    }
+}
+
+/// A resolved secret. Lives only in backend memory, zeroized on drop.
+pub struct Resolved {
+    pub username: Option<String>,
+    pub password: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resolved").field("username", &self.username).field("password", &"***").finish()
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ResolveError {
+    /// Authoritative: the provider confirms the reference does not exist.
+    #[error("The credential no longer exists in the password manager.")]
+    Gone,
+    /// The entry exists but no longer refers to this host: reconfirmation needed.
+    #[error("The credential no longer matches this host. Search again and confirm.")]
+    NotMatching,
+    #[error("{message}")]
+    Unavailable { state: ProviderState, message: String, action: Option<ProviderAction> },
+}
+
+/// Input for interactive authentication.
+pub enum AuthInput {
+    /// Pairing / association / login without a typed secret.
+    None,
+    /// Provider master password typed by the user (never persisted).
+    MasterPassword(Sensitive),
+}
+
+pub struct AuthOutcome {
+    pub state: ProviderState,
+    pub message: Option<String>,
+    /// Updated persistent auth material (e.g. new KeePassXC association) to store encrypted.
+    pub updated_secret: Option<ProviderSecret>,
+}
+
+#[async_trait]
+pub trait CredentialProvider: Send + Sync {
+    #[allow(dead_code)]
+    fn capabilities(&self) -> Capabilities;
+    /// Validate static configuration (no network).
+    fn validate_config(&self) -> Result<(), String>;
+    async fn status(&self) -> (ProviderState, Option<String>, Option<ProviderAction>);
+    /// Login / unlock / pair, depending on the provider. Serialized per instance.
+    async fn authenticate(&self, input: AuthInput) -> AuthOutcome;
+    async fn search(&self, query: &HostQuery) -> SearchOutcome;
+    /// Fetch the current secret for `credential_ref` (never cached: spec A16).
+    async fn resolve(&self, credential_ref: &str, query: &HostQuery) -> Result<Resolved, ResolveError>;
+    /// Lock the provider session owned by this app (never external sessions).
+    async fn lock(&self);
+}
+
+/// Build a provider runtime from configuration + decrypted auth material.
+pub fn build(
+    inst: &ProviderInstance,
+    secret: Option<&ProviderSecret>,
+    runtime_dir: &std::path::Path,
+) -> Arc<dyn CredentialProvider> {
+    match inst.kind {
+        ProviderKind::Keepassxc | ProviderKind::Keepass2Natmsg => {
+            let assocs = match secret {
+                Some(ProviderSecret::Keepass { associations }) => associations.clone(),
+                _ => vec![],
+            };
+            Arc::new(keepass::KeePassProvider::new(inst, assocs))
+        }
+        ProviderKind::Bitwarden => {
+            let (id, sec) = match secret {
+                Some(ProviderSecret::Bitwarden { client_id, client_secret }) => (Some(client_id.clone()), Some(client_secret.clone())),
+                _ => (None, None),
+            };
+            Arc::new(bitwarden::BitwardenProvider::new(inst, id, sec, runtime_dir.join(format!("bw-{}", inst.id))))
+        }
+    }
+}

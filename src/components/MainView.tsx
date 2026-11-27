@@ -1,0 +1,352 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { api, errorMessage } from "../api";
+import { t } from "../i18n";
+import { compareAddress, filterHosts, hostBadge } from "../logic";
+import type { Host, Profile, StateView } from "../types";
+import ConnectFlow, { FlowSpec } from "./ConnectFlow";
+import ImportDialog from "./ImportDialog";
+import { HostEditor, ProfileEditor } from "./Editors";
+import SettingsDialog from "./SettingsDialog";
+import TerminalView from "./TerminalView";
+import { Toast, Toasts } from "./ui";
+
+interface Tab {
+  sessionId: string;
+  title: string;
+  closed: boolean;
+  hostKey?: string;
+}
+
+type Menu = { x: number; y: number; host?: Host; profile?: Profile };
+
+export default function MainView(props: { version: string }) {
+  const [st, setSt] = useState<StateView | null>(null);
+  const [query, setQuery] = useState("");
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [active, setActive] = useState<string | null>(null);
+  const [flows, setFlows] = useState<FlowSpec[]>([]);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [importFiles, setImportFiles] = useState<File[] | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [editHost, setEditHost] = useState<Host | null>(null);
+  const [editProfile, setEditProfile] = useState<Profile | "new" | null>(null);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const termArea = useRef<HTMLDivElement>(null);
+  const lastPing = useRef(0);
+
+  const toast = useCallback((kind: Toast["kind"], text: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((x) => [...x.slice(-4), { id, kind, text }]);
+    setTimeout(() => setToasts((x) => x.filter((y) => y.id !== id)), kind === "error" ? 9000 : 5000);
+  }, []);
+
+  const reload = useCallback(() => {
+    api
+      .stateGet()
+      .then(setSt)
+      .catch((e) => toast("error", errorMessage(e)));
+  }, [toast]);
+
+  // Initial load + sessions kept by the backend (e.g. after unlock).
+  useEffect(() => {
+    reload();
+    api
+      .sessionList()
+      .then((list) => {
+        setTabs(list.filter((s) => !s.window || s.window === "main").map((s) => ({ sessionId: s.id, title: s.title, closed: s.closed })));
+        if (list.length) setActive(list[0].id);
+      })
+      .catch(() => {});
+    const un = listen<{ session_id: string }>("session-reattach", (e) => {
+      api.sessionList().then((list) => {
+        const s = list.find((x) => x.id === e.payload.session_id);
+        if (!s) return;
+        setTabs((tabs) => (tabs.some((t) => t.sessionId === s.id) ? tabs : [...tabs, { sessionId: s.id, title: s.title, closed: s.closed }]));
+        setActive(s.id);
+      });
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, [reload]);
+
+  // Activity heartbeat for the backend inactivity lock (throttled).
+  useEffect(() => {
+    const ping = () => {
+      const now = Date.now();
+      if (now - lastPing.current > 30_000) {
+        lastPing.current = now;
+        api.activity().catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", ping);
+    window.addEventListener("mousedown", ping);
+    return () => {
+      window.removeEventListener("keydown", ping);
+      window.removeEventListener("mousedown", ping);
+    };
+  }, []);
+
+  useEffect(() => {
+    const close = () => setMenu(null);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, []);
+
+  const termSize = () => {
+    const el = termArea.current;
+    const w = el?.clientWidth ?? 900;
+    const h = el?.clientHeight ?? 500;
+    return { cols: Math.max(20, Math.floor(w / 7.8)), rows: Math.max(5, Math.floor(h / 17)) };
+  };
+
+  const startFlow = (spec: Omit<FlowSpec, "key" | "size">) => {
+    const key = spec.target.type === "host" ? `h:${spec.target.host_id}` : `p:${spec.target.profile_id}`;
+    if (flows.some((f) => f.key === key)) return; // avoid double triggers
+    setFlows((f) => [...f, { ...spec, key, size: termSize() }]);
+  };
+
+  const connectHost = (h: Host, mode: FlowSpec["mode"] = "auto", asRoot = false) =>
+    startFlow({ target: { type: "host", host_id: h.id }, host: h, mode, asRoot });
+  const connectProfile = (p: Profile, asRoot = false) =>
+    startFlow({
+      target: { type: "profile", profile_id: p.id },
+      profile: asRoot ? { ...p, sudo: { ...p.sudo, enabled: true } } : p,
+      mode: "auto",
+      asRoot: asRoot || p.sudo.enabled,
+    });
+
+  const closeTab = async (tab: Tab) => {
+    if (!tab.closed && !confirm(`Disconnect ${tab.title}?`)) return;
+    await api.sessionClose(tab.sessionId).catch(() => {});
+    setTabs((ts) => {
+      const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
+      if (active === tab.sessionId) setActive(rest[rest.length - 1]?.sessionId ?? null);
+      return rest;
+    });
+  };
+
+  const detach = async (tab: Tab) => {
+    try {
+      await api.windowDetach(tab.sessionId, tab.title);
+      setTabs((ts) => {
+        const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
+        if (active === tab.sessionId) setActive(rest[rest.length - 1]?.sessionId ?? null);
+        return rest;
+      });
+    } catch (e) {
+      toast("error", errorMessage(e));
+    }
+  };
+
+  const filtered = useMemo(() => (st ? filterHosts(st.hosts, st.inventories, query) : []), [st, query]);
+  const connectedTitles = new Set(tabs.filter((t) => !t.closed).map((t) => t.hostKey));
+
+  const hostAction = async (fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+      reload();
+    } catch (e) {
+      toast("error", errorMessage(e));
+    }
+  };
+
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const files = [...e.dataTransfer.files];
+    if (files.length) setImportFiles(files);
+  };
+
+  if (!st) return <div className="center muted">Loading…</div>;
+
+  return (
+    <div
+      className={dragging ? "layout dragging" : "layout"}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={onDrop}
+    >
+      <aside className="sidebar">
+        <input className="search" placeholder={t("main.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
+        <div className="tree">
+          {st.contexts.map((ctx) => {
+            const invs = st.inventories.filter((i) => i.context_id === ctx.id);
+            if (!invs.length) return null;
+            return invs.map((inv) => {
+              const hosts = filtered.filter((h) => h.inventory_ids.includes(inv.id)).sort((a, b) => compareAddress(a.address, b.address));
+              if (query && !hosts.length) return null;
+              const c = collapsed[inv.id];
+              return (
+                <div key={inv.id} className="group">
+                  <div className="group-head" onClick={() => setCollapsed((x) => ({ ...x, [inv.id]: !c }))} title={inv.sources.join(", ")}>
+                    <span>{c ? "▸" : "▾"}</span> <b>{inv.name}</b> <span className="muted small">{ctx.name}</span>
+                  </div>
+                  {!c &&
+                    hosts.map((h) => {
+                      const badge = hostBadge(h, connectedTitles.has(h.id));
+                      return (
+                        <div
+                          key={h.id}
+                          className="host"
+                          onClick={() => connectHost(h)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setMenu({ x: e.clientX, y: e.clientY, host: h });
+                          }}
+                          title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}`}
+                        >
+                          <span className={`dot ${badge}`} />
+                          <span className="mono">{h.address}</span>
+                          {h.port !== 22 && <span className="muted small">:{h.port}</span>}
+                          {(h.label || h.hostname) && <span className="muted small"> {h.label ?? h.hostname}</span>}
+                        </div>
+                      );
+                    })}
+                </div>
+              );
+            });
+          })}
+          <div className="group">
+            <div className="group-head">
+              <b>{t("main.manual")}</b>
+            </div>
+            {st.profiles
+              .filter((p) => !query || `${p.name} ${p.address} ${p.username}`.toLowerCase().includes(query.toLowerCase()))
+              .map((p) => (
+                <div
+                  key={p.id}
+                  className="host"
+                  onClick={() => connectProfile(p)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMenu({ x: e.clientX, y: e.clientY, profile: p });
+                  }}
+                  title={`${p.username}@${p.address}:${p.port}`}
+                >
+                  <span className="dot never" />
+                  {p.name} <span className="muted small mono">{p.address}</span>
+                </div>
+              ))}
+          </div>
+          {!st.hosts.length && !st.profiles.length && <p className="muted small pad">{t("main.empty")}</p>}
+        </div>
+        <div className="side-actions">
+          <button onClick={() => setEditProfile("new")}>+ {t("main.add")}</button>
+          <button onClick={() => setImportFiles([])}>{t("main.import")}</button>
+          <button onClick={() => setShowSettings(true)}>{t("main.settings")}</button>
+          <button onClick={() => api.vaultLock()} title="Lock now">
+            {t("main.lock")}
+          </button>
+        </div>
+      </aside>
+
+      <main className="content">
+        <div className="tabs">
+          {tabs.map((tab) => (
+            <div key={tab.sessionId} className={tab.sessionId === active ? "tab active" : "tab"} onClick={() => setActive(tab.sessionId)}>
+              <span className={tab.closed ? "muted" : ""}>{tab.title}</span>
+              <button className="icon" title="Open in new window" onClick={(e) => (e.stopPropagation(), detach(tab))}>
+                ⇗
+              </button>
+              <button className="icon" title="Close" onClick={(e) => (e.stopPropagation(), closeTab(tab))}>
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="term-area" ref={termArea}>
+          {tabs.length === 0 && <div className="center muted">{t("main.noTabs")}</div>}
+          {tabs.map((tab) => (
+            <TerminalView
+              key={tab.sessionId}
+              sessionId={tab.sessionId}
+              visible={tab.sessionId === active}
+              onClosed={() => setTabs((ts) => ts.map((x) => (x.sessionId === tab.sessionId ? { ...x, closed: true } : x)))}
+            />
+          ))}
+        </div>
+      </main>
+
+      {menu && (
+        <div className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
+          {menu.host && (
+            <>
+              <button onClick={() => (setMenu(null), connectHost(menu.host!))}>{t("menu.connect")}</button>
+              <button onClick={() => (setMenu(null), connectHost(menu.host!, "pick", true))}>{t("menu.connectRoot")}</button>
+              <button onClick={() => (setMenu(null), connectHost(menu.host!, "pick"))}>{t("menu.otherCredential")}</button>
+              <button onClick={() => (setMenu(null), connectHost(menu.host!, "all"))}>{t("menu.searchAll")}</button>
+              <hr />
+              <button onClick={() => (setMenu(null), hostAction(() => api.hostClearAssociations(menu.host!.id)))}>{t("menu.clear")}</button>
+              <button onClick={() => (setMenu(null), setEditHost(menu.host!))}>{t("menu.edit")}</button>
+              <button
+                className="danger"
+                onClick={() => {
+                  setMenu(null);
+                  if (confirm(`Remove ${menu.host!.address} from SSH Client? (The source file is never modified.)`))
+                    hostAction(() => api.hostRemove(menu.host!.id));
+                }}
+              >
+                {t("menu.remove")}
+              </button>
+            </>
+          )}
+          {menu.profile && (
+            <>
+              <button onClick={() => (setMenu(null), connectProfile(menu.profile!))}>{t("menu.connect")}</button>
+              <button onClick={() => (setMenu(null), connectProfile(menu.profile!, true))}>{t("menu.connectRoot")}</button>
+              <hr />
+              <button onClick={() => (setMenu(null), setEditProfile(menu.profile!))}>{t("menu.edit")}</button>
+              <button onClick={() => (setMenu(null), hostAction(() => api.profileDuplicate(menu.profile!.id)))}>{t("menu.duplicate")}</button>
+              <button
+                className="danger"
+                onClick={() => {
+                  setMenu(null);
+                  if (confirm(`Remove connection ${menu.profile!.name}?`)) hostAction(() => api.profileDelete(menu.profile!.id));
+                }}
+              >
+                {t("menu.remove")}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {flows.map((f) => (
+        <ConnectFlow
+          key={f.key}
+          spec={f}
+          toast={toast}
+          reload={reload}
+          onConnected={(sid, title) => {
+            setTabs((ts) => [...ts, { sessionId: sid, title, closed: false, hostKey: f.host?.id }]);
+            setActive(sid);
+          }}
+          onDone={() => setFlows((fs) => fs.filter((x) => x.key !== f.key))}
+        />
+      ))}
+
+      {importFiles && <ImportDialog state={st} initialFiles={importFiles} onClose={() => (setImportFiles(null), reload())} toast={toast} />}
+      {showSettings && <SettingsDialog state={st} version={props.version} reload={reload} toast={toast} onClose={() => setShowSettings(false)} />}
+      {editHost && <HostEditor host={editHost} state={st} onClose={() => (setEditHost(null), reload())} toast={toast} />}
+      {editProfile && (
+        <ProfileEditor
+          profile={editProfile === "new" ? null : editProfile}
+          state={st}
+          onClose={() => (setEditProfile(null), reload())}
+          toast={toast}
+        />
+      )}
+      <Toasts toasts={toasts} dismiss={(id) => setToasts((x) => x.filter((y) => y.id !== id))} />
+      {dragging && <div className="drop-hint">Drop text files to import hosts</div>}
+    </div>
+  );
+}

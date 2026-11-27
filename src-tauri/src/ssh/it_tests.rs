@@ -1,0 +1,217 @@
+//! Integration tests against a REAL, disposable OpenSSH server (tests/sshd, run by
+//! scripts/test-ssh-integration.sh). Ignored by default; they need SSHC_IT_ADDR and
+//! SSHC_IT_KEY. Never point them at real infrastructure.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tokio::sync::mpsc;
+
+use super::connect::{self, ConnectRequest, CredentialChoice, Ctx, Target};
+use super::TermEvent;
+use crate::model::{Context, Host, SudoConfig, SudoSource};
+use crate::state::AppState;
+
+fn env() -> Option<(String, u16, String)> {
+    let a = std::env::var("SSHC_IT_ADDR").ok()?;
+    let (h, p) = a.rsplit_once(':')?;
+    Some((h.to_string(), p.parse().ok()?, std::env::var("SSHC_IT_KEY").ok()?))
+}
+
+fn json_channel<T>() -> (Channel<T>, mpsc::UnboundedReceiver<Value>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let ch = Channel::new(move |b| {
+        if let InvokeResponseBody::Json(s) = b {
+            let _ = tx.send(serde_json::from_str(&s).unwrap_or(Value::Null));
+        }
+        Ok(())
+    });
+    (ch, rx)
+}
+
+struct H {
+    app: Arc<AppState>,
+    _dir: tempfile::TempDir,
+}
+
+async fn harness(addr: &str, port: u16, user: &str) -> H {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(AppState::new(dir.path().to_path_buf()));
+    app.create("integration test master pw".into()).await.unwrap();
+    app.mutate(|s| {
+        s.contexts.push(Context { id: "ctx".into(), name: "it".into(), allowed_providers: None });
+        s.hosts.push(Host {
+            id: "h1".into(),
+            context_id: "ctx".into(),
+            address: addr.into(),
+            port,
+            hostname: None,
+            label: None,
+            username: Some(user.into()),
+            inventory_ids: vec!["i".into()],
+            associations: vec![],
+            preferred_reference: None,
+            sudo: SudoConfig::default(),
+        });
+        Ok(())
+    })
+    .await
+    .unwrap();
+    H { app, _dir: dir }
+}
+
+/// Drive a connection, answering prompts like a user would. Returns all events.
+async fn drive(h: &H, req: ConnectRequest, answers: Vec<(&'static str, Option<String>)>, accept_key: bool) -> Vec<Value> {
+    let (ch, mut rx) = json_channel();
+    let ctx = Arc::new(Ctx { app: h.app.clone(), events: ch, epoch: h.app.epoch() });
+    tokio::spawn(connect::run(ctx, req));
+    let mut out = Vec::new();
+    let mut answers = answers.into_iter();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await.expect("timeout").expect("closed");
+        let ty = ev["type"].as_str().unwrap_or("").to_string();
+        out.push(ev.clone());
+        let rid = ev["request_id"].as_str().map(|s| s.to_string());
+        let resp = match ty.as_str() {
+            "host_key_unknown" => Some(connect::ConnectResponse::HostKey { accept: accept_key }),
+            "input_required" => {
+                let (kind, val) = answers.next().expect("unexpected input prompt");
+                assert_eq!(ev["kind"], kind);
+                Some(connect::ConnectResponse::Input { value: val })
+            }
+            "done" => break,
+            _ => None,
+        };
+        if let (Some(r), Some(id)) = (resp, rid) {
+            let tx = h.app.pending.lock().unwrap().remove(&id).unwrap();
+            tx.send(r).unwrap();
+        }
+    }
+    out
+}
+
+fn has(evs: &[Value], ty: &str) -> bool {
+    evs.iter().any(|e| e["type"] == ty)
+}
+
+async fn run_cmd(h: &H, session_id: &str, cmd: &str, expect: &str) -> String {
+    let (ch, mut rx) = json_channel::<TermEvent>();
+    h.app.sessions.attach(session_id, ch, "main".into()).unwrap();
+    h.app.sessions.get(session_id).unwrap().send(cmd.as_bytes()).await.unwrap();
+    let mut buf = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !buf.contains(expect) {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Some(v)) => buf.push_str(v["data"].as_str().unwrap_or("")),
+            _ => break,
+        }
+    }
+    buf
+}
+
+fn req(cred: CredentialChoice, sudo: Option<SudoSource>) -> ConnectRequest {
+    ConnectRequest { target: Target::Host { host_id: "h1".into() }, credential: Some(cred), username: None, sudo, cols: 100, rows: 30 }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_password_hostkey_and_sudo() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+
+    // A22: unknown key -> user rejects -> no credential is requested.
+    let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![], false).await;
+    assert!(has(&evs, "host_key_unknown"));
+    assert!(has(&evs, "failed"));
+    assert!(!has(&evs, "input_required"), "no credential before host verification");
+
+    // A21: password auth (asked at connect time, not stored) + A23 sudo with same password.
+    let evs = drive(
+        &h,
+        req(CredentialChoice::AskPassword, Some(SudoSource::SamePassword)),
+        vec![("password", Some("alice-pass-123".into()))],
+        true,
+    )
+    .await;
+    assert!(has(&evs, "connected"), "{evs:?}");
+    let sudo: Vec<_> = evs.iter().filter(|e| e["type"] == "sudo").map(|e| e["status"].as_str().unwrap().to_string()).collect();
+    assert!(sudo.contains(&"password_sent".to_string()), "{sudo:?}");
+    assert!(sudo.contains(&"elevated".to_string()), "{sudo:?}");
+    let sid = evs.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
+    let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
+    assert!(out.contains("UID=0"), "{out}");
+    assert!(!out.contains("alice-pass-123"), "password must never be echoed");
+    // Known host persisted; second connection does not prompt.
+    let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![("password", Some("alice-pass-123".into()))], false).await;
+    assert!(!has(&evs, "host_key_unknown"));
+    assert!(has(&evs, "connected"));
+
+    // Wrong password: exactly one attempt, no fallback.
+    let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![("password", Some("wrong".into()))], false).await;
+    assert!(has(&evs, "failed"));
+    assert_eq!(evs.iter().filter(|e| e["type"] == "input_required").count(), 1);
+
+    // Wrong sudo password: sent once, then "rejected"; never retried.
+    let evs = drive(
+        &h,
+        req(CredentialChoice::AskPassword, Some(SudoSource::Manual)),
+        vec![("password", Some("alice-pass-123".into())), ("sudo_password", Some("bad-sudo".into()))],
+        false,
+    )
+    .await;
+    let sudo: Vec<_> = evs.iter().filter(|e| e["type"] == "sudo").map(|e| e["status"].as_str().unwrap().to_string()).collect();
+    assert!(sudo.contains(&"rejected".to_string()), "{sudo:?}");
+
+    // A22: changed host key blocks BEFORE authentication.
+    h.app
+        .mutate(|s| {
+            s.known_hosts[0].fingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![], true).await;
+    assert!(has(&evs, "host_key_changed"));
+    assert!(has(&evs, "failed"));
+    assert!(!has(&evs, "input_required"));
+    h.app.sessions.close_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_nopasswd_sudo_sends_no_secret() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "bob").await;
+    let evs = drive(
+        &h,
+        req(CredentialChoice::AskPassword, Some(SudoSource::Manual)),
+        vec![("password", Some("bob-pass-123".into()))],
+        true,
+    )
+    .await;
+    let sudo: Vec<_> = evs.iter().filter(|e| e["type"] == "sudo").map(|e| e["status"].as_str().unwrap().to_string()).collect();
+    assert!(sudo.contains(&"elevated".to_string()), "{sudo:?}");
+    assert!(!sudo.contains(&"password_sent".to_string()), "NOPASSWD must not send a secret");
+    // The manual sudo prompt was never shown.
+    assert_eq!(evs.iter().filter(|e| e["type"] == "input_required").count(), 1);
+    h.app.sessions.close_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_key_file_auth() {
+    let Some((addr, port, key)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    let evs = drive(&h, req(CredentialChoice::KeyFile { path: key }, None), vec![("key_passphrase", Some("key-pass-123".into()))], true).await;
+    assert!(has(&evs, "connected"), "{evs:?}");
+    let sid = evs.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
+    let out = run_cmd(&h, &sid, "echo KEY-$((40+2))\n", "KEY-42").await;
+    assert!(out.contains("KEY-42"));
+    // Lock: views detached, session kept (default policy), input refused while locked.
+    h.app.lock("test").await;
+    assert!(!h.app.is_unlocked());
+    assert!(h.app.sessions.get(&sid).is_ok());
+    h.app.sessions.close_all().await;
+}

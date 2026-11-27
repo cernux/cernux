@@ -1,0 +1,587 @@
+//! Bitwarden / Vaultwarden connector using the official `bw` CLI (spec §5.2).
+//!
+//! Security decisions (see docs/integrations/BITWARDEN.md):
+//! * Every instance uses its own `BITWARDENCLI_APPDATA_DIR` under the app data dir, created
+//!   on demand and **deleted on lock/exit/startup** (after `bw lock` + `bw logout`). The
+//!   user's personal CLI configuration is never touched (A30).
+//! * Personal API key (client_id/secret) is stored only inside the encrypted vault and
+//!   passed via the documented `BW_CLIENTID`/`BW_CLIENTSECRET` env vars of the child only.
+//! * The Bitwarden master password is passed via `--passwordenv` (child-only env var),
+//!   never in argv, never persisted. `BW_SESSION` lives only in memory and is passed as
+//!   child env, never as `--session` argument (visible in process lists).
+//! * No shell is ever used; arguments are validated; stdin is closed; `--nointeraction`.
+//! * `bw list items --search` returns secrets together with metadata: the output is parsed
+//!   in the backend, reduced to metadata, and wiped (best effort).
+
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use serde_json::Value;
+use tokio::sync::Mutex;
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::discovery::text_mentions_host;
+use crate::model::ProviderInstance;
+use crate::secret::{scrub_json, Sensitive};
+
+const CMD_TIMEOUT: Duration = Duration::from_secs(90);
+const SYNC_MAX_AGE: Duration = Duration::from_secs(30);
+const PW_ENV: &str = "SSHC_BW_MASTER";
+
+const PASSTHROUGH_ENV: &[&str] = &[
+    "PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot", "SYSTEMROOT", "windir", "TEMP", "TMP",
+    "TMPDIR", "PATHEXT", "ComSpec", "LANG", "LC_ALL", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+    "https_proxy", "http_proxy", "no_proxy",
+];
+
+struct Inner {
+    session: Option<Zeroizing<String>>,
+    last_sync: Option<Instant>,
+}
+
+pub struct BitwardenProvider {
+    server_url: Option<String>,
+    cli_path: Option<String>,
+    client_id: Option<Sensitive>,
+    client_secret: Option<Sensitive>,
+    runtime_dir: PathBuf,
+    inner: Mutex<Inner>,
+}
+
+#[derive(Debug)]
+enum BwErr {
+    NotInstalled,
+    Timeout,
+    Failed(String),
+    Locked,
+    NotFound,
+}
+
+struct BwOut {
+    stdout: Zeroizing<Vec<u8>>,
+    stderr: String,
+    ok: bool,
+}
+
+/// Remove leftover CLI runtime dirs (crash recovery). Called at startup and on lock.
+pub fn cleanup_runtime(root: &std::path::Path) {
+    if let Ok(rd) = std::fs::read_dir(root) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with("bw-") {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect()
+}
+
+fn valid_item_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('-') && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn valid_server_url(u: &str) -> bool {
+    (u.starts_with("https://") || u.starts_with("http://"))
+        && u.len() <= 512
+        && u.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '`' | '^' | '%' | '&' | '|' | '<' | '>' | '\\'))
+}
+
+fn json_str<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
+    let mut cur = v;
+    for p in path {
+        cur = cur.get(p)?;
+    }
+    cur.as_str()
+}
+
+/// Exact, boundary-checked match of the host in URIs, name, notes and text custom fields.
+pub fn item_matches_host(item: &Value, host: &str) -> bool {
+    let mut texts: Vec<&str> = Vec::new();
+    if let Some(n) = json_str(item, &["name"]) {
+        texts.push(n);
+    }
+    if let Some(n) = json_str(item, &["notes"]) {
+        texts.push(n);
+    }
+    if let Some(uris) = item.get("login").and_then(|l| l.get("uris")).and_then(|u| u.as_array()) {
+        texts.extend(uris.iter().filter_map(|u| u.get("uri").and_then(|x| x.as_str())));
+    }
+    if let Some(fields) = item.get("fields").and_then(|f| f.as_array()) {
+        // Only plain text fields (type 0); hidden fields are secrets.
+        texts.extend(
+            fields
+                .iter()
+                .filter(|f| f.get("type").and_then(|t| t.as_i64()) == Some(0))
+                .filter_map(|f| f.get("value").and_then(|x| x.as_str())),
+        );
+    }
+    texts.iter().any(|t| text_mentions_host(t, host))
+}
+
+fn candidate_from_item(item: &Value) -> Option<Candidate> {
+    if item.get("type").and_then(|t| t.as_i64()) != Some(1) {
+        return None; // login items only
+    }
+    let id = json_str(item, &["id"])?.to_string();
+    let location = if item.get("organizationId").is_some_and(|o| !o.is_null()) {
+        Some("Organization".to_string())
+    } else if item.get("folderId").is_some_and(|o| !o.is_null()) {
+        Some("Folder".to_string())
+    } else {
+        None
+    };
+    Some(Candidate {
+        credential_ref: id,
+        title: json_str(item, &["name"]).unwrap_or("(untitled)").to_string(),
+        username: json_str(item, &["login", "username"]).map(str::to_string).filter(|s| !s.is_empty()),
+        location,
+    })
+}
+
+impl BitwardenProvider {
+    pub fn new(inst: &ProviderInstance, client_id: Option<Sensitive>, client_secret: Option<Sensitive>, runtime_dir: PathBuf) -> Self {
+        BitwardenProvider {
+            server_url: inst.server_url.clone().filter(|s| !s.trim().is_empty()),
+            cli_path: inst.cli_path.clone().filter(|s| !s.trim().is_empty()),
+            client_id,
+            client_secret,
+            runtime_dir,
+            inner: Mutex::new(Inner { session: None, last_sync: None }),
+        }
+    }
+
+    fn executables(&self) -> Vec<String> {
+        match &self.cli_path {
+            Some(p) => vec![p.clone()],
+            None if cfg!(windows) => vec!["bw.exe".into(), "bw.cmd".into()],
+            None => vec!["bw".into()],
+        }
+    }
+
+    fn ensure_runtime_dir(&self) -> Result<(), BwErr> {
+        crate::vault::ensure_private_dir(&self.runtime_dir).map_err(|_| BwErr::Failed("cannot create CLI data dir".into()))
+    }
+
+    async fn run(&self, args: &[&str], env: &[(&str, &str)], session: Option<&str>) -> Result<BwOut, BwErr> {
+        self.ensure_runtime_dir()?;
+        for exe in self.executables() {
+            let mut cmd = tokio::process::Command::new(&exe);
+            cmd.args(args)
+                .arg("--nointeraction")
+                .env_clear()
+                .env("BITWARDENCLI_APPDATA_DIR", &self.runtime_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            for k in PASSTHROUGH_ENV {
+                if let Some(v) = std::env::var_os(k) {
+                    cmd.env(k, v);
+                }
+            }
+            for (k, v) in env {
+                cmd.env(k, v);
+            }
+            if let Some(s) = session {
+                cmd.env("BW_SESSION", s);
+            }
+            #[cfg(windows)]
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            let child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(BwErr::Failed("could not start the Bitwarden CLI".into())),
+            };
+            let out = tokio::time::timeout(CMD_TIMEOUT, child.wait_with_output())
+                .await
+                .map_err(|_| BwErr::Timeout)?
+                .map_err(|_| BwErr::Failed("Bitwarden CLI failed".into()))?;
+            let stdout = Zeroizing::new(out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            return Ok(BwOut { stdout, stderr, ok: out.status.success() });
+        }
+        Err(BwErr::NotInstalled)
+    }
+
+    fn classify_failure(out: &BwOut) -> BwErr {
+        let e = out.stderr.to_ascii_lowercase();
+        if e.contains("not found") {
+            BwErr::NotFound
+        } else if e.contains("vault is locked") || e.contains("you are not logged in") || e.contains("session") {
+            BwErr::Locked
+        } else {
+            BwErr::Failed(first_line(&out.stderr))
+        }
+    }
+
+    async fn status_str(&self, session: Option<&str>) -> Result<String, BwErr> {
+        let out = self.run(&["status"], &[], session).await?;
+        let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| BwErr::Failed(first_line(&out.stderr)))?;
+        Ok(v.get("status").and_then(|s| s.as_str()).unwrap_or("unknown").to_string())
+    }
+
+    /// Login with the personal API key inside the isolated CLI dir (does not decrypt).
+    async fn ensure_logged_in(&self) -> Result<(), BwErr> {
+        if self.status_str(None).await? != "unauthenticated" {
+            return Ok(());
+        }
+        let (Some(id), Some(sec)) = (&self.client_id, &self.client_secret) else {
+            return Err(BwErr::Failed("API key not configured".into()));
+        };
+        if let Some(url) = &self.server_url {
+            let out = self.run(&["config", "server", url], &[], None).await?;
+            if !out.ok {
+                return Err(BwErr::Failed(first_line(&out.stderr)));
+            }
+        }
+        let out = self
+            .run(&["login", "--apikey"], &[("BW_CLIENTID", id.expose()), ("BW_CLIENTSECRET", sec.expose())], None)
+            .await?;
+        if !out.ok {
+            return Err(BwErr::Failed(first_line(&out.stderr)));
+        }
+        Ok(())
+    }
+
+    async fn sync_if_needed(&self, inner: &mut Inner, session: &str) -> Result<(), BwErr> {
+        if inner.last_sync.is_some_and(|t| t.elapsed() < SYNC_MAX_AGE) {
+            return Ok(());
+        }
+        let out = self.run(&["sync"], &[], Some(session)).await?;
+        if !out.ok {
+            return Err(Self::classify_failure(&out));
+        }
+        inner.last_sync = Some(Instant::now());
+        Ok(())
+    }
+
+    fn not_ready(e: BwErr) -> (ProviderState, String, Option<ProviderAction>) {
+        match e {
+            BwErr::NotInstalled => (
+                ProviderState::NotConfigured,
+                "The Bitwarden CLI (bw) was not found. Install it from bitwarden.com or set its path in Settings.".into(),
+                Some(ProviderAction::Configure),
+            ),
+            BwErr::Timeout => (ProviderState::Offline, "The Bitwarden CLI did not answer in time.".into(), Some(ProviderAction::Retry)),
+            BwErr::Locked => (
+                ProviderState::Locked,
+                "The vault is locked. Enter your Bitwarden/Vaultwarden master password.".into(),
+                Some(ProviderAction::EnterMasterPassword),
+            ),
+            BwErr::NotFound => (ProviderState::NotFound, "Not found.".into(), None),
+            BwErr::Failed(m) => (ProviderState::Error, format!("Bitwarden CLI: {m}"), Some(ProviderAction::Retry)),
+        }
+    }
+
+    async fn locked_outcome(&self) -> (ProviderState, String, Option<ProviderAction>) {
+        if self.client_id.is_none() || self.client_secret.is_none() {
+            return (
+                ProviderState::NotConfigured,
+                "Personal API key (client_id / client_secret) not configured.".into(),
+                Some(ProviderAction::Configure),
+            );
+        }
+        Self::not_ready(BwErr::Locked)
+    }
+}
+
+#[async_trait]
+impl CredentialProvider for BitwardenProvider {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities { search_by_host: true, needs_external_app: false, lockable: true, returns_secrets_with_metadata: true }
+    }
+
+    fn validate_config(&self) -> Result<(), String> {
+        if let Some(u) = &self.server_url {
+            if !valid_server_url(u) {
+                return Err("Invalid server URL (use https://...).".into());
+            }
+        }
+        if let Some(p) = &self.cli_path {
+            if p.chars().any(|c| c.is_control()) || p.len() > 1024 {
+                return Err("Invalid CLI path.".into());
+            }
+        }
+        Ok(())
+    }
+
+    async fn status(&self) -> (ProviderState, Option<String>, Option<ProviderAction>) {
+        let mut inner = self.inner.lock().await;
+        let Some(session) = inner.session.clone() else {
+            let (s, m, a) = self.locked_outcome().await;
+            return (s, Some(m), a);
+        };
+        match self.status_str(Some(&session)).await {
+            Ok(s) if s == "unlocked" => (ProviderState::Ready, None, None),
+            Ok(_) => {
+                inner.session = None;
+                let (s, m, a) = Self::not_ready(BwErr::Locked);
+                (s, Some(m), a)
+            }
+            Err(e) => {
+                let (s, m, a) = Self::not_ready(e);
+                (s, Some(m), a)
+            }
+        }
+    }
+
+    async fn authenticate(&self, input: AuthInput) -> AuthOutcome {
+        let AuthInput::MasterPassword(pw) = input else {
+            return AuthOutcome { state: ProviderState::Locked, message: Some("Master password required.".into()), updated_secret: None };
+        };
+        let mut inner = self.inner.lock().await;
+        let res: Result<Zeroizing<String>, BwErr> = async {
+            self.ensure_logged_in().await?;
+            let out = self.run(&["unlock", "--passwordenv", PW_ENV, "--raw"], &[(PW_ENV, pw.expose())], None).await?;
+            if !out.ok {
+                return Err(BwErr::Failed(first_line(&out.stderr)));
+            }
+            let text = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_string());
+            // --raw prints the bare session key; tolerate the descriptive format too.
+            let key = if let Some(i) = text.find("BW_SESSION=\"") {
+                text[i + 12..].split('"').next().unwrap_or("").to_string()
+            } else {
+                text.lines().last().unwrap_or("").trim().to_string()
+            };
+            if key.len() < 16 || key.chars().any(|c| c.is_whitespace()) {
+                return Err(BwErr::Failed("unexpected output from bw unlock".into()));
+            }
+            Ok(Zeroizing::new(key))
+        }
+        .await;
+        drop(pw);
+        match res {
+            Ok(k) => {
+                inner.session = Some(k);
+                inner.last_sync = None;
+                AuthOutcome { state: ProviderState::Ready, message: Some("Unlocked.".into()), updated_secret: None }
+            }
+            Err(e) => {
+                let (state, m, _) = Self::not_ready(e);
+                let state = if state == ProviderState::Error { ProviderState::AuthRequired } else { state };
+                AuthOutcome { state, message: Some(m), updated_secret: None }
+            }
+        }
+    }
+
+    async fn search(&self, query: &HostQuery) -> SearchOutcome {
+        let mut inner = self.inner.lock().await;
+        let Some(session) = inner.session.clone() else {
+            let (s, m, a) = self.locked_outcome().await;
+            return SearchOutcome::not_ready(s, m, a);
+        };
+        let res: Result<Vec<Candidate>, BwErr> = async {
+            self.sync_if_needed(&mut inner, &session).await?;
+            let out = self.run(&["list", "items", "--search", &query.address], &[], Some(&session)).await?;
+            if !out.ok {
+                return Err(Self::classify_failure(&out));
+            }
+            let mut v: Value = serde_json::from_slice(&out.stdout).map_err(|_| BwErr::Failed("invalid JSON from bw".into()))?;
+            let cands = v
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|it| item_matches_host(it, &query.address))
+                        .filter_map(candidate_from_item)
+                        .collect()
+                })
+                .unwrap_or_default();
+            scrub_json(&mut v);
+            Ok(cands)
+        }
+        .await;
+        match res {
+            Ok(c) => SearchOutcome { state: ProviderState::Ready, candidates: c, complete: true, message: None, action: None },
+            Err(e) => {
+                if matches!(e, BwErr::Locked) {
+                    inner.session = None;
+                }
+                let (s, m, a) = Self::not_ready(e);
+                SearchOutcome::not_ready(s, m, a)
+            }
+        }
+    }
+
+    async fn resolve(&self, credential_ref: &str, query: &HostQuery) -> Result<Resolved, ResolveError> {
+        if !valid_item_id(credential_ref) {
+            return Err(ResolveError::Gone);
+        }
+        let mut inner = self.inner.lock().await;
+        let unavailable = |e: BwErr| {
+            let (state, message, action) = Self::not_ready(e);
+            ResolveError::Unavailable { state, message, action }
+        };
+        let Some(session) = inner.session.clone() else {
+            let (state, message, action) = self.locked_outcome().await;
+            return Err(ResolveError::Unavailable { state, message, action });
+        };
+        // Always fetch the current value (A16): sync if the local copy may be stale.
+        self.sync_if_needed(&mut inner, &session).await.map_err(unavailable)?;
+        let out = self.run(&["get", "item", credential_ref], &[], Some(&session)).await.map_err(unavailable)?;
+        if !out.ok {
+            return match Self::classify_failure(&out) {
+                // Authoritative answer from an unlocked, synced vault.
+                BwErr::NotFound => Err(ResolveError::Gone),
+                e => {
+                    if matches!(e, BwErr::Locked) {
+                        inner.session = None;
+                    }
+                    Err(unavailable(e))
+                }
+            };
+        }
+        let mut item: Value = serde_json::from_slice(&out.stdout).map_err(|_| unavailable(BwErr::Failed("invalid JSON".into())))?;
+        let result = if !item_matches_host(&item, &query.address) {
+            Err(ResolveError::NotMatching)
+        } else {
+            match json_str(&item, &["login", "password"]) {
+                Some(p) if !p.is_empty() => Ok(Resolved {
+                    username: json_str(&item, &["login", "username"]).map(str::to_string).filter(|s| !s.is_empty()),
+                    password: Zeroizing::new(p.to_string()),
+                }),
+                _ => Err(unavailable(BwErr::Failed("this entry has no password".into()))),
+            }
+        };
+        scrub_json(&mut item);
+        result
+    }
+
+    async fn lock(&self) {
+        let mut inner = self.inner.lock().await;
+        if let Some(s) = inner.session.take() {
+            let _ = self.run(&["lock"], &[], Some(&s)).await;
+        }
+        if self.runtime_dir.exists() {
+            let _ = self.run(&["logout"], &[], None).await;
+            let _ = std::fs::remove_dir_all(&self.runtime_dir);
+        }
+        inner.last_sync = None;
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::model::ProviderKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Fake `bw` that emulates the documented CLI behaviour and records argv, so we can
+    /// assert that no secret ever appears in process arguments. This is a mock: real
+    /// Bitwarden/Vaultwarden validation is documented separately.
+    const FAKE_BW: &str = r#"#!/bin/sh
+D="$BITWARDENCLI_APPDATA_DIR"
+echo "$@" >> "$D/../argv.log"
+case "$1" in
+  status)
+    if [ ! -f "$D/logged" ]; then echo '{"status":"unauthenticated"}';
+    elif [ "$BW_SESSION" = "SESSIONKEY-0123456789" ] && [ ! -f "$D/locked" ]; then echo '{"status":"unlocked"}';
+    else echo '{"status":"locked"}'; fi ;;
+  config) echo "$3" > "$D/server" ;;
+  login)
+    [ "$BW_CLIENTID" = "user.cid" ] && [ "$BW_CLIENTSECRET" = "csecret" ] || { echo "bad key" >&2; exit 1; }
+    touch "$D/logged" ;;
+  unlock)
+    [ "$SSHC_BW_MASTER" = "master-pw" ] || { echo "Invalid master password." >&2; exit 1; }
+    rm -f "$D/locked"; printf 'SESSIONKEY-0123456789' ;;
+  sync) [ "$BW_SESSION" = "SESSIONKEY-0123456789" ] || { echo "Vault is locked." >&2; exit 1; }; echo "Syncing complete." ;;
+  list)
+    [ "$BW_SESSION" = "SESSIONKEY-0123456789" ] || { echo "Vault is locked." >&2; exit 1; }
+    cat <<'EOF'
+[{"id":"id-1","type":1,"name":"web01","login":{"username":"admin","password":"P1","uris":[{"uri":"ssh://10.0.0.11"}]}},
+ {"id":"id-2","type":1,"name":"web10","login":{"username":"admin","password":"P2","uris":[{"uri":"ssh://10.0.0.110"}]}},
+ {"id":"id-3","type":1,"name":"root on 10.0.0.11","folderId":"f","login":{"username":"root","password":"P3"}},
+ {"id":"id-4","type":2,"name":"note 10.0.0.11","notes":"10.0.0.11"}]
+EOF
+    ;;
+  get)
+    [ "$BW_SESSION" = "SESSIONKEY-0123456789" ] || { echo "Vault is locked." >&2; exit 1; }
+    case "$3" in
+      id-1) echo '{"id":"id-1","type":1,"name":"web01","login":{"username":"admin","password":"NEW-P1","uris":[{"uri":"ssh://10.0.0.11"}]}}' ;;
+      id-2) echo '{"id":"id-2","type":1,"name":"web10","login":{"username":"admin","password":"P2","uris":[{"uri":"ssh://10.0.0.110"}]}}' ;;
+      *) echo "Not found." >&2; exit 1 ;;
+    esac ;;
+  lock) touch "$D/locked" ;;
+  logout) rm -f "$D/logged" ;;
+esac
+"#;
+
+    fn provider(dir: &std::path::Path) -> BitwardenProvider {
+        let exe = dir.join("bw");
+        std::fs::write(&exe, FAKE_BW).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let inst = ProviderInstance {
+            id: "bw1".into(),
+            kind: ProviderKind::Bitwarden,
+            name: "Vaultwarden".into(),
+            enabled: true,
+            endpoint: None,
+            server_url: Some("https://vault.example.test".into()),
+            cli_path: Some(exe.to_string_lossy().into()),
+        };
+        BitwardenProvider::new(
+            &inst,
+            Some(Sensitive::new("user.cid".into())),
+            Some(Sensitive::new("csecret".into())),
+            dir.join("rt").join("bw-bw1"),
+        )
+    }
+
+    #[tokio::test]
+    async fn full_flow_with_fake_cli() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("rt")).unwrap();
+        let p = provider(d.path());
+        let q = HostQuery { address: "10.0.0.11".into(), port: 22 };
+
+        // Locked before unlock: no search possible, not a "no result".
+        let s = p.search(&q).await;
+        assert_eq!(s.state, ProviderState::Locked);
+        assert!(!s.complete);
+
+        // Wrong master password.
+        let o = p.authenticate(AuthInput::MasterPassword(Sensitive::new("nope".into()))).await;
+        assert_ne!(o.state, ProviderState::Ready);
+
+        let o = p.authenticate(AuthInput::MasterPassword(Sensitive::new("master-pw".into()))).await;
+        assert_eq!(o.state, ProviderState::Ready, "{:?}", o.message);
+        assert_eq!(p.status().await.0, ProviderState::Ready);
+
+        let s = p.search(&q).await;
+        assert!(s.complete);
+        let ids: Vec<_> = s.candidates.iter().map(|c| c.credential_ref.as_str()).collect();
+        // id-2 (10.0.0.110) must NOT match; id-4 is not a login item.
+        assert_eq!(ids, vec!["id-1", "id-3"]);
+
+        // Current value fetched at connect time (A16).
+        let r = p.resolve("id-1", &q).await.unwrap();
+        assert_eq!(&*r.password, "NEW-P1");
+        assert!(matches!(p.resolve("id-2", &q).await, Err(ResolveError::NotMatching)));
+        assert!(matches!(p.resolve("gone-id", &q).await, Err(ResolveError::Gone)));
+        assert!(matches!(p.resolve("bad id;rm", &q).await, Err(ResolveError::Gone)));
+
+        p.lock().await;
+        assert!(!d.path().join("rt").join("bw-bw1").exists(), "runtime dir must be wiped on lock");
+        assert_eq!(p.status().await.0, ProviderState::Locked);
+
+        let argv = std::fs::read_to_string(d.path().join("rt").join("argv.log")).unwrap();
+        for secret in ["master-pw", "csecret", "SESSIONKEY", "NEW-P1"] {
+            assert!(!argv.contains(secret), "secret {secret} leaked into argv");
+        }
+        assert!(argv.contains("config server https://vault.example.test"));
+    }
+
+    #[test]
+    fn url_and_id_validation() {
+        assert!(valid_server_url("https://vault.example.test"));
+        assert!(!valid_server_url("https://x\" & calc"));
+        assert!(!valid_server_url("file:///etc/passwd"));
+        assert!(valid_item_id("0b9c2a8e-1234-4f00-9a1b-abcdef012345"));
+        assert!(!valid_item_id("--session"));
+    }
+}
