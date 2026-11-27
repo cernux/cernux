@@ -1,6 +1,6 @@
 [package]
 name = "ssh-client"
-version = "0.1.24"
+version = "0.1.26"
 description = "Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
 authors = ["SSH Client contributors"]
 license = "Apache-2.0"
@@ -17,7 +17,7 @@ crate-type = ["rlib"]
 tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
-tauri = { version = "2.12", features = [] }
+tauri = { version = "2.12", features = ["tray-icon"] }
 tauri-plugin-dialog = "2.8"
 tauri-plugin-clipboard-manager = "2.5"
 tauri-plugin-single-instance = "2"

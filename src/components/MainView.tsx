@@ -185,8 +185,8 @@ export default function MainView(props: { version: string }) {
     window.addEventListener("mouseup", up);
   };
 
-  const closeTab = async (tab: Tab, confirmFirst = true) => {
-    if (confirmFirst && !tab.closed && !(await ask(`Disconnect ${tab.title}?`, { ok: "Disconnect" }))) return;
+  // Closing a tab disconnects immediately (no confirmation, by the owner's choice).
+  const closeTab = async (tab: Tab) => {
     await api.sessionClose(tab.sessionId).catch(() => {});
     setTabs((ts) => {
       const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
@@ -358,7 +358,7 @@ export default function MainView(props: { version: string }) {
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
-                  closeTab(tab, false);
+                  closeTab(tab);
                 }
               }}
             >
@@ -391,7 +391,7 @@ export default function MainView(props: { version: string }) {
               <button className="icon" title="Open in a new window" onClick={(e) => (e.stopPropagation(), detach(tab))}>
                 <IconDetach />
               </button>
-              <button className="icon" title="Close (middle click: close without asking)" onClick={(e) => (e.stopPropagation(), closeTab(tab))}>
+              <button className="icon" title="Disconnect and close (also middle click)" onClick={(e) => (e.stopPropagation(), closeTab(tab))}>
                 <IconClose />
               </button>
             </div>

@@ -6,6 +6,7 @@ import { ask, askText } from "./dialogs";
 import { passwordStrength } from "../logic";
 import type { BackupSummary, ProviderKind, ProviderView, Settings, StateView } from "../types";
 import { Field, Modal, SecretInput, StateBadge } from "./ui";
+import { IconRename } from "./icons";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
 const KIND_LABEL: Record<ProviderKind, string> = {
@@ -322,7 +323,18 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
       {st.contexts.map((c) => (
         <div key={c.id} className="provider-block">
           <div className="row">
-            <input defaultValue={c.name} onBlur={(e) => e.target.value !== c.name && upd(c.id, e.target.value, c.allowed_providers)} />
+            <b className="ctx-name">{c.name}</b>
+            <button
+              className="icon"
+              title="Rename this context"
+              aria-label="Rename context"
+              onClick={async () => {
+                const n = await askText("Rename context", c.name);
+                if (n && n !== c.name) upd(c.id, n, c.allowed_providers);
+              }}
+            >
+              <IconRename />
+            </button>
             <label className="check">
               <input
                 type="checkbox"
