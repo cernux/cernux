@@ -75,6 +75,8 @@ export interface Host {
   preferred_reference: { provider_id: string; credential_ref: string } | null;
   sudo: SudoConfig;
   login_key: LoginKey | null;
+  /** Title of the password-manager entry last used (display only). */
+  entry_title: string | null;
 }
 
 export type ProfileAuth =

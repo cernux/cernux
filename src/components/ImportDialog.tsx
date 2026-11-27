@@ -103,7 +103,7 @@ export default function ImportDialog(props: {
               setFiles((f) => [...f, ...e.dataTransfer.files]);
             }}
           >
-            {files.length ? files.map((f) => <div key={f.name + f.size}>{f.name}</div>) : "Drop files here or click to choose (TXT, YAML, INI, JSON, CSV, HCL, logs…)"}
+            {files.length ? files.map((f) => <div key={f.name + f.size}>{f.name}</div>) : "Drop files here or click to choose (TXT, YAML, INI, JSON, CSV, HCL, logs…; Bitvise .tlp experimental)"}
             <input
               ref={fileInput}
               type="file"

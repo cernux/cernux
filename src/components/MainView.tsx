@@ -205,9 +205,18 @@ export default function MainView(props: { version: string }) {
                           title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}`}
                         >
                           <span className={`dot ${badge}`} />
-                          <span className="mono">{h.address}</span>
-                          {h.port !== 22 && <span className="muted small">:{h.port}</span>}
-                          {(h.label || h.hostname) && <span className="muted small"> {h.label ?? h.hostname}</span>}
+                          {(() => {
+                            const name = h.label ?? h.entry_title ?? h.hostname;
+                            const addr = `${h.address}${h.port !== 22 ? `:${h.port}` : ""}`;
+                            return name ? (
+                              <span className="host-text">
+                                <span className="host-name">{name}</span>
+                                <span className="host-sub mono">{addr}</span>
+                              </span>
+                            ) : (
+                              <span className="mono">{addr}</span>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -233,7 +242,13 @@ export default function MainView(props: { version: string }) {
                   title={`${p.username ? `${p.username}@` : ""}${p.address}:${p.port}`}
                 >
                   <span className="dot never" />
-                  {p.name} <span className="muted small mono">{p.address}</span>
+                  <span className="host-text">
+                    <span className="host-name">{p.name}</span>
+                    <span className="host-sub mono">
+                      {p.address}
+                      {p.port !== 22 ? `:${p.port}` : ""}
+                    </span>
+                  </span>
                 </div>
               ))}
           </div>

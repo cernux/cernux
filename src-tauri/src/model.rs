@@ -206,6 +206,9 @@ pub struct Host {
     /// entry is then used for sudo). Remembered after the first successful login.
     #[serde(default)]
     pub login_key: Option<LoginKey>,
+    /// Title of the password-manager entry last used for this host (display only).
+    #[serde(default)]
+    pub entry_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

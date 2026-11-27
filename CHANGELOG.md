@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.6 — 2026-11-27
+* Sidebar shows the name (your label, else the title of the password-manager entry used, else the
+  hostname) with the IP smaller below; the entry title is stored when a credential is used and is
+  searchable.
+* Experimental import of Bitvise `.tlp` profiles (undocumented binary format): readable strings are
+  scanned for IP addresses only; ports, usernames, hostnames and stored passwords are not read.
+
 ## 0.1.5 — 2026-11-27
 * Key-only servers: when the chosen password-manager entry cannot be used for login because the
   server only accepts keys, the app logs in with the host's SSH key (remembered; first time:

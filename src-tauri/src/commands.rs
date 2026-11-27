@@ -283,8 +283,11 @@ pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>)
         return Err(AppError::invalid(format!("{file_name} is larger than the import limit ({} MiB).", limit / 1024 / 1024)));
     }
     let bytes = bytes.clone();
+    let is_tlp = file_name.to_ascii_lowercase().ends_with(".tlp");
     let ex = tokio::task::spawn_blocking(move || -> Result<discovery::Extraction, discovery::DecodeError> {
-        let text = zeroize::Zeroizing::new(discovery::decode_text(&bytes)?);
+        // Bitvise .tlp profiles are an undocumented binary format: only readable strings are
+        // scanned (experimental); everything except IP addresses is discarded.
+        let text = zeroize::Zeroizing::new(if is_tlp { discovery::extract_strings(&bytes) } else { discovery::decode_text(&bytes)? });
         Ok(discovery::extract(&text, 10_000))
     })
     .await
@@ -357,6 +360,7 @@ pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>)
                         preferred_reference: None,
                         sudo: SudoConfig::default(),
                         login_key: None,
+                        entry_title: None,
                     });
                     added += 1;
                 }
@@ -564,8 +568,19 @@ pub async fn host_clear_associations(w: WebviewWindow, st: S<'_>, host_id: Strin
 }
 
 #[tauri::command]
-pub async fn association_confirm(w: WebviewWindow, st: S<'_>, host_id: String, provider_id: String, credential_ref: String) -> AppResult<()> {
+pub async fn association_confirm(
+    w: WebviewWindow,
+    st: S<'_>,
+    host_id: String,
+    provider_id: String,
+    credential_ref: String,
+    title: Option<String>,
+) -> AppResult<()> {
     main_only(&w)?;
+    // Display name only: no control characters, bounded length.
+    let title = title
+        .map(|t| t.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_string())
+        .filter(|t| !t.is_empty());
     st.mutate(|s| {
         let allowed = s.allowed_providers(Some(&s.host(&host_id)?.context_id));
         if !allowed.contains(&provider_id) {
@@ -585,6 +600,9 @@ pub async fn association_confirm(w: WebviewWindow, st: S<'_>, host_id: String, p
             }),
         }
         h.preferred_reference = Some(CredentialRef { provider_id, credential_ref });
+        if title.is_some() {
+            h.entry_title = title;
+        }
         Ok(())
     })
     .await
@@ -1280,6 +1298,7 @@ mod tests {
             preferred_reference: None,
             sudo: SudoConfig::default(),
             login_key: None,
+            entry_title: None,
         };
         s.hosts.push(mk("a", &["i1"]));
         s.hosts.push(mk("bb", &["i1", "i2"]));

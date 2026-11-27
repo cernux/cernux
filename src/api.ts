@@ -82,8 +82,8 @@ export const api = {
   hostSetSudo: (hostId: string, sudo: SudoConfig) => invoke<void>("host_set_sudo", { hostId, sudo }),
   hostRemove: (hostId: string) => invoke<void>("host_remove", { hostId }),
   hostClearAssociations: (hostId: string) => invoke<void>("host_clear_associations", { hostId }),
-  associationConfirm: (hostId: string, providerId: string, credentialRef: string) =>
-    invoke<void>("association_confirm", { hostId, providerId, credentialRef }),
+  associationConfirm: (hostId: string, providerId: string, credentialRef: string, title: string | null) =>
+    invoke<void>("association_confirm", { hostId, providerId, credentialRef, title }),
 
   credentialsSearch: (target: SearchTarget, scope: "associated" | "all_allowed", skip: string[]) =>
     invoke<SearchResult>("credentials_search", { target, scope, skip }),
