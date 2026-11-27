@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.15 — 2026-11-27
+* The browser engine's default context menu (Share, Print, Save as, Reload...) is disabled
+  everywhere; the app's own menus, the terminal right-click paste and the edit menu in text fields
+  remain. Browser shortcuts F5/Ctrl+R/Ctrl+P/Ctrl+S/Ctrl+U/Alt+arrows are blocked outside the
+  terminal (Ctrl+R still reaches the shell).
+
 ## 0.1.14 — 2026-11-27
 * Fix: OpenSSH-format keys encrypted with the legacy `3des-cbc` cipher (accepted by ssh-keygen)
   were reported as "wrong passphrase". Read support enabled (ssh-cipher `tdes`). Real-SSH test with
