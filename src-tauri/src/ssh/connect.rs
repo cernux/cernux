@@ -45,6 +45,10 @@ pub enum CredentialChoice {
         path: String,
         #[serde(default)]
         passphrase_ref: Option<CredentialRef>,
+        /// Password-manager entry selected with the key: gives the username, is tried first
+        /// as the key passphrase and is kept for sudo.
+        #[serde(default)]
+        entry: Option<CredentialRef>,
     },
     Agent { fingerprint: Option<String> },
 }
@@ -275,7 +279,7 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
                         credential_ref: credential_ref.clone(),
                     }),
                     crate::model::ProfileAuth::KeyFile { path, passphrase_ref } => {
-                        Some(CredentialChoice::KeyFile { path: path.clone(), passphrase_ref: passphrase_ref.clone() })
+                        Some(CredentialChoice::KeyFile { path: path.clone(), passphrase_ref: passphrase_ref.clone(), entry: None })
                     }
                     crate::model::ProfileAuth::Agent { fingerprint } => Some(CredentialChoice::Agent { fingerprint: fingerprint.clone() }),
                 };
@@ -478,6 +482,22 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     // For the connection summary (display only).
     let mut cred_from: Option<String> = None;
     let query = HostQuery { address: plan.address.clone(), port: plan.port };
+    if let CredentialChoice::KeyFile { entry: Some(e), .. } = &plan.credential {
+        // Entry chosen together with the key: username + sudo password (not required).
+        if let Ok(p) = app.provider(&e.provider_id).await {
+            if let Ok(r) = p.resolve(&e.credential_ref, &query).await {
+                if username.is_none() {
+                    username = r.username.clone();
+                }
+                let pname = provider_name(&app, &e.provider_id).await;
+                cred_from = Some(match &r.title {
+                    Some(t) => format!("{pname} entry \u{201c}{t}\u{201d}"),
+                    None => format!("{pname} entry"),
+                });
+                password = Some(r.password);
+            }
+        }
+    }
     if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
         ctx.emit(ConnectEvent::Stage { stage: "fetching_credential".into() });
         let p = app.provider(provider_id).await.map_err(|e| (e.to_string(), Some("unavailable".into())))?;
@@ -532,17 +552,22 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     if !authed {
         let res: AuthResult = match &plan.credential {
             CredentialChoice::ProviderRef { .. } | CredentialChoice::AskPassword => {
-                if password.is_none() && has(&methods, MethodKind::Password) {
+                // A key remembered for this host is used for login when the server accepts keys
+                // (the entry is then for username/sudo); otherwise password, then KI, then key.
+                let prefer_key = plan.login_key.is_some()
+                    && has(&methods, MethodKind::PublicKey)
+                    && matches!(plan.credential, CredentialChoice::ProviderRef { .. });
+                if password.is_none() && has(&methods, MethodKind::Password) && !prefer_key {
                     password = Some(ctx.ask_input(InputKind::Password, format!("Password for {username}@{}", plan.address)).await.map_err(fail)?);
                 }
-                if has(&methods, MethodKind::Password) {
+                if has(&methods, MethodKind::Password) && !prefer_key {
                     login_desc = match &cred_from {
                         Some(f) => format!("Password from {f}"),
                         None => "Password typed by you".into(),
                     };
                     let pw = password.as_ref().map(|p| p.as_str().to_string()).unwrap_or_default();
                     handle.authenticate_password(username.clone(), pw).await.map_err(|e| (format!("Authentication error: {e}"), None))?
-                } else if has(&methods, MethodKind::KeyboardInteractive) {
+                } else if has(&methods, MethodKind::KeyboardInteractive) && !prefer_key {
                     login_desc = "Keyboard-interactive (server questions answered by you)".into();
                     ki_uses_credential = password.is_some();
                     AuthResult::Failure { remaining_methods: methods.clone(), partial_success: true }
@@ -553,12 +578,12 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                     let (r, key) = key_login(ctx, &mut handle, &username, &plan, &query).await?;
                     match &key {
                         LoginKey::File { path, passphrase_ref } => {
-                            login_desc = format!("SSH key {path} (the server accepts keys only)");
+                            login_desc = if prefer_key { format!("SSH key {path} (remembered for this host)") } else { format!("SSH key {path} (the server accepts keys only)") };
                             if let Some(pr) = passphrase_ref {
                                 detail = Some(format!("Key passphrase from {}", provider_name(&app, &pr.provider_id).await));
                             }
                         }
-                        LoginKey::Agent { fingerprint } => login_desc = format!("SSH agent key {fingerprint} (the server accepts keys only)"),
+                        LoginKey::Agent { fingerprint } => login_desc = format!("SSH agent key {fingerprint}"),
                     }
                     if let Some(f) = &cred_from {
                         let note = format!("Password from {f} kept for sudo");
@@ -572,17 +597,30 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                     return Err(("The server does not accept password or key authentication for this user.".into(), None));
                 }
             }
-            CredentialChoice::KeyFile { path, passphrase_ref } => {
-                let (key, used) = load_key(ctx, path, &plan, &query, passphrase_ref.as_ref()).await?;
+            CredentialChoice::KeyFile { path, passphrase_ref, entry } => {
+                let first = passphrase_ref.as_ref().or(entry.as_ref());
+                let (key, used) = load_key(ctx, path, &plan, &query, first).await?;
                 login_desc = format!("SSH key {path}");
-                if let Some(pr) = used.as_ref().or(passphrase_ref.as_ref()) {
+                if let Some(pr) = used.as_ref() {
                     detail = Some(format!("Key passphrase from {}", provider_name(&app, &pr.provider_id).await));
                 }
+                if let Some(f) = &cred_from {
+                    let note = format!("Username and sudo password from {f}");
+                    detail = Some(match detail.take() {
+                        Some(d) => format!("{d}; {note}"),
+                        None => note,
+                    });
+                }
                 let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
-                handle
+                let r = handle
                     .authenticate_publickey(username.clone(), PrivateKeyWithHashAlg::new(Arc::new(key), hash))
                     .await
-                    .map_err(|e| (format!("Authentication error: {e}"), None))?
+                    .map_err(|e| (format!("Authentication error: {e}"), None))?;
+                // Chosen with an entry for a host: remember the key for this host.
+                if r.success() && entry.is_some() {
+                    remember_login_key(&app, &plan, LoginKey::File { path: path.clone(), passphrase_ref: used.or_else(|| passphrase_ref.clone()) }).await;
+                }
+                r
             }
             CredentialChoice::Agent { fingerprint } => {
                 login_desc = match fingerprint {
@@ -667,33 +705,70 @@ enum KeyDecodeError {
 
 /// Decrypt a private key with `pass` (local operation, nothing is sent anywhere).
 fn decode_key(content: &str, pass: &str) -> Result<russh::keys::PrivateKey, KeyDecodeError> {
-    if super::legacy_pem::is_legacy_encrypted(content) {
-        use super::legacy_pem::LegacyPemError;
-        return match super::legacy_pem::decrypt(content, pass) {
-            Ok(pem) => russh::keys::decode_secret_key(&pem, None).map_err(|_| KeyDecodeError::Unsupported("unsupported key type in PEM file".into())),
-            Err(LegacyPemError::Decrypt) => Err(KeyDecodeError::Wrong),
-            Err(LegacyPemError::Unsupported(c)) => Err(KeyDecodeError::Unsupported(format!("PEM cipher {c} is not supported"))),
-            Err(_) => Err(KeyDecodeError::Unsupported("malformed PEM file".into())),
-        };
+    use russh::keys::ssh_key;
+    let openssh = content.contains("-----BEGIN OPENSSH PRIVATE KEY-----");
+    let mut unsupported: Option<String> = None;
+    // UTF-8 first, then Windows code pages for non-ASCII passphrases (see ssh::passphrase).
+    for (i, bytes) in super::passphrase::variants(pass).iter().enumerate() {
+        if super::legacy_pem::is_legacy_encrypted(content) {
+            use super::legacy_pem::LegacyPemError;
+            match super::legacy_pem::decrypt(content, bytes) {
+                Ok(pem) => {
+                    return russh::keys::decode_secret_key(&pem, None)
+                        .map_err(|_| KeyDecodeError::Unsupported("unsupported key type in PEM file".into()))
+                }
+                Err(LegacyPemError::Decrypt) => continue,
+                Err(LegacyPemError::Unsupported(c)) => return Err(KeyDecodeError::Unsupported(format!("PEM cipher {c} is not supported"))),
+                Err(_) => return Err(KeyDecodeError::Unsupported("malformed PEM file".into())),
+            }
+        }
+        if openssh {
+            match ssh_key::PrivateKey::from_openssh(content) {
+                Ok(k) => match k.decrypt(bytes.as_slice()) {
+                    Ok(dec) => return Ok(dec),
+                    Err(ssh_key::Error::Crypto) => continue,
+                    Err(e) => {
+                        unsupported = Some(format!("{} key encrypted with {:?}: {e}", k.algorithm(), k.cipher()));
+                        continue;
+                    }
+                },
+                Err(_) => {}
+            }
+        }
+        // Other formats (PKCS#8, PuTTY): the library takes UTF-8 text only.
+        if i == 0 {
+            if let Ok(k) = russh::keys::decode_secret_key(content, Some(pass)) {
+                return Ok(k);
+            }
+        }
     }
-    russh::keys::decode_secret_key(content, Some(pass)).or_else(|_| Err(diagnose_openssh(content, pass)))
+    match unsupported {
+        Some(u) => Err(KeyDecodeError::Unsupported(u)),
+        None => Err(KeyDecodeError::Wrong),
+    }
 }
 
-/// For OpenSSH-format keys, tell "wrong passphrase" apart from "unsupported key/cipher"
-/// (the public part and cipher name are readable without the passphrase).
-fn diagnose_openssh(content: &str, pass: &str) -> KeyDecodeError {
-    if !content.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
-        return KeyDecodeError::Wrong;
-    }
+/// Non-secret description of an encrypted key, for error messages.
+fn key_description(content: &str) -> String {
     use russh::keys::ssh_key;
-    match ssh_key::PrivateKey::from_openssh(content) {
-        Ok(k) => match k.decrypt(pass) {
-            Err(ssh_key::Error::Crypto) => KeyDecodeError::Wrong,
-            Ok(_) => KeyDecodeError::Unsupported(format!("key type {} is not supported", k.algorithm())),
-            Err(e) => KeyDecodeError::Unsupported(format!("{} key encrypted with {:?}: {e}", k.algorithm(), k.cipher())),
-        },
-        Err(e) => KeyDecodeError::Unsupported(format!("cannot parse the OpenSSH key ({e})")),
+    if let Ok(k) = ssh_key::PrivateKey::from_openssh(content) {
+        let kdf = match k.kdf() {
+            ssh_key::Kdf::Bcrypt { rounds, .. } => format!("bcrypt, {rounds} rounds"),
+            _ => "none".into(),
+        };
+        return format!("OpenSSH {} key, cipher {:?}, KDF {kdf}", k.algorithm(), k.cipher());
     }
+    if super::legacy_pem::is_legacy_encrypted(content) {
+        let dek = content.lines().find_map(|l| l.trim().strip_prefix("DEK-Info:")).unwrap_or("").split(',').next().unwrap_or("").trim().to_string();
+        return format!("legacy PEM key, cipher {dek}");
+    }
+    if content.contains("ENCRYPTED PRIVATE KEY") {
+        return "PKCS#8 encrypted key".into();
+    }
+    if content.starts_with("PuTTY-User-Key-File") {
+        return "PuTTY key".into();
+    }
+    "private key".into()
 }
 
 /// Try passwords of password-manager entries for this host as the key passphrase:
@@ -756,7 +831,9 @@ async fn load_key(
     if !meta.is_file() || meta.len() > MAX_KEY_FILE {
         return Err(("This is not a valid private key file.".into(), None));
     }
-    let content = Zeroizing::new(std::fs::read_to_string(p).map_err(|_| ("Cannot read the private key file.".to_string(), None))?);
+    let raw = Zeroizing::new(std::fs::read_to_string(p).map_err(|_| ("Cannot read the private key file.".to_string(), None))?);
+    // Files saved by Notepad may start with a UTF-8 BOM.
+    let content = Zeroizing::new(raw.trim_start_matches('\u{feff}').to_string());
     let encrypted = match russh::keys::decode_secret_key(&content, None) {
         Ok(k) => return Ok((k, None)),
         Err(e) => key_looks_encrypted(&content, &e),
@@ -783,7 +860,10 @@ async fn load_key(
         }
     }
     Err((
-        "The passphrase was rejected 3 times. If you are sure it is correct, convert the key with: ssh-keygen -p -f <key>".into(),
+        format!(
+            "The passphrase was rejected 3 times ({}; tried as UTF-8 and, with accents, Windows code pages). If you are sure it is correct, re-encrypt the key with: ssh-keygen -p -f <key>",
+            key_description(&content)
+        ),
         None,
     ))
 }

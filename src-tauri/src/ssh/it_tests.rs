@@ -216,7 +216,7 @@ async fn ssh_it_nopasswd_sudo_sends_no_secret() {
 async fn ssh_it_key_file_auth() {
     let Some((addr, port, key)) = env() else { return };
     let h = harness(&addr, port, "alice").await;
-    let evs = drive(&h, req(CredentialChoice::KeyFile { path: key, passphrase_ref: None }, None), vec![("key_passphrase", Some("key-pass-123".into()))], true).await;
+    let evs = drive(&h, req(CredentialChoice::KeyFile { path: key, passphrase_ref: None, entry: None }, None), vec![("key_passphrase", Some("key-pass-123".into()))], true).await;
     assert!(has(&evs, "connected"), "{evs:?}");
     let sid = evs.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
     let out = run_cmd(&h, &sid, "echo KEY-$((40+2))\n", "KEY-42").await;
@@ -226,12 +226,23 @@ async fn ssh_it_key_file_auth() {
     if let Ok(key2) = std::env::var("SSHC_IT_KEY2") {
         let evs = drive(
             &h,
-            req(CredentialChoice::KeyFile { path: key2, passphrase_ref: None }, None),
+            req(CredentialChoice::KeyFile { path: key2, passphrase_ref: None, entry: None }, None),
             vec![("key_passphrase", Some("wrong".into())), ("key_passphrase", Some("key-pass-123".into()))],
             false,
         )
         .await;
         assert!(has(&evs, "connected"), "{evs:?}");
+    }
+    // Passphrase encrypted in a Windows code page: typed normally (Unicode) it must work.
+    if let Ok(k) = std::env::var("SSHC_IT_KEY_CP850") {
+        let evs = drive(
+            &h,
+            req(CredentialChoice::KeyFile { path: k, passphrase_ref: None, entry: None }, None),
+            vec![("key_passphrase", Some("Pass \u{e7}\u{e3}\u{20ac} 1".into()))],
+            false,
+        )
+        .await;
+        assert!(has(&evs, "connected"), "cp850 passphrase: {evs:?}");
     }
     // Legacy OpenSSL PEM keys (AES-256-CBC, DES-EDE3-CBC, EC): correct passphrase must work.
     if let Ok(dir) = std::env::var("SSHC_PEM_DIR") {
@@ -239,7 +250,7 @@ async fn ssh_it_key_file_auth() {
             let path = format!("{dir}/{name}");
             let evs = drive(
                 &h,
-                req(CredentialChoice::KeyFile { path, passphrase_ref: None }, None),
+                req(CredentialChoice::KeyFile { path, passphrase_ref: None, entry: None }, None),
                 vec![("key_passphrase", Some("key-pass-123".into()))],
                 false,
             )
@@ -320,11 +331,27 @@ async fn ssh_it_key_passphrase_from_password_manager() {
         .unwrap();
     h.app.providers.write().await.insert("vault".into(), Arc::new(TestVault));
     // No passphrase prompt expected: it must come from the password manager.
-    let evs = drive(&h, req(CredentialChoice::KeyFile { path: key, passphrase_ref: None }, None), vec![], true).await;
+    let evs = drive(&h, req(CredentialChoice::KeyFile { path: key, passphrase_ref: None, entry: None }, None), vec![], true).await;
     assert!(has(&evs, "connected"), "{evs:?}");
     let from = evs.iter().find(|e| e["type"] == "passphrase_from_vault").expect("passphrase_from_vault event");
     assert_eq!(from["credential_ref"], "key-entry");
     assert!(!has(&evs, "input_required"));
+
+    // "Key file..." chosen together with an entry, host without username: username and
+    // passphrase come from the entry, nothing is asked, and the key is remembered.
+    let key = std::env::var("SSHC_IT_KEY").unwrap();
+    h.app.mutate(|s| { s.hosts[0].username = None; Ok(()) }).await.unwrap();
+    let entry = crate::model::CredentialRef { provider_id: "vault".into(), credential_ref: "key-entry".into() };
+    let evs = drive(&h, req(CredentialChoice::KeyFile { path: key.clone(), passphrase_ref: None, entry: Some(entry) }, None), vec![], false).await;
+    assert!(has(&evs, "connected") && !has(&evs, "input_required"), "{evs:?}");
+    let lk = h.app.read(|s| s.hosts[0].login_key.clone()).await.unwrap();
+    assert!(matches!(lk, Some(crate::model::LoginKey::File { ref path, .. }) if *path == key), "{lk:?}");
+    // Next click (remembered entry only): the remembered key is used even though this server
+    // also accepts passwords.
+    let evs = drive(&h, req(CredentialChoice::ProviderRef { provider_id: "vault".into(), credential_ref: "key-entry".into() }, None), vec![], false).await;
+    assert!(has(&evs, "connected"), "{evs:?}");
+    let sum = &evs.iter().find(|e| e["type"] == "connected").unwrap()["summary"];
+    assert!(sum["login"].as_str().unwrap().contains("remembered for this host"), "{sum}");
     h.app.sessions.close_all().await;
 }
 

@@ -51,7 +51,7 @@ fn evp_bytes_to_key(pass: &[u8], salt: &[u8], len: usize) -> Zeroizing<Vec<u8>> 
 }
 
 /// Returns the decrypted key as unencrypted PEM text.
-pub fn decrypt(content: &str, passphrase: &str) -> Result<Zeroizing<String>, LegacyPemError> {
+pub fn decrypt(content: &str, passphrase: &[u8]) -> Result<Zeroizing<String>, LegacyPemError> {
     if !is_legacy_encrypted(content) {
         return Err(LegacyPemError::NotLegacy);
     }
@@ -87,7 +87,7 @@ pub fn decrypt(content: &str, passphrase: &str) -> Result<Zeroizing<String>, Leg
         "DES-EDE3-CBC" => 24,
         other => return Err(LegacyPemError::Unsupported(other.to_string())),
     };
-    let key = evp_bytes_to_key(passphrase.as_bytes(), &iv[..8], key_len);
+    let key = evp_bytes_to_key(passphrase, &iv[..8], key_len);
     let der: Zeroizing<Vec<u8>> = Zeroizing::new(
         match alg.as_str() {
             "AES-128-CBC" => cbc::Decryptor::<aes::Aes128>::new_from_slices(&key, &iv)
@@ -138,9 +138,9 @@ mod tests {
 
     #[test]
     fn rejects_non_legacy_and_unknown_cipher() {
-        assert_eq!(decrypt("-----BEGIN OPENSSH PRIVATE KEY-----", "x").unwrap_err(), LegacyPemError::NotLegacy);
+        assert_eq!(decrypt("-----BEGIN OPENSSH PRIVATE KEY-----", b"x").unwrap_err(), LegacyPemError::NotLegacy);
         let k = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: CAMELLIA-256-CBC,00112233445566778899AABBCCDDEEFF\n\nAAAA\n-----END RSA PRIVATE KEY-----\n";
-        assert!(matches!(decrypt(k, "x"), Err(LegacyPemError::Unsupported(_))));
+        assert!(matches!(decrypt(k, b"x"), Err(LegacyPemError::Unsupported(_))));
     }
 
     /// Round trip with real files produced by `openssl genrsa -aes256 / -des3 -traditional`
@@ -153,8 +153,8 @@ mod tests {
         for name in ["rsa_pem_aes256", "rsa_pem_des3", "ec_pem_aes256", "rsa_pem_aes128"] {
             let p = format!("{dir}/{name}");
             let Ok(c) = std::fs::read_to_string(&p) else { continue };
-            assert_eq!(decrypt(&c, "wrong one").unwrap_err(), LegacyPemError::Decrypt, "{name}");
-            let pem = decrypt(&c, "key-pass-123").unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(decrypt(&c, b"wrong one").unwrap_err(), LegacyPemError::Decrypt, "{name}");
+            let pem = decrypt(&c, b"key-pass-123").unwrap_or_else(|e| panic!("{name}: {e:?}"));
             russh::keys::decode_secret_key(&pem, None).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
     }

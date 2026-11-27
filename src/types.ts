@@ -196,7 +196,13 @@ export type Target = { type: "host"; host_id: string } | { type: "profile"; prof
 export type CredentialChoice =
   | { type: "provider_ref"; provider_id: string; credential_ref: string }
   | { type: "ask_password" }
-  | { type: "key_file"; path: string; passphrase_ref?: { provider_id: string; credential_ref: string } | null }
+  | {
+      type: "key_file";
+      path: string;
+      passphrase_ref?: { provider_id: string; credential_ref: string } | null;
+      /** Entry chosen with the key: username, first passphrase candidate, sudo password. */
+      entry?: { provider_id: string; credential_ref: string } | null;
+    }
   | { type: "agent"; fingerprint: string | null };
 
 export interface ConnectRequest {

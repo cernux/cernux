@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.1.12 — 2026-11-27
+* Key passphrases with accents typed in a Windows console may have been stored in the console code
+  page: the passphrase is now also tried in Windows-1252 and CP850/858 (locally). Key files with a
+  UTF-8 BOM are accepted. When rejected, the error shows the key format (cipher, KDF).
+* "Key file..." with an entry selected (or the only one found): username, first passphrase
+  candidate and sudo password come from that entry, so no username prompt; the key is remembered
+  for the host and used for login on the next clicks.
+
 ## 0.1.11 — 2026-11-27
 * Remembered credential: after the first choice ("Remember this choice", on by default), clicking a
   host connects directly with that entry, without searching (faster). If it is gone, no longer
