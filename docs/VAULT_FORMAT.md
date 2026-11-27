@@ -35,9 +35,12 @@ state     = XChaCha20-Poly1305-Open(K_state, state_nonce, state_ciphertext, AAD_
 * Parameters read from disk must satisfy: 19 MiB ≤ m ≤ 1 GiB, 1 ≤ t ≤ 10, 1 ≤ p ≤ 16,
   m ≥ 8p, and (t ≥ 2 or m ≥ 46 MiB) — the OWASP Argon2id floor. Otherwise the vault is refused.
 * Nonces are 192-bit random values (XChaCha), so random generation per save is safe.
-* Changing the password: verify current → new salt → new KEK → re-wrap the **same** DEK with a
-  new nonce → re-seal state → atomic write. Old copies of the file (backups) remain openable with
-  the old password.
+* Changing the password: verify current → new salt → new KEK → **new random DEK** (and state
+  key) → re-seal state → atomic write (since 0.1.21; before, the same DEK was re-wrapped). Old
+  copies of the file (backups) remain openable with the old password, but someone who knew the
+  old password cannot decrypt files written after the change.
+* No rollback protection: an older copy of the file put back in place opens normally (with the
+  password valid for that copy). It needs write access to the user's app data folder.
 
 ## State schema (`schema_version` 1)
 

@@ -180,8 +180,24 @@ fn valid_item_id(id: &str) -> bool {
     !id.is_empty() && !id.starts_with('-') && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// Plain http only for a server on this computer: the API key would otherwise cross the network
+/// in cleartext.
+fn is_loopback_http(u: &str) -> bool {
+    let Some(rest) = u.strip_prefix("http://") else { return false };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return false; // user-info would hide the real host
+    }
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "::1" || host.starts_with("127.")
+}
+
 pub fn valid_server_url(u: &str) -> bool {
-    (u.starts_with("https://") || u.starts_with("http://"))
+    (u.starts_with("https://") || is_loopback_http(u))
         && u.len() <= 512
         && u.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '`' | '^' | '%' | '&' | '|' | '<' | '>' | '\\'))
 }
@@ -557,7 +573,7 @@ impl CredentialProvider for BitwardenProvider {
     fn validate_config(&self) -> Result<(), String> {
         if let Some(u) = &self.server_url {
             if !valid_server_url(u) {
-                return Err("Invalid server URL (use https://...).".into());
+                return Err("Invalid server URL: use https://... (plain http:// only for a server on this computer).".into());
             }
         }
         if let Some(p) = &self.cli_path {
@@ -943,5 +959,16 @@ esac
         assert!(!valid_server_url("file:///etc/passwd"));
         assert!(valid_item_id("0b9c2a8e-1234-4f00-9a1b-abcdef012345"));
         assert!(!valid_item_id("--session"));
+    }
+
+    #[test]
+    fn server_url_https_only_except_loopback() {
+        assert!(valid_server_url("https://vault.example.test"));
+        assert!(valid_server_url("http://localhost:8080"));
+        assert!(valid_server_url("http://127.0.0.1/"));
+        assert!(valid_server_url("http://[::1]:8000"));
+        assert!(!valid_server_url("http://vault.example.test"));
+        assert!(!valid_server_url("http://localhost.evil.test"));
+        assert!(!valid_server_url("http://127.0.0.1@evil.test"));
     }
 }

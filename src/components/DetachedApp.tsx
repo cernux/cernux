@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api } from "../api";
 import { ask } from "./dialogs";
+import { useActivityPing } from "../activity";
 import TerminalView from "./TerminalView";
 import { IconReattach } from "./icons";
 
@@ -13,6 +14,7 @@ export default function DetachedApp() {
   const [sid, setSid] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const closed = useRef(false);
+  useActivityPing();
 
   useEffect(() => {
     api
@@ -24,17 +26,13 @@ export default function DetachedApp() {
   useEffect(() => {
     if (!sid) return;
     const win = getCurrentWebviewWindow();
+    // The window closes itself through the backend (it has no window permissions).
     const un = win.onCloseRequested(async (event) => {
-      if (closed.current) {
-        // Session already ended: remove it so it does not come back as a dead tab.
-        await api.sessionClose(sid).catch(() => {});
-        return;
-      }
-      if (!(await ask("Disconnect this SSH session?", { ok: "Disconnect" }))) {
-        event.preventDefault();
-        return;
-      }
+      event.preventDefault();
+      if (!closed.current && !(await ask("Disconnect this SSH session?", { ok: "Disconnect" }))) return;
+      // (An ended session is removed too, so it does not come back as a dead tab.)
       await api.sessionClose(sid).catch(() => {});
+      await api.windowCloseSelf().catch(() => {});
     });
     return () => {
       un.then((f) => f());
@@ -52,7 +50,7 @@ export default function DetachedApp() {
         sessionId={sid}
         visible
         onClosed={() => (closed.current = true)}
-        onLocked={() => getCurrentWebviewWindow().destroy()}
+        onLocked={() => api.windowCloseSelf().catch(() => {})}
       />
     </div>
   );

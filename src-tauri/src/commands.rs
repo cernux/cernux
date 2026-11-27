@@ -116,7 +116,9 @@ pub async fn vault_reset(w: WebviewWindow, st: S<'_>, confirm: String) -> AppRes
 
 #[tauri::command]
 pub async fn activity(st: S<'_>) -> AppResult<()> {
-    st.require_unlocked()
+    st.require_unlocked()?;
+    st.touch();
+    Ok(())
 }
 
 // ------------------------------------------------------------------ state view
@@ -975,6 +977,7 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
         .map_err(AppError::Invalid)?;
     let client_id = trim(input.client_id).map(Sensitive::new);
     let client_secret = trim(input.client_secret).map(Sensitive::new);
+    let mut server_changed = false;
     let id = st
         .mutate(|s| {
             let id = match &input.id {
@@ -983,6 +986,7 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
                     if p.kind != inst_tmp.kind {
                         return Err(AppError::invalid("The type of a password manager cannot be changed."));
                     }
+                    server_changed = p.server_url != inst_tmp.server_url;
                     *p = ProviderInstance { id: id.clone(), ..inst_tmp.clone() };
                     id.clone()
                 }
@@ -993,6 +997,11 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
                 }
             };
             if inst_tmp.kind == ProviderKind::Bitwarden {
+                // A different server never receives the API key / master password stored for the
+                // previous one: they must be entered again.
+                if server_changed {
+                    s.provider_secrets.remove(&id);
+                }
                 let (old_id, old_sec, old_master) = match s.provider_secrets.get(&id) {
                     Some(ProviderSecret::Bitwarden { client_id, client_secret, master_password }) => {
                         (Some(client_id.clone()), Some(client_secret.clone()), master_password.clone())
@@ -1333,6 +1342,7 @@ pub async fn session_attach(w: WebviewWindow, st: S<'_>, session_id: String, on_
 pub async fn session_input(w: WebviewWindow, st: S<'_>, session_id: String, data: String) -> AppResult<()> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
+    st.touch(); // typing in a terminal is user activity
     if data.len() > 1024 * 1024 {
         return Err(AppError::invalid("Paste too large."));
     }
@@ -1375,11 +1385,28 @@ pub async fn window_detach(app: AppHandle, w: WebviewWindow, st: S<'_>, session_
         .inner_size(960.0, 600.0)
         .min_inner_size(400.0, 240.0)
         .build();
-    if res.is_err() {
-        st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
-        return Err(AppError::Other("Could not open a new window.".into()));
+    match res {
+        Err(_) => {
+            st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+            Err(AppError::Other("Could not open a new window.".into()))
+        }
+        // Locked while the window was being created: close it (the lock already ran).
+        Ok(win) if !st.is_unlocked() => {
+            let _ = win.destroy();
+            Err(AppError::Locked)
+        }
+        Ok(_) => Ok(()),
     }
-    Ok(())
+}
+
+/// A detached terminal / SFTP window closes itself (they have no window permissions of their
+/// own, so they can never close another window).
+#[tauri::command]
+pub async fn window_close_self(w: WebviewWindow) -> AppResult<()> {
+    if w.label() == MAIN {
+        return Err(AppError::Forbidden);
+    }
+    w.destroy().map_err(|_| AppError::Other("Could not close the window.".into()))
 }
 
 /// Called by a detached window to learn which session it shows.
@@ -1423,8 +1450,15 @@ pub struct PasswordCandidate {
 
 /// Entries that can be sent to a password prompt of this session: the login entry first, then
 /// entries found for the host in the allowed managers that already know it.
+#[derive(Serialize)]
+pub struct PasswordCandidates {
+    /// The password prompt currently shown (None: no prompt detected, sending will be refused).
+    prompt: Option<String>,
+    candidates: Vec<PasswordCandidate>,
+}
+
 #[tauri::command]
-pub async fn session_password_candidates(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<Vec<PasswordCandidate>> {
+pub async fn session_password_candidates(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<PasswordCandidates> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
     let s = st.sessions.get(&session_id)?;
@@ -1470,7 +1504,7 @@ pub async fn session_password_candidates(w: WebviewWindow, st: S<'_>, session_id
         }
     }
     out.sort_by_key(|c| !c.used_for_login);
-    Ok(out)
+    Ok(PasswordCandidates { prompt: crate::ssh::password_prompt_line(&s.tail(512)), candidates: out })
 }
 
 /// Send one entry's password to the password prompt shown in the terminal. Explicit user
@@ -1490,6 +1524,7 @@ pub async fn session_send_password(
 }
 
 pub(crate) async fn send_password_to_prompt(st: &AppState, session_id: &str, provider_id: &str, credential_ref: &str) -> AppResult<()> {
+    let epoch = st.epoch();
     let s = st.sessions.get(session_id)?;
     if !s.meta.allowed.iter().any(|p| p == provider_id) {
         return Err(AppError::invalid("This password manager is not allowed for this host."));
@@ -1500,6 +1535,10 @@ pub(crate) async fn send_password_to_prompt(st: &AppState, session_id: &str, pro
     let query = crate::providers::HostQuery { address: s.meta.address.clone(), port: s.meta.port };
     let p = st.provider(provider_id).await?;
     let r = p.resolve(credential_ref, &query).await.map_err(|e| AppError::Other(e.to_string()))?;
+    // The manager may take long (KeePassXC confirmation): never type after a lock.
+    if !st.is_unlocked() || st.epoch() != epoch {
+        return Err(AppError::Locked);
+    }
     // Re-check right before sending (the prompt may have gone while the manager answered).
     if !crate::ssh::looks_like_password_prompt(&s.tail(512)) {
         return Err(AppError::invalid("The password prompt is no longer shown: nothing was sent."));
@@ -1533,10 +1572,17 @@ fn open_sftp_window(app: &AppHandle, st: &AppState, sftp_id: &str, title: &str) 
         .inner_size(1100.0, 680.0)
         .min_inner_size(640.0, 360.0)
         .build()
-        .map(|_| ())
         .map_err(|_| {
             st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
             AppError::Other("Could not open the SFTP window.".into())
+        })
+        .and_then(|win| {
+            if st.is_unlocked() {
+                Ok(())
+            } else {
+                let _ = win.destroy();
+                Err(AppError::Locked)
+            }
         })
 }
 
@@ -1545,9 +1591,15 @@ fn open_sftp_window(app: &AppHandle, st: &AppState, sftp_id: &str, title: &str) 
 pub async fn sftp_from_session(app: AppHandle, w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
     main_only(&w)?;
     st.require_unlocked()?;
+    let epoch = st.epoch();
     let s = st.sessions.get(&session_id)?;
     let ch = s.open_channel().await?;
     let c = st.sftp.register(s.title.clone(), ch, None).await?;
+    if !st.is_unlocked() || st.epoch() != epoch {
+        // Locked while opening: do not leave an SFTP session behind.
+        st.sftp.close(&c.id).await;
+        return Err(AppError::Locked);
+    }
     open_sftp_window(&app, &st, &c.id, &c.title)
 }
 

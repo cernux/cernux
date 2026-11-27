@@ -166,13 +166,17 @@ export default function TerminalView(props: {
 /** Ctrl+Shift+P: the login entry first (Enter sends it), other entries found for this host after. */
 function PasswordChooser(props: { sessionId: string; onClose: () => void }) {
   const [list, setList] = useState<PasswordCandidate[] | null>(null);
+  const [promptLine, setPromptLine] = useState<string | null>(null);
   const [sel, setSel] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   useEffect(() => {
     api
       .sessionPasswordCandidates(props.sessionId)
-      .then(setList)
+      .then((r) => {
+        setList(r.candidates);
+        setPromptLine(r.prompt);
+      })
       .catch((e) => setErr(errorMessage(e)));
   }, [props.sessionId]);
   const send = async (c: PasswordCandidate | undefined) => {
@@ -197,6 +201,14 @@ function PasswordChooser(props: { sessionId: string; onClose: () => void }) {
   };
   return (
     <Modal title="Send a password to the terminal prompt" onClose={props.onClose}>
+      {list &&
+        (promptLine ? (
+          <p className="small">
+            Prompt: <code className="mono">{promptLine}</code>
+          </p>
+        ) : (
+          <p className="warn-text small">No password prompt is shown in the terminal right now: nothing would be sent.</p>
+        ))}
       <div className="pw-chooser" tabIndex={0} autoFocus ref={(el) => el?.focus()} onKeyDown={onKey}>
         {!list && !err && <p className="muted">Looking for entries for this host…</p>}
         {list && !list.length && <p className="muted">No entry found for this host in the allowed password managers.</p>}

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.1.22 — 2026-11-27
+* Build of 0.1.21 for all platforms (Linux packages and Windows installer); no code changes.
+
+## 0.1.21 — 2026-11-27
+Security fixes from an independent audit (#3):
+* **Inactivity auto-lock never fired since 0.1.17**: the source-file watcher's periodic reads
+  counted as user activity. Only real input (keys/clicks in any app window, typing in a terminal)
+  counts now. Test added.
+* Bitwarden/Vaultwarden: plain `http://` server URLs refused (except a server on this computer),
+  so the API key never crosses the network in cleartext; changing the server URL forgets the
+  stored API key and remembered master password (they are never sent to another server).
+* Ctrl+Shift+P: never types after the app was locked while the password manager answered; the
+  chooser shows the detected prompt line so you see where the password goes.
+* Detached terminal and SFTP windows lost all window permissions (they could close other windows
+  or send app events); they now close themselves through the backend.
+* Changing the master password now generates a new data key (old password + old file copy can no
+  longer decrypt newer files).
+* SFTP downloads on Windows refuse server file names the file system would reinterpret
+  (`name:stream`, reserved names like CON/NUL, trailing dots/spaces, `<>"|?*`).
+* Lock races: an SFTP session or detached window being opened while the app locks is closed.
+
 ## 0.1.20 — 2026-11-27
 * Fix: after unlocking (or re-attaching a detached terminal) the sidebar dot of a connected host
   was no longer green.

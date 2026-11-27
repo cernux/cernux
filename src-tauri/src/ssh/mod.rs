@@ -162,6 +162,12 @@ pub struct SessionMeta {
 /// "[sudo: ...] Password:", "Senha:"...). Used only as a safety gate for an explicit user
 /// action, never to trigger sending by itself.
 pub fn looks_like_password_prompt(tail: &[u8]) -> bool {
+    password_prompt_line(tail).is_some()
+}
+
+/// The password prompt shown on the last terminal line, if any (control characters removed), so
+/// the user sees where a password would go (e.g. "bob@other-host's password:").
+pub fn password_prompt_line(tail: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(tail);
     // Strip ANSI CSI/OSC sequences.
     let mut clean = String::with_capacity(text.len());
@@ -190,11 +196,15 @@ pub fn looks_like_password_prompt(tail: &[u8]) -> bool {
         }
         clean.push(c);
     }
-    let line = clean.rsplit(['\n', '\r']).find(|l| !l.trim().is_empty()).unwrap_or("").trim_end().to_lowercase();
+    let shown = clean.rsplit(['\n', '\r']).find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let line = shown.to_lowercase();
     if line.len() > 200 || !(line.ends_with(':') || line.ends_with('：')) {
-        return false;
+        return None;
     }
-    ["password", "passphrase", "senha", "palavra-passe", "contraseña", "mot de passe", "passwort", "kennwort"].iter().any(|k| line.contains(k))
+    ["password", "passphrase", "senha", "palavra-passe", "contraseña", "mot de passe", "passwort", "kennwort"]
+        .iter()
+        .any(|k| line.contains(k))
+        .then(|| shown.chars().filter(|c| !c.is_control()).collect())
 }
 
 pub struct Session {

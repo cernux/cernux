@@ -84,9 +84,11 @@ impl AppState {
         *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }
 
+    /// Authorization only. It does NOT count as user activity: background tasks (source-file
+    /// watcher...) go through here too and must never keep the app unlocked. User activity is
+    /// reported by the `activity` command and terminal input.
     pub fn require_unlocked(&self) -> AppResult<()> {
         if self.is_unlocked() {
-            self.touch();
             Ok(())
         } else {
             Err(AppError::Locked)
@@ -290,5 +292,27 @@ impl AppState {
             self.providers.write().await.insert(id.to_string(), p);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Background reads (source-file watcher) must not count as user activity, otherwise the
+    /// inactivity lock never fires.
+    #[tokio::test]
+    async fn background_reads_do_not_postpone_auto_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let st = AppState::new(d.path().to_path_buf());
+        st.create("state test master password".into()).await.unwrap();
+        let past = Instant::now() - Duration::from_secs(600);
+        *st.last_activity.lock().unwrap() = past;
+        st.read(|s| s.hosts.len()).await.unwrap();
+        st.mutate(|_| Ok(())).await.unwrap();
+        st.require_unlocked().unwrap();
+        assert_eq!(*st.last_activity.lock().unwrap(), past);
+        st.touch();
+        assert!(st.last_activity.lock().unwrap().elapsed() < Duration::from_secs(5));
     }
 }

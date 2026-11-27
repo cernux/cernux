@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errorMessage } from "../api";
 import { ask } from "./dialogs";
+import { useActivityPing } from "../activity";
 import { t } from "../i18n";
 import { compareAddress, filterHosts, hostBadge } from "../logic";
 import type { Host, Profile, SessionInfo, StateView, SyncReport } from "../types";
@@ -41,7 +42,6 @@ export default function MainView(props: { version: string }) {
   const [info, setInfo] = useState<SessionInfo | null>(null);
   const [sideWidth, setSideWidth] = useState(getSidebarWidth());
   const termArea = useRef<HTMLDivElement>(null);
-  const lastPing = useRef(0);
 
   const toast = useCallback((kind: Toast["kind"], text: string) => {
     const id = Date.now() + Math.random();
@@ -107,21 +107,7 @@ export default function MainView(props: { version: string }) {
   }, [reload, toast]);
 
   // Activity heartbeat for the backend inactivity lock (throttled).
-  useEffect(() => {
-    const ping = () => {
-      const now = Date.now();
-      if (now - lastPing.current > 30_000) {
-        lastPing.current = now;
-        api.activity().catch(() => {});
-      }
-    };
-    window.addEventListener("keydown", ping);
-    window.addEventListener("mousedown", ping);
-    return () => {
-      window.removeEventListener("keydown", ping);
-      window.removeEventListener("mousedown", ping);
-    };
-  }, []);
+  useActivityPing();
 
   useEffect(() => {
     const close = () => setMenu(null);
