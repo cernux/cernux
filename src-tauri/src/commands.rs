@@ -146,7 +146,17 @@ pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
     main_only(&w)?;
     st.read(|s| StateView {
         contexts: s.contexts.clone(),
-        inventories: s.inventories.clone(),
+        // The UI gets counts, not the address lists of source files.
+        inventories: s
+            .inventories
+            .iter()
+            .map(|i| {
+                let mut i = i.clone();
+                i.source_files.iter_mut().for_each(|f| f.addresses.clear());
+                i.kept.clear();
+                i
+            })
+            .collect(),
         hosts: s.hosts.clone(),
         profiles: s.profiles.clone(),
         providers: s
@@ -235,6 +245,7 @@ pub async fn context_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResul
 
 #[derive(Deserialize)]
 pub struct ImportMeta {
+    #[serde(default)]
     file_name: String,
     inventory_id: Option<String>,
     context_id: Option<String>,
@@ -285,17 +296,46 @@ pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>)
         return Err(AppError::invalid(format!("{file_name} is larger than the import limit ({} MiB).", limit / 1024 / 1024)));
     }
     let bytes = bytes.clone();
-    let is_tlp = file_name.to_ascii_lowercase().ends_with(".tlp");
-    let ex = tokio::task::spawn_blocking(move || -> Result<discovery::Extraction, discovery::DecodeError> {
-        // Bitvise .tlp profiles are an undocumented binary format: only readable strings are
-        // scanned (experimental); everything except IP addresses is discarded.
-        let text = zeroize::Zeroizing::new(if is_tlp { discovery::extract_strings(&bytes) } else { discovery::decode_text(&bytes)? });
-        Ok(discovery::extract(&text, 10_000))
+    let name = file_name.clone();
+    let ex = tokio::task::spawn_blocking(move || crate::sources::extract_bytes(&name, &bytes))
+        .await
+        .map_err(|_| AppError::Other("internal error".into()))?
+        .map_err(|e| AppError::invalid(format!("{file_name}: {e}")))?;
+    let _ = default_port;
+    // Pasted text / browser file: no path, so the addresses are "kept" in synced inventories.
+    apply_import(&st, meta, file_name, ex, None).await
+}
+
+/// Import one file by path: the file becomes a synced source of the inventory.
+#[tauri::command]
+pub async fn inventory_import_path(w: WebviewWindow, st: S<'_>, path: String, meta: ImportMeta) -> AppResult<ImportReport> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let path = clean_path(&path).ok_or_else(|| AppError::invalid("Invalid file path."))?;
+    let file_name = std::path::Path::new(&path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| AppError::invalid("Invalid file path."))?;
+    let file_name = clean_name(&file_name, "file name")?;
+    let limit = st.read(|s| s.settings.max_import_mib as usize * 1024 * 1024).await?;
+    let (p2, n2) = (path.clone(), file_name.clone());
+    let (ex, mtime, size) = tokio::task::spawn_blocking(move || {
+        let r = crate::sources::read_file(&p2, limit)?;
+        crate::sources::extract_bytes(&n2, &r.bytes).map(|ex| (ex, r.mtime, r.size)).map_err(|e| e.to_string())
     })
     .await
     .map_err(|_| AppError::Other("internal error".into()))?
     .map_err(|e| AppError::invalid(format!("{file_name}: {e}")))?;
+    apply_import(&st, meta, file_name, ex, Some((path, mtime, size))).await
+}
 
+async fn apply_import(
+    st: &AppState,
+    meta: ImportMeta,
+    file_name: String,
+    ex: discovery::Extraction,
+    source: Option<(String, u64, u64)>,
+) -> AppResult<ImportReport> {
     let inv_name = opt_name(meta.inventory_name.clone(), "inventory name")?;
     let new_ctx = opt_name(meta.new_context_name.clone(), "context name")?;
     st.mutate(move |s| {
@@ -328,46 +368,13 @@ pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>)
                     sources: vec![],
                     created_at: now,
                     updated_at: now,
+                    source_files: vec![],
+                    kept: vec![],
                 });
                 id
             }
         };
-        let (mut added, mut present) = (0, 0);
-        for addr in &ex.hosts {
-            // Same address already in this inventory (any port) or in the context at the default port.
-            let existing = s
-                .hosts
-                .iter()
-                .position(|h| h.context_id == context_id && h.address == *addr && h.inventory_ids.contains(&inventory_id))
-                .or_else(|| s.hosts.iter().position(|h| h.context_id == context_id && h.address == *addr && h.port == default_port));
-            match existing {
-                Some(i) => {
-                    let h = &mut s.hosts[i];
-                    if !h.inventory_ids.contains(&inventory_id) {
-                        h.inventory_ids.push(inventory_id.clone());
-                    }
-                    present += 1;
-                }
-                None => {
-                    s.hosts.push(Host {
-                        id: new_id(),
-                        context_id: context_id.clone(),
-                        address: addr.clone(),
-                        port: default_port,
-                        hostname: None,
-                        label: None,
-                        username: None,
-                        inventory_ids: vec![inventory_id.clone()],
-                        associations: vec![],
-                        preferred_reference: None,
-                        sudo: SudoConfig::default(),
-                        login_key: None,
-                        entry_title: None,
-                    });
-                    added += 1;
-                }
-            }
-        }
+        let (added, present) = crate::sources::add_hosts(s, &context_id, &inventory_id, &ex.hosts);
         let missing = if meta.replace {
             s.hosts
                 .iter()
@@ -381,7 +388,34 @@ pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>)
         if !inv.sources.contains(&file_name) {
             inv.sources.push(file_name.clone());
         }
+        match source {
+            Some((path, mtime, size)) => {
+                let f = SourceFile {
+                    id: new_id(),
+                    path: path.clone(),
+                    name: file_name.clone(),
+                    ip_count: ex.hosts.len(),
+                    addresses: ex.hosts.clone(),
+                    last_sync: now,
+                    mtime,
+                    size,
+                    error: None,
+                };
+                match inv.source_files.iter_mut().find(|x| x.path == path) {
+                    Some(x) => *x = SourceFile { id: x.id.clone(), ..f },
+                    None => inv.source_files.push(f),
+                }
+            }
+            None => {
+                for a in &ex.hosts {
+                    if !inv.kept.contains(a) {
+                        inv.kept.push(a.clone());
+                    }
+                }
+            }
+        }
         inv.updated_at = now;
+        crate::sources::recompute_missing(s, &inventory_id);
         Ok(ImportReport {
             inventory_id,
             context_id,
@@ -392,6 +426,55 @@ pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>)
             truncated: ex.truncated,
             missing,
         })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn source_sync(w: WebviewWindow, st: S<'_>, inventory_id: String, source_id: String) -> AppResult<crate::sources::SyncReport> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    crate::sources::sync_source(&st, &inventory_id, &source_id).await
+}
+
+/// Stop syncing a file. Its hosts stay (now "kept"); delete the inventory to remove them.
+#[tauri::command]
+pub async fn source_remove(w: WebviewWindow, st: S<'_>, inventory_id: String, source_id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        let inv = s.inventories.iter_mut().find(|i| i.id == inventory_id).ok_or_else(|| AppError::NotFound("inventory".into()))?;
+        if let Some(pos) = inv.source_files.iter().position(|f| f.id == source_id) {
+            let f = inv.source_files.remove(pos);
+            for a in f.addresses {
+                if !inv.kept.contains(&a) {
+                    inv.kept.push(a);
+                }
+            }
+        }
+        crate::sources::recompute_missing(s, &inventory_id);
+        Ok(())
+    })
+    .await
+}
+
+/// Review of hosts no longer in their source files: keep them (no longer flagged).
+#[tauri::command]
+pub async fn hosts_keep(w: WebviewWindow, st: S<'_>, host_ids: Vec<String>) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        let targets: Vec<(String, Vec<String>)> =
+            s.hosts.iter().filter(|h| host_ids.contains(&h.id)).map(|h| (h.address.clone(), h.inventory_ids.clone())).collect();
+        for (addr, invs) in targets {
+            for inv in s.inventories.iter_mut().filter(|i| invs.contains(&i.id)) {
+                if !inv.kept.contains(&addr) {
+                    inv.kept.push(addr.clone());
+                }
+            }
+        }
+        for h in s.hosts.iter_mut().filter(|h| host_ids.contains(&h.id)) {
+            h.missing = false;
+        }
+        Ok(())
     })
     .await
 }
@@ -440,6 +523,10 @@ pub async fn inventory_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppRes
     st.mutate(|s| {
         detach_hosts(s, &id, None);
         s.inventories.retain(|i| i.id != id);
+        // Manual connections placed in this list go back to "Manual connections".
+        for p in s.profiles.iter_mut().filter(|p| p.list_id.as_deref() == Some(id.as_str())) {
+            p.list_id = None;
+        }
         Ok(())
     })
     .await
@@ -1029,6 +1116,12 @@ pub struct ProfileInput {
     /// Absent = keep the stored value; null = forget.
     #[serde(default, deserialize_with = "double_option")]
     login_key: Option<Option<LoginKey>>,
+    /// Sidebar list (inventory id); None = "Manual connections".
+    #[serde(default)]
+    list_id: Option<String>,
+    /// Create a new list with this name and put the connection in it.
+    #[serde(default)]
+    new_list_name: Option<String>,
 }
 
 #[tauri::command]
@@ -1046,6 +1139,7 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
         return Err(AppError::invalid("Invalid port."));
     }
     let mut input = input;
+    let new_list_name = opt_name(input.new_list_name.take(), "list name")?;
     let login_key = match input.login_key.take() {
         Some(k) => Some(clean_login_key(k)?),
         None => None,
@@ -1079,10 +1173,52 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
                 return Err(AppError::invalid("Unknown password manager."));
             }
         }
+        // List: an existing inventory (the connection takes its context) or a new list.
+        let mut context_id = input.context_id.clone();
+        let list_id = if let Some(n) = &new_list_name {
+            let ctx = match &context_id {
+                Some(c) => c.clone(),
+                None => match s.contexts.iter().find(|c| c.name == "Default") {
+                    Some(c) => c.id.clone(),
+                    None => {
+                        let id = new_id();
+                        s.contexts.push(Context { id: id.clone(), name: "Default".into(), allowed_providers: None });
+                        id
+                    }
+                },
+            };
+            let id = match s.inventories.iter().find(|i| i.context_id == ctx && &i.name == n) {
+                Some(i) => i.id.clone(),
+                None => {
+                    let id = new_id();
+                    let now = now_secs();
+                    s.inventories.push(Inventory {
+                        id: id.clone(),
+                        context_id: ctx.clone(),
+                        name: n.clone(),
+                        sources: vec![],
+                        created_at: now,
+                        updated_at: now,
+                        source_files: vec![],
+                        kept: vec![],
+                    });
+                    id
+                }
+            };
+            context_id = Some(ctx);
+            Some(id)
+        } else if let Some(l) = &input.list_id {
+            let inv = s.inventories.iter().find(|i| &i.id == l).ok_or_else(|| AppError::NotFound("list".into()))?;
+            context_id = Some(inv.context_id.clone());
+            Some(l.clone())
+        } else {
+            None
+        };
         let p = Profile {
+            list_id,
             id: input.id.clone().unwrap_or_else(new_id),
             name,
-            context_id: input.context_id.clone(),
+            context_id,
             address,
             port: input.port,
             username,
@@ -1290,6 +1426,41 @@ pub fn on_window_destroyed(app: &AppHandle, label: &str) {
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn import_by_path_then_sync_adds_new_and_flags_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let app = AppState::new(d.path().join("data"));
+        app.create("source sync test master pw".into()).await.unwrap();
+        let file = d.path().join("hosts.ini");
+        std::fs::write(&file, "web1 10.20.0.1\nweb2 10.20.0.2\n").unwrap();
+        let meta = ImportMeta {
+            file_name: String::new(),
+            inventory_id: None,
+            context_id: None,
+            new_context_name: None,
+            inventory_name: None,
+            replace: false,
+        };
+        let path = file.to_string_lossy().to_string();
+        let limit = 1024 * 1024;
+        let r = crate::sources::read_file(&path, limit).unwrap();
+        let ex = crate::sources::extract_bytes("hosts.ini", &r.bytes).unwrap();
+        let rep = apply_import(&app, meta, "hosts.ini".into(), ex, Some((path.clone(), r.mtime, r.size))).await.unwrap();
+        assert_eq!(rep.added, 2);
+        let (inv, src) = app.read(|s| (s.inventories[0].id.clone(), s.inventories[0].source_files[0].id.clone())).await.unwrap();
+        // File changes: 10.20.0.2 removed, 10.20.0.3 added.
+        std::fs::write(&file, "web1 10.20.0.1\nweb3 10.20.0.3\n").unwrap();
+        let sync = crate::sources::sync_source(&app, &inv, &src).await.unwrap();
+        assert_eq!((sync.added, sync.missing, sync.ip_count), (1, 1, 2));
+        let missing: Vec<String> = app.read(|s| s.hosts.iter().filter(|h| h.missing).map(|h| h.address.clone()).collect()).await.unwrap();
+        assert_eq!(missing, vec!["10.20.0.2".to_string()], "removed host is flagged, not deleted");
+        // File deleted: error recorded, hosts untouched.
+        std::fs::remove_file(&file).unwrap();
+        let sync = crate::sources::sync_source(&app, &inv, &src).await.unwrap();
+        assert_eq!(sync.error.as_deref(), Some("file not found"));
+        assert_eq!(app.read(|s| s.hosts.len()).await.unwrap(), 3);
+    }
+
     #[test]
     fn percent_decoding() {
         assert_eq!(percent_decode("%7B%22a%22%3A1%7D").unwrap(), "{\"a\":1}");
@@ -1314,6 +1485,7 @@ mod tests {
             sudo: SudoConfig::default(),
             login_key: None,
             entry_title: None,
+            missing: false,
         };
         s.hosts.push(mk("a", &["i1"]));
         s.hosts.push(mk("bb", &["i1", "i2"]));

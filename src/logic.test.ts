@@ -15,6 +15,7 @@ const host = (over: Partial<Host>): Host => ({
   sudo: { enabled: false, source: { type: "same_password" } },
   login_key: null,
   entry_title: null,
+  missing: false,
   ...over,
 });
 
@@ -51,7 +52,7 @@ describe("passwordStrength", () => {
 describe("filterHosts", () => {
   it("matches ip, hostname and inventory name", () => {
     const hosts = [host({ id: "a", address: "10.0.0.11" }), host({ id: "b", address: "192.0.2.5", hostname: "db01" })];
-    const inv = [{ id: "i1", context_id: "c", name: "Cliente-A", sources: [], created_at: 0, updated_at: 0 }];
+    const inv = [{ id: "i1", context_id: "c", name: "Cliente-A", sources: [], created_at: 0, updated_at: 0, source_files: [] }];
     expect(filterHosts(hosts, inv, "0.0.11").map((h) => h.id)).toEqual(["a"]);
     expect(filterHosts(hosts, inv, "DB01").map((h) => h.id)).toEqual(["b"]);
     expect(filterHosts(hosts, inv, "cliente-a").length).toBe(2);
@@ -81,6 +82,7 @@ describe("hostBadge", () => {
   it("reflects association state", () => {
     expect(hostBadge(host({}), false)).toBe("never");
     expect(hostBadge(host({}), true)).toBe("connected");
+    expect(hostBadge(host({ missing: true }), false)).toBe("missing");
     expect(
       hostBadge(host({ associations: [{ provider_instance_id: "p", credential_ref: "r", status: "stale", last_verified_at: null }] }), false),
     ).toBe("error");
@@ -106,6 +108,7 @@ describe("rememberedCredential", () => {
       auth: { type: "provider_ref" as const, provider_id: "bw", credential_ref: "i1" },
       sudo: { enabled: false, source: { type: "same_password" as const } },
       login_key: null,
+      list_id: null,
     };
     expect(rememberedCredential("auto", undefined, p)).toEqual({ provider_id: "bw", credential_ref: "i1" });
     expect(rememberedCredential("auto", undefined, { ...p, auth: { type: "search" } })).toBeNull();

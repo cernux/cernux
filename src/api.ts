@@ -6,6 +6,7 @@ import type {
   ConnectRequest,
   ConnectResponse,
   ImportReport,
+  SyncReport,
   LoginKey,
   ProfileAuth,
   ProviderKind,
@@ -62,6 +63,19 @@ export const api = {
     invoke<ImportReport>("inventory_import", bytes, {
       headers: { "x-import-meta": encodeURIComponent(JSON.stringify(meta)) },
     }),
+  importPath: (
+    path: string,
+    meta: {
+      inventory_id?: string | null;
+      context_id?: string | null;
+      new_context_name?: string | null;
+      inventory_name?: string | null;
+      replace?: boolean;
+    },
+  ) => invoke<ImportReport>("inventory_import_path", { path, meta: { file_name: "", ...meta } }),
+  sourceSync: (inventoryId: string, sourceId: string) => invoke<SyncReport>("source_sync", { inventoryId, sourceId }),
+  sourceRemove: (inventoryId: string, sourceId: string) => invoke<void>("source_remove", { inventoryId, sourceId }),
+  hostsKeep: (hostIds: string[]) => invoke<void>("hosts_keep", { hostIds }),
   inventoryRename: (id: string, name: string) => invoke<void>("inventory_rename", { id, name }),
   inventoryDelete: (id: string) => invoke<void>("inventory_delete", { id }),
   inventoryRemoveHosts: (inventoryId: string, hostIds: string[]) =>
@@ -121,6 +135,8 @@ export const api = {
     sudo: SudoConfig;
     /** undefined = keep, null = forget */
     login_key?: LoginKey | null;
+    list_id?: string | null;
+    new_list_name?: string | null;
   }) => invoke<string>("profile_save", { input }),
   profileDuplicate: (id: string) => invoke<string>("profile_duplicate", { id }),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),

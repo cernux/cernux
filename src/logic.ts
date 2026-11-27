@@ -35,10 +35,11 @@ export function passwordStrength(pw: string): { score: number; label: string } {
   return { score, label: ["very weak", "weak", "fair", "strong", "very strong"][score] };
 }
 
-export type HostBadge = "never" | "associated" | "error" | "connected";
+export type HostBadge = "never" | "associated" | "error" | "connected" | "missing";
 
 export function hostBadge(h: Host, connected: boolean): HostBadge {
   if (connected) return "connected";
+  if (h.missing) return "missing";
   if (h.associations.some((a) => a.status === "confirmed" || a.status === "found")) return "associated";
   if (h.associations.some((a) => a.status === "stale" || a.status === "not_matching" || a.status === "provider_removed"))
     return "error";
