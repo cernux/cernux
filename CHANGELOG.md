@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.13 — 2026-11-27
+* Fix: encrypted PKCS#8 keys (`BEGIN ENCRYPTED PRIVATE KEY`) using PBKDF2-HMAC-SHA1 and/or 3DES —
+  a common legacy format that ssh-keygen accepts — were reported as "wrong passphrase". Now
+  decrypted (read-only support via pkcs5 `sha1-insecure`/`3des`). PKCS#12-PBE/PBES1-encrypted keys
+  are reported as unsupported (convert with `ssh-keygen -p -f <key>`).
+
 ## 0.1.12 — 2026-11-27
 * Key passphrases with accents typed in a Windows console may have been stored in the console code
   page: the passphrase is now also tried in Windows-1252 and CP850/858 (locally). Key files with a

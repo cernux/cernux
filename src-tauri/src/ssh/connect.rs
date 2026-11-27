@@ -742,10 +742,36 @@ fn decode_key(content: &str, pass: &str) -> Result<russh::keys::PrivateKey, KeyD
             }
         }
     }
+    if let Some(scheme) = pkcs8_unsupported_scheme(content) {
+        return Err(KeyDecodeError::Unsupported(scheme));
+    }
     match unsupported {
         Some(u) => Err(KeyDecodeError::Unsupported(u)),
         None => Err(KeyDecodeError::Wrong),
     }
+}
+
+/// Encrypted PKCS#8 keys using PKCS#12 PBE or PBES1 (e.g. `openssl pkcs8 -v1 PBE-SHA1-3DES`)
+/// cannot be decrypted by the maintained libraries: report it instead of "wrong passphrase".
+fn pkcs8_unsupported_scheme(content: &str) -> Option<String> {
+    use base64::Engine;
+    if !content.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
+        return None;
+    }
+    let body: String = content.lines().filter(|l| !l.starts_with("-----")).map(str::trim).collect();
+    let der = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
+    let head = &der[..der.len().min(64)];
+    let has = |p: &[u8]| head.windows(p.len()).any(|w| w == p);
+    // OID arcs 1.2.840.113549.1.12.1.x (PKCS#12 PBE) and 1.2.840.113549.1.5.{1..11} (PBES1).
+    if has(&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x0C, 0x01]) {
+        return Some("PKCS#8 key encrypted with a PKCS#12 algorithm (e.g. PBE-SHA1-3DES), which is not supported".into());
+    }
+    if let Some(p) = head.windows(8).position(|w| w == [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x05]) {
+        if head.get(p + 8).is_some_and(|&b| b != 0x0D && b != 0x0C) {
+            return Some("PKCS#8 key encrypted with legacy PBES1, which is not supported".into());
+        }
+    }
+    None
 }
 
 /// Non-secret description of an encrypted key, for error messages.
@@ -880,6 +906,24 @@ pub fn key_looks_encrypted(content: &str, err: &russh::keys::Error) -> bool {
 #[cfg(test)]
 mod key_tests {
     use super::key_looks_encrypted;
+
+    #[test]
+    fn pkcs8_legacy_schemes_reported_as_unsupported() {
+        use base64::Engine;
+        let pem = |oid_tail: &[u8]| {
+            let mut der = vec![0x30, 0x40, 0x30, 0x20, 0x30, 0x1a, 0x06, 0x0a, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01];
+            der.extend_from_slice(oid_tail);
+            der.resize(80, 0);
+            format!(
+                "-----BEGIN ENCRYPTED PRIVATE KEY-----\n{}\n-----END ENCRYPTED PRIVATE KEY-----\n",
+                base64::engine::general_purpose::STANDARD.encode(der)
+            )
+        };
+        assert!(super::pkcs8_unsupported_scheme(&pem(&[0x0C, 0x01, 0x03])).unwrap().contains("PKCS#12"));
+        assert!(super::pkcs8_unsupported_scheme(&pem(&[0x05, 0x03])).unwrap().contains("PBES1"));
+        assert!(super::pkcs8_unsupported_scheme(&pem(&[0x05, 0x0D])).is_none(), "PBES2 is supported");
+        assert!(super::pkcs8_unsupported_scheme("-----BEGIN OPENSSH PRIVATE KEY-----").is_none());
+    }
 
     #[test]
     fn detects_encrypted_key_formats() {
@@ -1230,4 +1274,5 @@ async fn run_sudo(
     session.release_hold(None, b"", unlocked());
     drop(same_password);
 }
+
 

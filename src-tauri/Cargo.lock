@@ -3689,9 +3689,11 @@ dependencies = [
  "aes-gcm",
  "cbc 0.2.1",
  "der",
+ "des 0.9.0",
  "pbkdf2",
  "rand_core 0.10.1",
  "scrypt",
+ "sha1",
  "sha2 0.11.2",
  "spki",
 ]
@@ -4862,7 +4864,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-client"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "aes 0.8.4",
  "argon2 0.5.3",
@@ -4876,6 +4878,7 @@ dependencies = [
  "hkdf 0.12.4",
  "libc",
  "md-5",
+ "pkcs5",
  "rand 0.8.8",
  "russh",
  "serde",

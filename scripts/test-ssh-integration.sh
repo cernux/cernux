@@ -19,7 +19,13 @@ openssl genrsa -des3 -traditional -passout pass:key-pass-123 -out "$IT/rsa_pem_d
 openssl genrsa -aes128 -traditional -passout pass:key-pass-123 -out "$IT/rsa_pem_aes128" 2048 2>/dev/null
 openssl ecparam -name prime256v1 -genkey -noout | openssl ec -aes256 -passout pass:key-pass-123 -out "$IT/ec_pem_aes256" 2>/dev/null
 chmod 600 "$IT"/*_pem_*
-for k in rsa_pem_aes256 rsa_pem_des3 ec_pem_aes256; do ssh-keygen -y -P key-pass-123 -f "$IT/$k" >> "$IT/keys/alice.pub"; done
+# Encrypted PKCS#8 ed25519 with legacy PBKDF2-HMAC-SHA1 (AES-256 and 3DES).
+openssl genpkey -algorithm ed25519 -out "$IT/ed_plain.pem" 2>/dev/null
+openssl pkcs8 -topk8 -v2 aes-256-cbc -v2prf hmacWithSHA1 -in "$IT/ed_plain.pem" -passout pass:key-pass-123 -out "$IT/ed_pkcs8_sha1_aes"
+openssl pkcs8 -topk8 -v2 des3 -v2prf hmacWithSHA1 -in "$IT/ed_plain.pem" -passout pass:key-pass-123 -out "$IT/ed_pkcs8_sha1_des3"
+rm -f "$IT/ed_plain.pem"
+chmod 600 "$IT"/ed_pkcs8_*
+for k in rsa_pem_aes256 rsa_pem_des3 ec_pem_aes256 ed_pkcs8_sha1_aes; do ssh-keygen -y -P key-pass-123 -f "$IT/$k" >> "$IT/keys/alice.pub"; done
 OWNER="$(stat -c %u "$ROOT"):$(stat -c %g "$ROOT")"
 [ "$(id -u)" = 0 ] && chown -R "$OWNER" "$IT"
 docker build -q --network host -t sshclient-it-sshd "$ROOT/tests/sshd" >/dev/null
