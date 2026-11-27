@@ -142,6 +142,7 @@ pub fn remote_join(dir: &str, name: &str) -> String {
     }
 }
 
+#[cfg(test)]
 fn remote_parent(path: &str) -> String {
     let t = path.trim_end_matches('/');
     match t.rfind('/') {

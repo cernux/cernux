@@ -203,6 +203,29 @@ try {
     await keys(ESC);
   });
 
+  await step("closing a tab disconnects without asking", async () => {
+    const n = (await find(".tabs .tab")).length;
+    await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
+    await waitFor(async () => (await find(".tabs .tab")).length === n - 1, "tab closed");
+    assert.equal((await find(".modal")).length, 0, "no confirmation dialog");
+  });
+
+  await step("rename a context", async () => {
+    await click((await find('.side-actions button[aria-label="Settings"]'))[0]);
+    await clickText(".modal button", "Contexts");
+    await clickText(".modal button", "New context");
+    const first = await waitFor(async () => (await find(".modal-backdrop:last-child input"))[0], "new context dialog");
+    await type(first, "Client A" + ENTER);
+    await waitFor(async () => (await js(`return document.querySelector(".ctx-name")?.textContent`)) === "Client A", "context created");
+    const before = "Client A";
+    await click((await waitFor(() => find('button[aria-label="Rename context"]').then((x) => x[0]), "rename button")));
+    const input = await waitFor(async () => (await find(".modal-backdrop:last-child input"))[0], "name dialog");
+    await wd("POST", s(`/element/${input}/clear`), {});
+    await type(input, "Client E2E" + ENTER);
+    await waitFor(async () => (await js(`return document.querySelector(".ctx-name")?.textContent`)) === "Client E2E", `renamed from ${before}`);
+    await keys(ESC);
+  });
+
   await step("removing asks for confirmation (in-app dialog) and Cancel keeps it", async () => {
     await js(
       `const h=[...document.querySelectorAll(".sidebar .host")].find(x=>x.textContent.includes("test-srv")); const r=h.getBoundingClientRect(); h.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:r.x+10,clientY:r.y+10}));`,

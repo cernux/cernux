@@ -45,6 +45,9 @@ Honest list of what is not done or not verified. Please read before relying on t
   displayed in the chooser — check it (e.g. a nested `ssh` asking for another server's password).
 * Files downloaded with SFTP do not get the Windows "downloaded from the Internet" mark
   (Mark-of-the-Web).
+* Tray icon on Linux uses AppIndicator (libayatana-appindicator, a package dependency). GNOME
+  shows it only with the "AppIndicator and KStatusNotifierItem Support" extension (installed by
+  default on Ubuntu); without it, open the hidden window by launching SSH Client again.
 * Bitwarden/Vaultwarden must use https:// (plain http only for a server on the same computer).
 
 ## Functionality

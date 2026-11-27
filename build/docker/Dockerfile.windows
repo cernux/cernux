@@ -4,8 +4,11 @@
 FROM rust:1-trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
+# libayatana-appindicator3-dev: tauri-cli checks for it on the (Linux) host when the tray is used,
+# even when cross-compiling for Windows.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       nsis lld llvm clang curl ca-certificates xz-utils file \
+      libayatana-appindicator3-dev \
     && rm -rf /var/lib/apt/lists/* && makensis -VERSION
 
 ARG NODE_VERSION=24.22.3

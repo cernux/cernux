@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.1.26 — 2026-11-27
+* Closing the main window keeps SSH Client running in the system tray / menu bar (sessions and
+  terminal/SFTP windows stay open). Tray menu (right click): Open SSH Client, Lock now, Quit
+  (closes all sessions). Left click (Windows/macOS) or launching the app again opens the window.
+* Closing a tab or a detached terminal window disconnects immediately (no confirmation).
+* Contexts can be renamed with an explicit Rename button (Settings > Contexts).
+* GUI tests: tab close without confirmation, create + rename a context (12 steps).
+* Windows build image: libayatana-appindicator3-dev added (tray icon support check).
+
+## 0.1.25 — 2026-11-27
+* Linux build only; the Windows cross-build failed (tauri-cli looks for the appindicator library
+  on the build host). Not released: see 0.1.26.
+
 ## 0.1.24 — 2026-11-27
 * Terminal: search the scrollback with Ctrl+Shift+F (Enter / Shift+Enter, Esc); terminal font
   size in Settings > General > Appearance.

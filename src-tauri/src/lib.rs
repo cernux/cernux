@@ -15,17 +15,62 @@ mod ssh;
 mod state;
 mod vault;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager};
+
+/// True when the tray icon exists: closing the main window then only hides it.
+static TRAY: AtomicBool = AtomicBool::new(false);
+
+/// Bring the main window back (tray, second launch, macOS dock click).
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// System tray / menu bar icon. Right click: menu; left click (Windows/macOS): open the window.
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Open SSH Client", true, None::<&str>)?;
+    let lock = MenuItem::with_id(app, "lock", "Lock now", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit (closes all sessions)", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &lock, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let mut b = TrayIconBuilder::with_id("main")
+        .tooltip("SSH Client")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "show" => show_main(app),
+            "lock" => {
+                let st = app.state::<Arc<state::AppState>>().inner().clone();
+                tauri::async_runtime::spawn(async move { st.lock("manual").await });
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    b.build(app)?;
+    Ok(())
+}
 
 pub fn run() {
     tauri::Builder::default()
         // A second instance would race on the vault file: focus the first one instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_focus();
-            }
+            // Launching the app again shows the (possibly hidden) main window.
+            show_main(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -39,9 +84,19 @@ pub fn run() {
             st.spawn_auto_lock();
             sources::spawn_watcher(st.clone());
             app.manage(st);
+            // Without a tray (e.g. no indicator support), closing the main window quits.
+            TRAY.store(build_tray(app).is_ok(), Ordering::SeqCst);
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Main window X: keep running in the tray (sessions and terminal windows stay open).
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" && TRAY.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                return;
+            }
             if let tauri::WindowEvent::Destroyed = event {
                 if window.label() == "main" {
                     // Closing the main window quits the app (sessions end, keys wiped).
@@ -119,6 +174,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building SSH Client")
         .run(|app, event| {
+            // macOS: clicking the Dock icon brings the window back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main(app);
+            }
+            // Last window closed while in the tray: keep running.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                if code.is_none() && TRAY.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
             if let tauri::RunEvent::Exit = event {
                 let st = app.state::<Arc<state::AppState>>().inner().clone();
                 tauri::async_runtime::block_on(async move {
