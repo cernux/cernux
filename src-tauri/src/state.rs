@@ -208,7 +208,7 @@ impl AppState {
             let labels: Vec<String> = self.detached.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
             for l in labels {
                 if let Some(w) = app.get_webview_window(&l) {
-                    let _ = w.close();
+                    let _ = w.destroy();
                 }
             }
             if was_unlocked {

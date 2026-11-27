@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api } from "../api";
+import { terminalTheme } from "../prefs";
 
 /**
  * Terminal view attached to a backend-owned session.
@@ -30,8 +31,12 @@ export default function TerminalView(props: {
       allowProposedApi: false,
       linkHandler: { activate: () => {} },
       rightClickSelectsWord: false,
-      theme: { background: "#0d1117", foreground: "#d1d7e0", cursor: "#6cb6ff", selectionBackground: "#2d4f7c" },
+      theme: terminalTheme(),
     });
+    const onTheme = () => {
+      term.options.theme = terminalTheme();
+    };
+    window.addEventListener("ui-theme", onTheme);
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current!);
@@ -39,6 +44,8 @@ export default function TerminalView(props: {
     fitRef.current = fit;
 
     term.attachCustomKeyEventHandler((e) => {
+      // Ctrl +/-/0 scale the app (handled by the window listener): never sent to the server.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && ["+", "=", "-", "0"].includes(e.key)) return false;
       if (e.type !== "keydown" || !e.ctrlKey || !e.shiftKey) return true;
       if (e.code === "KeyC") {
         const sel = term.getSelection();
@@ -106,6 +113,7 @@ export default function TerminalView(props: {
     const hostEl = host.current!;
     return () => {
       ro.disconnect();
+      window.removeEventListener("ui-theme", onTheme);
       window.clearTimeout(copyTimer);
       onSel.dispose();
       hostEl.removeEventListener("contextmenu", onContext);
