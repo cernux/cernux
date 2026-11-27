@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getTheme, getZoom, setTheme, setZoom, THEMES, ThemeName, ZOOM_MAX, ZOOM_MIN } from "../prefs";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
+import { ask, askText } from "./dialogs";
 import { passwordStrength } from "../logic";
 import type { ProviderKind, ProviderView, Settings, StateView } from "../types";
 import { Field, Modal, SecretInput, StateBadge } from "./ui";
@@ -106,7 +107,7 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
                   {p.paired_databases > 0 && (
                     <button
                       onClick={async () => {
-                        if (!confirm("Forget all pairings with this KeePass instance? (Also remove them inside KeePass.)")) return;
+                        if (!(await ask("Forget all pairings with this KeePass instance? (Also remove them inside KeePass.)", { ok: "Forget", danger: true }))) return;
                         await api.providerForgetPairing(p.id).catch((e) => props.toast("error", errorMessage(e)));
                         props.reload();
                       }}
@@ -134,7 +135,7 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
               <button
                 className="danger"
                 onClick={async () => {
-                  if (!confirm(`Remove ${p.name}? Hosts associated with it will need a new association.`)) return;
+                  if (!(await ask(`Remove ${p.name}? Hosts associated with it will need a new association.`, { ok: "Remove", danger: true }))) return;
                   await api.providerDelete(p.id).catch((e) => props.toast("error", errorMessage(e)));
                   props.reload();
                 }}
@@ -370,8 +371,8 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
                   <button
                     className="icon"
                     title="Delete inventory"
-                    onClick={() => {
-                      if (confirm(`Delete inventory ${i.name}? Hosts only in this inventory are removed.`))
+                    onClick={async () => {
+                      if (await ask(`Delete inventory ${i.name}? Hosts only in this inventory are removed.`, { ok: "Delete", danger: true }))
                         api
                           .inventoryDelete(i.id)
                           .then(props.reload)
@@ -387,7 +388,7 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
       ))}
       <button
         onClick={async () => {
-          const n = prompt("Context name");
+          const n = await askText("New context name");
           if (n) await api.contextCreate(n).then(props.reload).catch((e) => props.toast("error", errorMessage(e)));
         }}
       >
@@ -453,8 +454,8 @@ function SourceFiles(props: { state: StateView; reload: () => void; toast: Toast
                 </button>
                 <button
                   className="danger"
-                  onClick={() => {
-                    if (confirm(`Stop syncing ${f.name}? Its hosts stay in "${inv.name}".`)) act(() => api.sourceRemove(inv.id, f.id));
+                  onClick={async () => {
+                    if (await ask(`Stop syncing ${f.name}? Its hosts stay in "${inv.name}".`, { ok: "Stop syncing" })) act(() => api.sourceRemove(inv.id, f.id));
                   }}
                 >
                   Remove
@@ -618,8 +619,8 @@ function KnownHosts(props: { state: StateView; reload: () => void; toast: ToastF
               <td>
                 <button
                   className="danger"
-                  onClick={() => {
-                    if (confirm(`Forget the key of ${k.host}:${k.port}?`))
+                  onClick={async () => {
+                    if (await ask(`Forget the key of ${k.host}:${k.port}?`, { ok: "Forget", danger: true }))
                       api
                         .knownHostRemove(k.scope, k.host, k.port)
                         .then(props.reload)

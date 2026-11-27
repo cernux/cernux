@@ -63,6 +63,17 @@ pub struct ConnectRequest {
     pub sudo: Option<SudoSource>,
     pub cols: u32,
     pub rows: u32,
+    /// "shell" (default) or "sftp" (file transfer window, no terminal, no sudo).
+    #[serde(default)]
+    pub purpose: Purpose,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    #[default]
+    Shell,
+    Sftp,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -99,6 +110,8 @@ pub enum ConnectEvent {
     /// Key-only server and several keys available: choose once (remembered for the host).
     ChooseLoginKey { request_id: String, keys: Vec<String> },
     Connected { session_id: String, title: String, summary: super::ConnSummary },
+    /// SFTP connection ready (purpose "sftp").
+    SftpReady { sftp_id: String, title: String },
     /// `credential_status`: "gone" | "not_matching" lets the UI offer a new search.
     Failed { message: String, credential_status: Option<String> },
     Sudo { status: SudoStatus, message: String },
@@ -666,6 +679,17 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     }
     ctx.alive().map_err(fail)?;
 
+    // ---- 4a. SFTP only: no terminal, no sudo.
+    if req.purpose == Purpose::Sftp {
+        ctx.emit(ConnectEvent::Stage { stage: "opening_sftp".into() });
+        let channel = handle.channel_open_session().await.map_err(|e| (format!("Could not open a channel: {e}"), None))?;
+        let title = format!("{}@{}", username, plan.title);
+        let c = app.sftp.register(title.clone(), channel, Some(handle)).await.map_err(fail)?;
+        ctx.emit(ConnectEvent::SftpReady { sftp_id: c.id.clone(), title });
+        drop(password);
+        return Ok(());
+    }
+
     // ---- 4. PTY + shell
     ctx.emit(ConnectEvent::Stage { stage: "opening_shell".into() });
     let channel = handle.channel_open_session().await.map_err(|e| (format!("Could not open a session: {e}"), None))?;
@@ -686,7 +710,27 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         sudo: None,
         connected_at: now_secs(),
     };
-    let session = app.sessions.register(title.clone(), summary, handle, read, write);
+    // Entries usable with Ctrl+Shift+P: the login entry first, then those known for the host.
+    let mut refs: Vec<CredentialRef> = Vec::new();
+    match &plan.credential {
+        CredentialChoice::ProviderRef { provider_id, credential_ref } => {
+            refs.push(CredentialRef { provider_id: provider_id.clone(), credential_ref: credential_ref.clone() })
+        }
+        CredentialChoice::KeyFile { entry: Some(e), .. } => refs.push(e.clone()),
+        _ => {}
+    }
+    for r in &plan.known_refs {
+        if !refs.contains(r) {
+            refs.push(r.clone());
+        }
+    }
+    let subject = match (&plan.host_id, &plan.profile_id) {
+        (Some(h), _) => h.clone(),
+        (None, Some(p)) => format!("p:{p}"),
+        _ => String::new(),
+    };
+    let meta = super::SessionMeta { address: plan.address.clone(), port: plan.port, refs, allowed: plan.allowed.clone(), subject };
+    let session = app.sessions.register(title.clone(), summary, meta, handle, read, write);
     ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title, summary: session.summary() });
     let _ = plan.context_id;
 

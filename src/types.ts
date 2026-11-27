@@ -236,6 +236,8 @@ export interface ConnectRequest {
   sudo: SudoSource | null;
   cols: number;
   rows: number;
+  /** "sftp": open an SFTP session instead of a terminal (default "shell"). */
+  purpose?: "shell" | "sftp";
 }
 
 export type InputKind = "username" | "password" | "key_passphrase" | "sudo_password";
@@ -270,6 +272,7 @@ export type ConnectEvent =
   | { type: "choose_agent_identity"; request_id: string; identities: AgentIdentityView[] }
   | { type: "choose_login_key"; request_id: string; keys: string[] }
   | { type: "connected"; session_id: string; title: string; summary: ConnSummary }
+  | { type: "sftp_ready"; sftp_id: string; title: string }
   | { type: "failed"; message: string; credential_status: string | null }
   | { type: "sudo"; status: SudoStatus; message: string }
   | { type: "passphrase_from_vault"; provider_id: string; credential_ref: string }
@@ -301,4 +304,40 @@ export interface SessionInfo {
   closed: boolean;
   window: string | null;
   summary: ConnSummary;
+  /** Sidebar item: host id, or "p:" + manual connection id. */
+  subject: string;
 }
+
+export interface PasswordCandidate {
+  provider_id: string;
+  credential_ref: string;
+  title: string;
+  username: string | null;
+  used_for_login: boolean;
+}
+
+export interface SftpEntry {
+  name: string;
+  is_dir: boolean;
+  is_link: boolean;
+  size: number;
+  mtime: number;
+}
+
+export interface SftpListing {
+  path: string;
+  entries: SftpEntry[];
+}
+
+export interface SftpWindowInfo {
+  sftp_id: string;
+  title: string;
+  remote_home: string;
+  local_home: string;
+}
+
+export type TransferEvent =
+  | { type: "progress"; file: string; done: number; total: number; files_done: number }
+  | { type: "skipped"; name: string; reason: string }
+  | { type: "finished"; files: number; bytes: number }
+  | { type: "failed"; message: string };

@@ -9,6 +9,7 @@ mod error;
 mod model;
 mod providers;
 mod secret;
+mod sftp;
 mod sources;
 mod ssh;
 mod state;
@@ -99,6 +100,18 @@ pub fn run() {
             commands::window_detach,
             commands::window_session,
             commands::window_reattach,
+            commands::session_password_candidates,
+            commands::session_send_password,
+            commands::sftp_from_session,
+            commands::sftp_open_window,
+            commands::sftp_window_info,
+            commands::sftp_list_remote,
+            commands::sftp_list_local,
+            commands::sftp_mkdir,
+            commands::sftp_rename,
+            commands::sftp_remove,
+            commands::sftp_upload,
+            commands::sftp_download,
         ])
         .build(tauri::generate_context!())
         .expect("error while building SSH Client")

@@ -1,6 +1,6 @@
 [package]
 name = "ssh-client"
-version = "0.1.17"
+version = "0.1.20"
 description = "Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
 authors = ["SSH Client contributors"]
 license = "Apache-2.0"
@@ -50,6 +50,8 @@ ssh-cipher = { version = "0.3", features = ["tdes"] }
 
 # SSH: pure-Rust client, ring backend (portable cross-compilation, no cmake/nasm).
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+# SFTP client over an SSH channel (same author ecosystem; Apache-2.0).
+russh-sftp = "4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

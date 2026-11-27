@@ -1410,9 +1410,276 @@ pub async fn window_reattach(app: AppHandle, w: WebviewWindow, st: S<'_>) -> App
     Ok(())
 }
 
+// ------------------------------------------------------------------ password on request (Ctrl+Shift+P)
+
+#[derive(Serialize)]
+pub struct PasswordCandidate {
+    provider_id: String,
+    credential_ref: String,
+    title: String,
+    username: Option<String>,
+    used_for_login: bool,
+}
+
+/// Entries that can be sent to a password prompt of this session: the login entry first, then
+/// entries found for the host in the allowed managers that already know it.
+#[tauri::command]
+pub async fn session_password_candidates(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<Vec<PasswordCandidate>> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    let s = st.sessions.get(&session_id)?;
+    let meta = s.meta.clone();
+    let query = crate::providers::HostQuery { address: meta.address.clone(), port: meta.port };
+    let mut out: Vec<PasswordCandidate> = Vec::new();
+    let mut providers: Vec<String> = Vec::new();
+    // Managers already used for this host first, then the other managers allowed for it.
+    for pid in meta.refs.iter().map(|r| &r.provider_id).chain(meta.allowed.iter()) {
+        if meta.allowed.contains(pid) && !providers.contains(pid) {
+            providers.push(pid.clone());
+        }
+    }
+    for pid in providers {
+        let Ok(p) = st.provider(&pid).await else { continue };
+        let res = tokio::time::timeout(std::time::Duration::from_secs(60), p.search(&query)).await;
+        if let Ok(o) = res {
+            for c in o.candidates {
+                let r = CredentialRef { provider_id: pid.clone(), credential_ref: c.credential_ref.clone() };
+                out.push(PasswordCandidate {
+                    used_for_login: meta.refs.first() == Some(&r),
+                    provider_id: pid.clone(),
+                    credential_ref: c.credential_ref,
+                    title: c.title,
+                    username: c.username,
+                });
+            }
+        }
+    }
+    // The login entry is offered even if the search could not list it.
+    if let Some(first) = meta.refs.first() {
+        if meta.allowed.contains(&first.provider_id) && !out.iter().any(|c| c.provider_id == first.provider_id && c.credential_ref == first.credential_ref) {
+            out.insert(
+                0,
+                PasswordCandidate {
+                    provider_id: first.provider_id.clone(),
+                    credential_ref: first.credential_ref.clone(),
+                    title: "Entry used to log in".into(),
+                    username: None,
+                    used_for_login: true,
+                },
+            );
+        }
+    }
+    out.sort_by_key(|c| !c.used_for_login);
+    Ok(out)
+}
+
+/// Send one entry's password to the password prompt shown in the terminal. Explicit user
+/// action only; refused unless the last line looks like a password prompt (so a mis-pressed
+/// shortcut never types the password into the shell).
+#[tauri::command]
+pub async fn session_send_password(
+    w: WebviewWindow,
+    st: S<'_>,
+    session_id: String,
+    provider_id: String,
+    credential_ref: String,
+) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    send_password_to_prompt(&st, &session_id, &provider_id, &credential_ref).await
+}
+
+pub(crate) async fn send_password_to_prompt(st: &AppState, session_id: &str, provider_id: &str, credential_ref: &str) -> AppResult<()> {
+    let s = st.sessions.get(session_id)?;
+    if !s.meta.allowed.iter().any(|p| p == provider_id) {
+        return Err(AppError::invalid("This password manager is not allowed for this host."));
+    }
+    if !crate::ssh::looks_like_password_prompt(&s.tail(512)) {
+        return Err(AppError::invalid("No password prompt detected in the terminal: nothing was sent."));
+    }
+    let query = crate::providers::HostQuery { address: s.meta.address.clone(), port: s.meta.port };
+    let p = st.provider(provider_id).await?;
+    let r = p.resolve(credential_ref, &query).await.map_err(|e| AppError::Other(e.to_string()))?;
+    // Re-check right before sending (the prompt may have gone while the manager answered).
+    if !crate::ssh::looks_like_password_prompt(&s.tail(512)) {
+        return Err(AppError::invalid("The password prompt is no longer shown: nothing was sent."));
+    }
+    let mut line = zeroize::Zeroizing::new(Vec::with_capacity(r.password.len() + 1));
+    line.extend_from_slice(r.password.as_bytes());
+    line.push(b'\r');
+    s.send(&line).await
+}
+
+// ------------------------------------------------------------------ SFTP
+
+fn sftp_window_ok(st: &AppState, w: &WebviewWindow, sftp_id: &str) -> AppResult<()> {
+    if w.label() == MAIN {
+        return Ok(());
+    }
+    let map = st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner());
+    if map.get(w.label()).is_some_and(|s| s == sftp_id) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+fn open_sftp_window(app: &AppHandle, st: &AppState, sftp_id: &str, title: &str) -> AppResult<()> {
+    let label = format!("sftp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone(), sftp_id.to_string());
+    let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
+    tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(format!("SFTP - {title}"))
+        .inner_size(1100.0, 680.0)
+        .min_inner_size(640.0, 360.0)
+        .build()
+        .map(|_| ())
+        .map_err(|_| {
+            st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+            AppError::Other("Could not open the SFTP window.".into())
+        })
+}
+
+/// SFTP on an open terminal session's connection (no new authentication).
+#[tauri::command]
+pub async fn sftp_from_session(app: AppHandle, w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let s = st.sessions.get(&session_id)?;
+    let ch = s.open_channel().await?;
+    let c = st.sftp.register(s.title.clone(), ch, None).await?;
+    open_sftp_window(&app, &st, &c.id, &c.title)
+}
+
+/// Window for an SFTP connection opened by the connection flow (purpose "sftp").
+#[tauri::command]
+pub async fn sftp_open_window(app: AppHandle, w: WebviewWindow, st: S<'_>, sftp_id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let c = st.sftp.get(&sftp_id)?;
+    open_sftp_window(&app, &st, &c.id, &c.title)
+}
+
+#[derive(Serialize)]
+pub struct SftpWindowInfo {
+    sftp_id: String,
+    title: String,
+    remote_home: String,
+    local_home: String,
+}
+
+#[tauri::command]
+pub async fn sftp_window_info(w: WebviewWindow, st: S<'_>) -> AppResult<SftpWindowInfo> {
+    st.require_unlocked()?;
+    let id = st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).get(w.label()).cloned().ok_or(AppError::Forbidden)?;
+    let c = st.sftp.get(&id)?;
+    Ok(SftpWindowInfo { sftp_id: id, title: c.title.clone(), remote_home: c.home.clone(), local_home: crate::sftp::local_home() })
+}
+
+#[tauri::command]
+pub async fn sftp_list_remote(w: WebviewWindow, st: S<'_>, sftp_id: String, path: String) -> AppResult<crate::sftp::Listing> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    crate::sftp::list_remote(&*st.sftp.get(&sftp_id)?, &path).await
+}
+
+/// Local folder listing: only for SFTP windows (the main window never needs it).
+#[tauri::command]
+pub async fn sftp_list_local(w: WebviewWindow, st: S<'_>, path: String) -> AppResult<crate::sftp::Listing> {
+    st.require_unlocked()?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    crate::sftp::list_local(&path)
+}
+
+#[tauri::command]
+pub async fn sftp_mkdir(w: WebviewWindow, st: S<'_>, sftp_id: String, dir: String, name: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    if !crate::sftp::safe_name(&name) {
+        return Err(AppError::invalid("Invalid folder name."));
+    }
+    let c = st.sftp.get(&sftp_id)?;
+    let p = crate::sftp::remote_join(&dir, &name);
+    c.sftp.create_dir(p.as_str()).await.map_err(|e| AppError::Other(format!("{p}: {e}")))
+}
+
+#[tauri::command]
+pub async fn sftp_rename(w: WebviewWindow, st: S<'_>, sftp_id: String, dir: String, from: String, to: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    if !crate::sftp::safe_name(&from) || !crate::sftp::safe_name(&to) {
+        return Err(AppError::invalid("Invalid name."));
+    }
+    let c = st.sftp.get(&sftp_id)?;
+    let (a, b) = (crate::sftp::remote_join(&dir, &from), crate::sftp::remote_join(&dir, &to));
+    c.sftp.rename(a.as_str(), b.as_str()).await.map_err(|e| AppError::Other(format!("{a}: {e}")))
+}
+
+#[tauri::command]
+pub async fn sftp_remove(w: WebviewWindow, st: S<'_>, sftp_id: String, dir: String, names: Vec<String>) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let c = st.sftp.get(&sftp_id)?;
+    for n in names.iter().filter(|n| crate::sftp::safe_name(n)) {
+        crate::sftp::remove_remote(&c, &crate::sftp::remote_join(&dir, n)).await?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sftp_upload(
+    w: WebviewWindow,
+    st: S<'_>,
+    sftp_id: String,
+    locals: Vec<String>,
+    remote_dir: String,
+    overwrite: bool,
+    on_event: Channel<crate::sftp::TransferEvent>,
+) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let c = st.sftp.get(&sftp_id)?;
+    let r = crate::sftp::upload(&c, locals, &remote_dir, overwrite, &on_event).await;
+    if let Err(e) = &r {
+        let _ = on_event.send(crate::sftp::TransferEvent::Failed { message: e.to_string() });
+    }
+    r
+}
+
+#[tauri::command]
+pub async fn sftp_download(
+    w: WebviewWindow,
+    st: S<'_>,
+    sftp_id: String,
+    remote_dir: String,
+    names: Vec<String>,
+    local_dir: String,
+    overwrite: bool,
+    on_event: Channel<crate::sftp::TransferEvent>,
+) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let c = st.sftp.get(&sftp_id)?;
+    let remotes = names.iter().filter(|n| crate::sftp::safe_name(n)).map(|n| crate::sftp::remote_join(&remote_dir, n)).collect();
+    let r = crate::sftp::download(&c, remotes, &local_dir, overwrite, &on_event).await;
+    if let Err(e) = &r {
+        let _ = on_event.send(crate::sftp::TransferEvent::Failed { message: e.to_string() });
+    }
+    r
+}
+
 /// Window destroyed (user closed a detached window): give the session back to main.
 pub fn on_window_destroyed(app: &AppHandle, label: &str) {
     let st = app.state::<Arc<AppState>>();
+    // SFTP window closed: close its SFTP session (and dedicated connection).
+    let sftp_id = st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+    if let Some(id) = sftp_id {
+        let st2 = st.inner().clone();
+        tauri::async_runtime::spawn(async move { st2.sftp.close(&id).await });
+        return;
+    }
     st.sessions.detach_window(label);
     let sid = st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
     if let Some(sid) = sid {

@@ -40,7 +40,7 @@ Legend: ✅ done and tested · 🧪 implemented, tested with mocks only · ⏳ p
 HashiCorp Vault, Azure Key Vault, AWS Secrets Manager — not started.
 
 ## Phase 4 — Optional evolution —
-SSH certificates/OTP via Vault, encrypted export. RDP/VNC/SFTP/mass execution remain out of scope.
+SSH certificates/OTP via Vault, encrypted export. RDP/VNC/mass execution remain out of scope. (A simple SFTP window was added at the owner's request, D22.)
 
 ## Acceptance criteria status (spec §11)
 

@@ -7,6 +7,8 @@ import "./styles.css";
 import App from "./components/App";
 import { initPrefs } from "./prefs";
 import DetachedApp from "./components/DetachedApp";
+import SftpApp from "./components/SftpApp";
+import { DialogHost } from "./components/dialogs";
 
 // Never navigate the privileged WebView anywhere (links, drops, window.open).
 window.addEventListener("dragover", (e) => e.preventDefault());
@@ -44,5 +46,8 @@ initPrefs();
 const label = getCurrentWebviewWindow().label;
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>{label === "main" ? <App /> : <DetachedApp />}</React.StrictMode>,
+  <React.StrictMode>
+    {label === "main" ? <App /> : label.startsWith("sftp-") ? <SftpApp /> : <DetachedApp />}
+    <DialogHost />
+  </React.StrictMode>,
 );

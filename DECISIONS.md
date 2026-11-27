@@ -25,6 +25,7 @@ spec's *proposals*. Product requirements marked **mandatory** in the spec were n
 | D19 | Bitvise `.tlp` | Undocumented binary format: only printable ASCII/UTF-16LE strings are scanned for IPs; marked experimental until validated with a real sample. | Experimental |
 | D20 | Legacy PKCS#8 keys | pkcs5 features `sha1-insecure` and `3des` enabled to **read** existing keys encrypted with PBES2 + PBKDF2-HMAC-SHA1 / DES-EDE3-CBC (a common legacy format accepted by ssh-keygen). The app never creates keys. PKCS#12-PBE/PBES1 not implemented (no maintained implementation; no custom crypto). | Adopted |
 | D21 | OpenSSH `3des-cbc` keys | ssh-cipher feature `tdes` enabled to **read** existing OpenSSH keys encrypted with 3des-cbc (found on a real user key). Decryption only. | Adopted |
+| D22 | SFTP + password on request | Added at the owner's request (spec lists SFTP as out of the initial scope, not excluded permanently). Small scope; details in the D22 section below. | Adopted (owner decision) |
 | D14 | Identifier | `io.github.sshclient.desktop` — provisional, must change with the final product name. | Provisional |
 
 ## D02 — Why russh instead of system OpenSSH
@@ -106,6 +107,31 @@ in `docs/LIMITATIONS.md`.
 
 See the module documentation in `src-tauri/src/ssh/sudo.rs`. The command line is visible in the
 terminal (transparent to the user); the secret never is. Rejected passwords are not retried.
+
+## D22 — SFTP and password on request (owner request, scope change)
+
+The spec lists SFTP as out of the MVP scope (§11, "not a permanent exclusion"). The owner asked
+for it explicitly (2026-11-27), together with typing a password into a `sudo`/`su` prompt on
+request. Both were added with a deliberately small scope:
+
+* **SFTP**: its own window (local left, server right), drag between panes, drop files from the
+  system to upload, remote new folder / rename / delete (with confirmation), overwrite only after
+  confirmation, progress. It uses the same connection flow (host key verification, remembered
+  entry, search, choice) with purpose `sftp`, or a new channel on an open terminal session (no
+  new authentication). The local side is only listed; it is written to only by downloads into the
+  folder the user shows. Remote names are validated (no `/`, `\`, `..`, NUL, drive letters) so a
+  malicious server cannot write outside the destination; remote symbolic links are never
+  followed on download; local linked folders are not followed on upload (no cycles). SFTP
+  windows can only call SFTP commands for their own session (checked in the backend) and are
+  closed on lock. Not included: resume, permissions/chmod editing, queues, remote-to-remote,
+  editing files in place, sync.
+* **Ctrl+Shift+P** in a terminal: shows the entries for the host (the login entry first, then
+  entries found in the managers allowed for the host) and types the chosen entry's password
+  followed by Enter. Explicit user action only, never automatic. The backend refuses unless the
+  last terminal line looks like a password prompt (ends with `:` and mentions password /
+  passphrase / senha / palavra-passe / contraseña / mot de passe / passwort / kennwort), checked
+  before and again after the manager answers, so a mis-pressed shortcut never types a password
+  into the shell. Managers not allowed for the host's context are refused.
 
 ## Dependency licences (direct)
 

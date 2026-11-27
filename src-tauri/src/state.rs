@@ -33,6 +33,9 @@ pub struct AppState {
     pub connects: std::sync::Mutex<HashMap<String, tokio::task::AbortHandle>>,
     /// Detached window label -> session id.
     pub detached: std::sync::Mutex<HashMap<String, String>>,
+    pub sftp: crate::sftp::SftpManager,
+    /// SFTP window label -> SFTP session id.
+    pub sftp_windows: std::sync::Mutex<HashMap<String, String>>,
     last_activity: std::sync::Mutex<Instant>,
     failures: std::sync::Mutex<u32>,
     pub app: OnceLock<AppHandle>,
@@ -57,6 +60,8 @@ impl AppState {
             pending: std::sync::Mutex::new(HashMap::new()),
             connects: std::sync::Mutex::new(HashMap::new()),
             detached: std::sync::Mutex::new(HashMap::new()),
+            sftp: crate::sftp::SftpManager::default(),
+            sftp_windows: std::sync::Mutex::new(HashMap::new()),
             last_activity: std::sync::Mutex::new(Instant::now()),
             failures: std::sync::Mutex::new(0),
             app: OnceLock::new(),
@@ -203,9 +208,12 @@ impl AppState {
             d
         };
         self.sessions.on_lock(disconnect).await;
+        // SFTP gives file access on the server: always closed on lock.
+        self.sftp.close_all().await;
         if let Some(app) = self.app.get() {
-            // Close detached terminal windows; sessions stay in the backend.
-            let labels: Vec<String> = self.detached.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+            // Close detached terminal windows (sessions stay in the backend) and SFTP windows.
+            let mut labels: Vec<String> = self.detached.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+            labels.extend(self.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(l, _)| l));
             for l in labels {
                 if let Some(w) = app.get_webview_window(&l) {
                     let _ = w.destroy();
