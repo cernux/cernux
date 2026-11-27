@@ -46,7 +46,13 @@ Honest list of what is not done or not verified. Please read before relying on t
 * Imports are read fully in memory (size limit configurable, default 20 MiB) and can be
   cancelled between files, not in the middle of one file.
 * Host certificates (`*-cert-v01`) are pinned by the host key, not validated against a CA.
-* Agent forwarding, port forwarding, SFTP, X11: not supported (by design for the MVP).
+* Agent forwarding, port forwarding, X11: not supported (by design for the MVP).
+* SFTP is deliberately simple (D22): no resume of interrupted transfers, no permission editing,
+  one transfer at a time per window, no remote-to-remote copy. Remote symbolic links are not
+  followed (skipped and listed); local folders reached through a link are not uploaded.
+* Ctrl+Shift+P relies on recognising the password prompt from the last terminal line; prompts
+  that do not end with `:` or use other wording are refused (nothing is typed) — answer them
+  manually.
 * The sudo flow types `sudo -p … true && … && sudo -i` in the shell; it assumes a POSIX-like
   shell (bash, zsh, sh, fish ≥ 3) and that sudo caches credentials per TTY. With
   `timestamp_timeout=0` the final `sudo -i` prompts again and must be answered manually.

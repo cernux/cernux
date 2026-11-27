@@ -12,5 +12,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
 # carol: key-only login (password disabled for SSH), password still needed for sudo.
 RUN printf '%s\n' 'Port 2222' 'ListenAddress 127.0.0.1' 'UsePAM yes' 'PasswordAuthentication yes' \
       'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'StrictModes no' \
-      'AuthorizedKeysFile /keys/%u.pub' 'PrintMotd no' 'Match User carol' '    PasswordAuthentication no' > /etc/ssh/test_sshd_config
+      'AuthorizedKeysFile /keys/%u.pub' 'PrintMotd no' 'Subsystem sftp internal-sftp' 'Match User carol' '    PasswordAuthentication no' > /etc/ssh/test_sshd_config
 CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/test_sshd_config"]

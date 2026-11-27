@@ -35,6 +35,7 @@ const en = {
   "menu.connectRoot": "Connect as root (sudo)",
   "menu.otherCredential": "Select another credential",
   "menu.searchAll": "Search all allowed managers",
+  "menu.sftp": "SFTP (files)",
   "menu.clear": "Clear associations",
   "menu.edit": "Edit",
   "menu.remove": "Remove",

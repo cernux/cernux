@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.1.20 — 2026-11-27
+* Fix: after unlocking (or re-attaching a detached terminal) the sidebar dot of a connected host
+  was no longer green.
+
+## 0.1.19 — 2026-11-27
+* Fix: confirmations (remove host / connection / inventory / password manager, forget server key,
+  disconnect, ...) used the browser engine's native `confirm()`, which on Linux (WebKitGTK) could
+  return "yes" **without showing anything**. All confirmations and the "new context" name now use
+  the app's own dialogs (nothing is confirmed by default).
+
+## 0.1.18 — 2026-11-27
+* SFTP (D22): "SFTP (files)" in the host / connection menu (same credential flow: remembered
+  entry or the normal choice) and a folder button on each terminal tab (reuses that connection).
+  Own window with this computer on the left and the server on the right; drag between them or
+  drop files from the system to upload; new folder, rename, delete with confirmation; overwrite
+  only after confirmation; progress. Remote links are not followed; names from the server are
+  validated.
+* Ctrl+Shift+P in a terminal: pick an entry (the login entry first) and its password is typed
+  into the `sudo` / `su` password prompt. Refused when no password prompt is shown.
+
 ## 0.1.17 — 2026-11-27
 * Source files: files imported by path (drag & drop on the window or picker) are kept in sync
   automatically while unlocked; Settings > Source files lists path, IP count, last sync, errors,

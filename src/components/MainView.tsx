@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errorMessage } from "../api";
+import { ask } from "./dialogs";
 import { t } from "../i18n";
 import { compareAddress, filterHosts, hostBadge } from "../logic";
 import type { Host, Profile, SessionInfo, StateView, SyncReport } from "../types";
@@ -11,7 +12,7 @@ import { HostEditor, ProfileEditor } from "./Editors";
 import SettingsDialog from "./SettingsDialog";
 import TerminalView from "./TerminalView";
 import { Modal, Toast, Toasts } from "./ui";
-import { IconClose, IconDetach, IconImport, IconInfo, IconLock, IconPlus, IconSettings } from "./icons";
+import { IconClose, IconDetach, IconFolder, IconImport, IconInfo, IconLock, IconPlus, IconSettings } from "./icons";
 import { getSidebarWidth, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN } from "../prefs";
 
 interface Tab {
@@ -61,7 +62,11 @@ export default function MainView(props: { version: string }) {
     api
       .sessionList()
       .then((list) => {
-        setTabs(list.filter((s) => !s.window || s.window === "main").map((s) => ({ sessionId: s.id, title: s.title, closed: s.closed })));
+        setTabs(
+          list
+            .filter((s) => !s.window || s.window === "main")
+            .map((s) => ({ sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined })),
+        );
         if (list.length) setActive(list[0].id);
       })
       .catch(() => {});
@@ -69,7 +74,9 @@ export default function MainView(props: { version: string }) {
       api.sessionList().then((list) => {
         const s = list.find((x) => x.id === e.payload.session_id);
         if (!s) return;
-        setTabs((tabs) => (tabs.some((t) => t.sessionId === s.id) ? tabs : [...tabs, { sessionId: s.id, title: s.title, closed: s.closed }]));
+        setTabs((tabs) =>
+          tabs.some((t) => t.sessionId === s.id) ? tabs : [...tabs, { sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined }],
+        );
         setActive(s.id);
       });
     });
@@ -130,7 +137,8 @@ export default function MainView(props: { version: string }) {
   };
 
   const startFlow = (spec: Omit<FlowSpec, "key" | "size">) => {
-    const key = spec.target.type === "host" ? `h:${spec.target.host_id}` : `p:${spec.target.profile_id}`;
+    const key =
+      (spec.target.type === "host" ? `h:${spec.target.host_id}` : `p:${spec.target.profile_id}`) + (spec.purpose === "sftp" ? ":sftp" : "");
     if (flows.some((f) => f.key === key)) return; // avoid double triggers
     setFlows((f) => [...f, { ...spec, key, size: termSize() }]);
   };
@@ -166,8 +174,8 @@ export default function MainView(props: { version: string }) {
     window.addEventListener("mouseup", up);
   };
 
-  const closeTab = async (tab: Tab, ask = true) => {
-    if (ask && !tab.closed && !confirm(`Disconnect ${tab.title}?`)) return;
+  const closeTab = async (tab: Tab, confirmFirst = true) => {
+    if (confirmFirst && !tab.closed && !(await ask(`Disconnect ${tab.title}?`, { ok: "Disconnect" }))) return;
     await api.sessionClose(tab.sessionId).catch(() => {});
     setTabs((ts) => {
       const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
@@ -336,6 +344,18 @@ export default function MainView(props: { version: string }) {
               >
                 <IconInfo />
               </button>
+              {!tab.closed && (
+                <button
+                  className="icon"
+                  title="SFTP (files) on this connection"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    api.sftpFromSession(tab.sessionId).catch((err) => toast("error", errorMessage(err)));
+                  }}
+                >
+                  <IconFolder />
+                </button>
+              )}
               <button className="icon" title="Open in a new window" onClick={(e) => (e.stopPropagation(), detach(tab))}>
                 <IconDetach />
               </button>
@@ -366,6 +386,9 @@ export default function MainView(props: { version: string }) {
               <button onClick={() => (setMenu(null), connectHost(menu.host!, "pick", true))}>{t("menu.connectRoot")}</button>
               <button onClick={() => (setMenu(null), connectHost(menu.host!, "pick"))}>{t("menu.otherCredential")}</button>
               <button onClick={() => (setMenu(null), connectHost(menu.host!, "all"))}>{t("menu.searchAll")}</button>
+              <button onClick={() => (setMenu(null), startFlow({ target: { type: "host", host_id: menu.host!.id }, host: menu.host!, mode: "auto", asRoot: false, purpose: "sftp" }))}>
+                {t("menu.sftp")}
+              </button>
               <hr />
               {menu.host.missing && (
                 <button onClick={() => (setMenu(null), hostAction(() => api.hostsKeep([menu.host!.id])))}>
@@ -376,10 +399,11 @@ export default function MainView(props: { version: string }) {
               <button onClick={() => (setMenu(null), setEditHost(menu.host!))}>{t("menu.edit")}</button>
               <button
                 className="danger"
-                onClick={() => {
+                onClick={async () => {
+                  const h = menu.host!;
                   setMenu(null);
-                  if (confirm(`Remove ${menu.host!.address} from SSH Client? (The source file is never modified.)`))
-                    hostAction(() => api.hostRemove(menu.host!.id));
+                  if (await ask(`Remove ${h.address} from SSH Client? (The source file is never modified.)`, { ok: "Remove", danger: true }))
+                    hostAction(() => api.hostRemove(h.id));
                 }}
               >
                 {t("menu.remove")}
@@ -391,14 +415,23 @@ export default function MainView(props: { version: string }) {
               <button onClick={() => (setMenu(null), connectProfile(menu.profile!))}>{t("menu.connect")}</button>
               <button onClick={() => (setMenu(null), connectProfile(menu.profile!, true))}>{t("menu.connectRoot")}</button>
               <button onClick={() => (setMenu(null), connectProfile(menu.profile!, false, "pick"))}>{t("menu.searchAll")}</button>
+              <button
+                onClick={() => (
+                  setMenu(null),
+                  startFlow({ target: { type: "profile", profile_id: menu.profile!.id }, profile: menu.profile!, mode: "auto", asRoot: false, purpose: "sftp" })
+                )}
+              >
+                {t("menu.sftp")}
+              </button>
               <hr />
               <button onClick={() => (setMenu(null), setEditProfile(menu.profile!))}>{t("menu.edit")}</button>
               <button onClick={() => (setMenu(null), hostAction(() => api.profileDuplicate(menu.profile!.id)))}>{t("menu.duplicate")}</button>
               <button
                 className="danger"
-                onClick={() => {
+                onClick={async () => {
+                  const p = menu.profile!;
                   setMenu(null);
-                  if (confirm(`Remove connection ${menu.profile!.name}?`)) hostAction(() => api.profileDelete(menu.profile!.id));
+                  if (await ask(`Remove connection ${p.name}?`, { ok: "Remove", danger: true })) hostAction(() => api.profileDelete(p.id));
                 }}
               >
                 {t("menu.remove")}

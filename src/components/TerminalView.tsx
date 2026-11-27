@@ -1,8 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { api } from "../api";
+import { api, errorMessage } from "../api";
+import type { PasswordCandidate } from "../types";
+import { Modal } from "./ui";
 import { terminalTheme } from "../prefs";
 
 /**
@@ -11,6 +13,8 @@ import { terminalTheme } from "../prefs";
  * (OSC 8) are never opened, no web-links addon. Clipboard access only on user actions:
  * selecting text copies it; right-click or Ctrl+Shift+V pastes (bracketed paste when the shell
  * supports it); Ctrl+Shift+C copies.
+ * Ctrl+Shift+P: choose a password-manager entry and type its password into the password prompt
+ * shown in the terminal (sudo, su...). The backend refuses when no password prompt is shown.
  */
 export default function TerminalView(props: {
   sessionId: string;
@@ -21,6 +25,7 @@ export default function TerminalView(props: {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const [pwOpen, setPwOpen] = useState(false);
 
   useEffect(() => {
     const term = new Terminal({
@@ -47,6 +52,11 @@ export default function TerminalView(props: {
       // Ctrl +/-/0 scale the app (handled by the window listener): never sent to the server.
       if ((e.ctrlKey || e.metaKey) && !e.altKey && ["+", "=", "-", "0"].includes(e.key)) return false;
       if (e.type !== "keydown" || !e.ctrlKey || !e.shiftKey) return true;
+      if (e.code === "KeyP") {
+        e.preventDefault();
+        setPwOpen(true);
+        return false;
+      }
       if (e.code === "KeyC") {
         const sel = term.getSelection();
         if (sel) writeText(sel).catch(() => {});
@@ -137,5 +147,83 @@ export default function TerminalView(props: {
     }
   }, [props.visible]);
 
-  return <div className="terminal" ref={host} style={{ display: props.visible ? "block" : "none" }} />;
+  return (
+    <>
+      <div className="terminal" ref={host} style={{ display: props.visible ? "block" : "none" }} />
+      {pwOpen && props.visible && (
+        <PasswordChooser
+          sessionId={props.sessionId}
+          onClose={() => {
+            setPwOpen(false);
+            requestAnimationFrame(() => termRef.current?.focus());
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** Ctrl+Shift+P: the login entry first (Enter sends it), other entries found for this host after. */
+function PasswordChooser(props: { sessionId: string; onClose: () => void }) {
+  const [list, setList] = useState<PasswordCandidate[] | null>(null);
+  const [sel, setSel] = useState(0);
+  const [err, setErr] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  useEffect(() => {
+    api
+      .sessionPasswordCandidates(props.sessionId)
+      .then(setList)
+      .catch((e) => setErr(errorMessage(e)));
+  }, [props.sessionId]);
+  const send = async (c: PasswordCandidate | undefined) => {
+    if (!c || sending) return;
+    setSending(true);
+    setErr(null);
+    try {
+      await api.sessionSendPassword(props.sessionId, c.provider_id, c.credential_ref);
+      props.onClose();
+    } catch (e) {
+      setErr(errorMessage(e));
+      setSending(false);
+    }
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    if (!list?.length) return;
+    if (e.key === "ArrowDown") setSel((s) => Math.min(list.length - 1, s + 1));
+    else if (e.key === "ArrowUp") setSel((s) => Math.max(0, s - 1));
+    else if (e.key === "Enter") send(list[sel]);
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <Modal title="Send a password to the terminal prompt" onClose={props.onClose}>
+      <div className="pw-chooser" tabIndex={0} autoFocus ref={(el) => el?.focus()} onKeyDown={onKey}>
+        {!list && !err && <p className="muted">Looking for entries for this host…</p>}
+        {list && !list.length && <p className="muted">No entry found for this host in the allowed password managers.</p>}
+        {list?.map((c, i) => (
+          <div
+            key={`${c.provider_id}:${c.credential_ref}`}
+            className={`pw-row${i === sel ? " selected" : ""}`}
+            onClick={() => setSel(i)}
+            onDoubleClick={() => send(c)}
+          >
+            <b>{c.title}</b>
+            {c.username && <span className="muted"> · {c.username}</span>}
+            {c.used_for_login && <span className="badge">login</span>}
+          </div>
+        ))}
+      </div>
+      {err && <div className="error small">{err}</div>}
+      <p className="muted small">
+        The password is typed only if the last terminal line is a password prompt (e.g. "[sudo] password for…:", "Password:"). Enter sends,
+        Esc cancels.
+      </p>
+      <div className="actions">
+        <button className="primary" disabled={!list?.length || sending} onClick={() => send(list?.[sel])}>
+          {sending ? "Sending…" : "Send password"}
+        </button>
+        <button onClick={props.onClose}>Cancel</button>
+      </div>
+    </Modal>
+  );
 }

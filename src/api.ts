@@ -7,6 +7,10 @@ import type {
   ConnectResponse,
   ImportReport,
   SyncReport,
+  PasswordCandidate,
+  SftpListing,
+  SftpWindowInfo,
+  TransferEvent,
   LoginKey,
   ProfileAuth,
   ProviderKind,
@@ -165,4 +169,34 @@ export const api = {
   windowDetach: (sessionId: string, title: string) => invoke<void>("window_detach", { sessionId, title }),
   windowSession: () => invoke<string | null>("window_session"),
   windowReattach: () => invoke<void>("window_reattach"),
+
+  sessionPasswordCandidates: (sessionId: string) => invoke<PasswordCandidate[]>("session_password_candidates", { sessionId }),
+  sessionSendPassword: (sessionId: string, providerId: string, credentialRef: string) =>
+    invoke<void>("session_send_password", { sessionId, providerId, credentialRef }),
+
+  sftpFromSession: (sessionId: string) => invoke<void>("sftp_from_session", { sessionId }),
+  sftpOpenWindow: (sftpId: string) => invoke<void>("sftp_open_window", { sftpId }),
+  sftpWindowInfo: () => invoke<SftpWindowInfo>("sftp_window_info"),
+  sftpListRemote: (sftpId: string, path: string) => invoke<SftpListing>("sftp_list_remote", { sftpId, path }),
+  sftpListLocal: (path: string) => invoke<SftpListing>("sftp_list_local", { path }),
+  sftpMkdir: (sftpId: string, dir: string, name: string) => invoke<void>("sftp_mkdir", { sftpId, dir, name }),
+  sftpRename: (sftpId: string, dir: string, from: string, to: string) => invoke<void>("sftp_rename", { sftpId, dir, from, to }),
+  sftpRemove: (sftpId: string, dir: string, names: string[]) => invoke<void>("sftp_remove", { sftpId, dir, names }),
+  sftpUpload: (sftpId: string, locals: string[], remoteDir: string, overwrite: boolean, onEvent: (e: TransferEvent) => void) => {
+    const ch = new Channel<TransferEvent>();
+    ch.onmessage = onEvent;
+    return invoke<void>("sftp_upload", { sftpId, locals, remoteDir, overwrite, onEvent: ch });
+  },
+  sftpDownload: (
+    sftpId: string,
+    remoteDir: string,
+    names: string[],
+    localDir: string,
+    overwrite: boolean,
+    onEvent: (e: TransferEvent) => void,
+  ) => {
+    const ch = new Channel<TransferEvent>();
+    ch.onmessage = onEvent;
+    return invoke<void>("sftp_download", { sftpId, remoteDir, names, localDir, overwrite, onEvent: ch });
+  },
 };

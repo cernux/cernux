@@ -41,6 +41,7 @@ pub struct SessionInfo {
     pub closed: bool,
     pub window: Option<String>,
     pub summary: ConnSummary,
+    pub subject: String,
 }
 
 /// What was used to open the session (shown in the UI). Never contains secrets.
@@ -144,9 +145,62 @@ struct Shared {
     sudo: Option<SudoWatch>,
 }
 
+/// What a session needs for user-requested password sending (Ctrl+Shift+P). No secrets.
+#[derive(Debug, Clone, Default)]
+pub struct SessionMeta {
+    pub address: String,
+    pub port: u16,
+    /// Entries known for this host: the one used to log in first.
+    pub refs: Vec<crate::model::CredentialRef>,
+    /// Password managers allowed for the host's context.
+    pub allowed: Vec<String>,
+    /// Sidebar item this session belongs to: host id, or "p:" + manual connection id.
+    pub subject: String,
+}
+
+/// Last terminal line looks like a password prompt ("Password:", "[sudo] password for x:",
+/// "[sudo: ...] Password:", "Senha:"...). Used only as a safety gate for an explicit user
+/// action, never to trigger sending by itself.
+pub fn looks_like_password_prompt(tail: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(tail);
+    // Strip ANSI CSI/OSC sequences.
+    let mut clean = String::with_capacity(text.len());
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            match it.peek() {
+                Some('[') => {
+                    it.next();
+                    while let Some(x) = it.next() {
+                        if ('@'..='~').contains(&x) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    while let Some(x) = it.next() {
+                        if x == '\u{7}' {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        clean.push(c);
+    }
+    let line = clean.rsplit(['\n', '\r']).find(|l| !l.trim().is_empty()).unwrap_or("").trim_end().to_lowercase();
+    if line.len() > 200 || !(line.ends_with(':') || line.ends_with('：')) {
+        return false;
+    }
+    ["password", "passphrase", "senha", "palavra-passe", "contraseña", "mot de passe", "passwort", "kennwort"].iter().any(|k| line.contains(k))
+}
+
 pub struct Session {
     pub id: String,
     pub title: String,
+    pub meta: SessionMeta,
     writer: AsyncMutex<ChannelWriteHalf<Msg>>,
     handle: AsyncMutex<Option<Handle<connect::ClientHandler>>>,
     shared: std::sync::Mutex<Shared>,
@@ -242,6 +296,20 @@ impl Session {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.sudo = Some(text);
     }
 
+    /// Last bytes of the terminal output (for the password-prompt safety check).
+    pub fn tail(&self, n: usize) -> Vec<u8> {
+        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let len = sh.scrollback.len();
+        sh.scrollback.iter().skip(len.saturating_sub(n)).copied().collect()
+    }
+
+    /// A new channel on this session's authenticated connection (e.g. for SFTP).
+    pub async fn open_channel(&self) -> AppResult<russh::Channel<Msg>> {
+        let g = self.handle.lock().await;
+        let h = g.as_ref().ok_or_else(|| AppError::invalid("The session is closed."))?;
+        h.channel_open_session().await.map_err(|_| AppError::Other("Could not open a channel on this connection.".into()))
+    }
+
     pub fn summary(&self) -> ConnSummary {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.clone()
     }
@@ -274,6 +342,7 @@ impl Session {
             closed: sh.closed.is_some(),
             window: sh.attached.as_ref().map(|(_, w)| w.clone()),
             summary: sh.summary.clone(),
+            subject: self.meta.subject.clone(),
         }
     }
 
@@ -309,6 +378,7 @@ impl SessionManager {
         &self,
         title: String,
         summary: ConnSummary,
+        meta: SessionMeta,
         handle: Handle<connect::ClientHandler>,
         read: ChannelReadHalf,
         write: ChannelWriteHalf<Msg>,
@@ -316,6 +386,7 @@ impl SessionManager {
         let s = Arc::new(Session {
             id: uuid::Uuid::new_v4().to_string(),
             title,
+            meta,
             writer: AsyncMutex::new(write),
             handle: AsyncMutex::new(Some(handle)),
             shared: std::sync::Mutex::new(Shared {
@@ -468,6 +539,22 @@ mod tests {
         let text = String::from_utf8_lossy(&all);
         assert!(!text.contains("SSHC"), "{text}");
         assert!(text.ends_with("root@h:~# "));
+    }
+
+    #[test]
+    fn password_prompt_detection() {
+        for yes in [
+            "user@h:~$ sudo -i\r\n[sudo] password for user: ",
+            "Password: ",
+            "\x1b[1m[sudo: authenticate] Password:\x1b[0m ",
+            "Palavra-passe: ",
+            "Senha:",
+        ] {
+            assert!(looks_like_password_prompt(yes.as_bytes()), "{yes:?}");
+        }
+        for no in ["user@h:~$ ", "echo password\r\npassword\r\nuser@h:~$ ", "Password changed.", "Enter your name:"] {
+            assert!(!looks_like_password_prompt(no.as_bytes()), "{no:?}");
+        }
     }
 
     #[test]

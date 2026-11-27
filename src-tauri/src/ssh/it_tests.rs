@@ -115,7 +115,7 @@ async fn run_cmd(h: &H, session_id: &str, cmd: &str, expect: &str) -> String {
 }
 
 fn req(cred: CredentialChoice, sudo: Option<SudoSource>) -> ConnectRequest {
-    ConnectRequest { target: Target::Host { host_id: "h1".into() }, credential: Some(cred), username: None, sudo, cols: 100, rows: 30 }
+    ConnectRequest { target: Target::Host { host_id: "h1".into() }, credential: Some(cred), username: None, sudo, cols: 100, rows: 30, purpose: Default::default() }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -311,6 +311,7 @@ impl crate::providers::CredentialProvider for TestVault {
         let (user, pw) = match r {
             "key-entry" => ("alice", "key-pass-123"),
             "carol-entry" => ("carol", "carol-pass-123"),
+            "alice-entry" => ("alice", "alice-pass-123"),
             _ => ("alice", "unrelated"),
         };
         Ok(crate::providers::Resolved { username: Some(user.into()), password: zeroize::Zeroizing::new(pw.into()), title: Some(r.into()) })
@@ -419,5 +420,158 @@ async fn ssh_it_key_only_login_with_entry_password_for_sudo() {
     // Second time: still fully automatic.
     let evs = drive(&h, req(cred, Some(SudoSource::SamePassword)), vec![], false).await;
     assert!(has(&evs, "connected") && !has(&evs, "input_required"), "{evs:?}");
+    h.app.sessions.close_all().await;
+}
+
+async fn add_test_vault(h: &H) {
+    h.app
+        .mutate(|s| {
+            s.providers.push(crate::model::ProviderInstance {
+                id: "vault".into(),
+                kind: crate::model::ProviderKind::Keepassxc,
+                name: "test vault".into(),
+                enabled: true,
+                endpoint: None,
+                server_url: None,
+                cli_path: None,
+                ca_cert_path: None,
+                use_system_ca: true,
+                remember_master_password: false,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.app.providers.write().await.insert("vault".into(), Arc::new(TestVault));
+}
+
+async fn read_until(rx: &mut mpsc::UnboundedReceiver<Value>, buf: &mut String, expect: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !buf.contains(expect) {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Some(v)) => buf.push_str(v["data"].as_str().unwrap_or("")),
+            _ => break,
+        }
+    }
+}
+
+/// Ctrl+Shift+P: refused without a password prompt; with "sudo -v" waiting, the login entry's
+/// password is typed and accepted, and never echoed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_password_on_request() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    add_test_vault(&h).await;
+    let cred = CredentialChoice::ProviderRef { provider_id: "vault".into(), credential_ref: "alice-entry".into() };
+    let evs = drive(&h, req(cred, None), vec![], true).await;
+    let sid = evs.iter().find(|e| e["type"] == "connected").expect("connected")["session_id"].as_str().unwrap().to_string();
+    let s = h.app.sessions.get(&sid).unwrap();
+    assert_eq!(s.meta.refs.first().map(|r| r.credential_ref.as_str()), Some("alice-entry"));
+
+    let (ch, mut rx) = json_channel::<TermEvent>();
+    h.app.sessions.attach(&sid, ch, "main".into()).unwrap();
+    let mut buf = String::new();
+    s.send(b"echo READY\n").await.unwrap();
+    read_until(&mut rx, &mut buf, "READY\r\n").await;
+    let e = crate::commands::send_password_to_prompt(&h.app, &sid, "vault", "alice-entry").await.unwrap_err();
+    assert!(e.to_string().contains("No password prompt"), "{e}");
+
+    s.send(b"sudo -k; sudo -p 'Password for it: ' -v && echo VERIFIED-OK\n").await.unwrap();
+    read_until(&mut rx, &mut buf, "Password for it: ").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    crate::commands::send_password_to_prompt(&h.app, &sid, "vault", "alice-entry").await.unwrap();
+    read_until(&mut rx, &mut buf, "VERIFIED-OK\r\n").await;
+    assert!(buf.contains("VERIFIED-OK\r\n"), "{buf}");
+    assert!(!buf.contains("alice-pass-123"), "password must not be echoed");
+    // A manager not allowed for the host is refused.
+    let e = crate::commands::send_password_to_prompt(&h.app, &sid, "other", "x").await.unwrap_err();
+    assert!(e.to_string().contains("not allowed"), "{e}");
+    h.app.sessions.close_all().await;
+}
+
+/// SFTP: dedicated connection (purpose "sftp") and SFTP on an open terminal session; upload and
+/// download of a folder, no overwrite without consent, links not followed, rename, delete;
+/// locking closes SFTP sessions.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_sftp() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    add_test_vault(&h).await;
+    let cred = CredentialChoice::ProviderRef { provider_id: "vault".into(), credential_ref: "alice-entry".into() };
+    let mut r = req(cred.clone(), None);
+    r.purpose = connect::Purpose::Sftp;
+    let evs = drive(&h, r, vec![], true).await;
+    let ready = evs.iter().find(|e| e["type"] == "sftp_ready").unwrap_or_else(|| panic!("{evs:?}"));
+    assert!(!has(&evs, "connected"), "no terminal for SFTP");
+    let c = h.app.sftp.get(ready["sftp_id"].as_str().unwrap()).unwrap();
+    let home = crate::sftp::list_remote(&c, "").await.unwrap();
+    assert_eq!(home.path, "/home/alice");
+
+    // Local tree: a.txt, sub/b.bin (300 KiB), sub/loop -> .. (must not be followed).
+    let src = tempfile::tempdir().unwrap();
+    let base = src.path().join("tree");
+    std::fs::create_dir_all(base.join("sub")).unwrap();
+    std::fs::write(base.join("a.txt"), b"hello sftp").unwrap();
+    let big: Vec<u8> = (0..300 * 1024).map(|i| (i * 7 % 251) as u8).collect();
+    std::fs::write(base.join("sub/b.bin"), &big).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("..", base.join("sub/loop")).unwrap();
+
+    let remote_dir = crate::sftp::remote_join(&home.path, "it-upload");
+    let _ = crate::sftp::remove_remote(&c, &remote_dir).await;
+    c.sftp.create_dir(remote_dir.as_str()).await.unwrap();
+    let (ch, mut rx) = json_channel::<crate::sftp::TransferEvent>();
+    crate::sftp::upload(&c, vec![base.join("a.txt").display().to_string(), base.join("sub").display().to_string()], &remote_dir, false, &ch)
+        .await
+        .unwrap();
+    let mut evs = Vec::new();
+    while let Ok(v) = rx.try_recv() {
+        evs.push(v);
+    }
+    let fin = evs.iter().find(|e| e["type"] == "finished").expect("finished");
+    assert_eq!(fin["files"], 2, "{evs:?}");
+    assert!(evs.iter().any(|e| e["type"] == "skipped" && e["reason"].as_str().unwrap().contains("linked folder")), "{evs:?}");
+    let l = crate::sftp::list_remote(&c, &remote_dir).await.unwrap();
+    let names: Vec<_> = l.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, vec!["sub", "a.txt"]);
+
+    // Again without overwrite: nothing replaced.
+    std::fs::write(base.join("a.txt"), b"changed").unwrap();
+    let (ch, mut rx) = json_channel::<crate::sftp::TransferEvent>();
+    crate::sftp::upload(&c, vec![base.join("a.txt").display().to_string()], &remote_dir, false, &ch).await.unwrap();
+    let mut skipped = 0;
+    while let Ok(v) = rx.try_recv() {
+        skipped += (v["type"] == "skipped") as usize;
+    }
+    assert_eq!(skipped, 1);
+
+    // Download the folder back (on the existing terminal session's connection).
+    let shell = drive(&h, req(cred, None), vec![], false).await;
+    let sid = shell.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
+    let chan = h.app.sessions.get(&sid).unwrap().open_channel().await.unwrap();
+    let c2 = h.app.sftp.register("it".into(), chan, None).await.unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    let (ch, _rx) = json_channel::<crate::sftp::TransferEvent>();
+    crate::sftp::download(&c2, vec![crate::sftp::remote_join(&remote_dir, "sub"), crate::sftp::remote_join(&remote_dir, "a.txt")], &dst.path().display().to_string(), false, &ch)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(dst.path().join("a.txt")).unwrap(), b"hello sftp");
+    assert_eq!(std::fs::read(dst.path().join("sub/b.bin")).unwrap(), big);
+
+    // Rename + recursive delete.
+    let a = crate::sftp::remote_join(&remote_dir, "a.txt");
+    let b = crate::sftp::remote_join(&remote_dir, "renamed.txt");
+    c2.sftp.rename(a.as_str(), b.as_str()).await.unwrap();
+    assert!(c2.sftp.try_exists(b.as_str()).await.unwrap());
+    crate::sftp::remove_remote(&c2, &remote_dir).await.unwrap();
+    assert!(!c2.sftp.try_exists(remote_dir.as_str()).await.unwrap());
+
+    // Lock closes every SFTP session.
+    let (id1, id2) = (c.id.clone(), c2.id.clone());
+    drop((c, c2));
+    h.app.lock("test").await;
+    assert!(h.app.sftp.get(&id1).is_err() && h.app.sftp.get(&id2).is_err());
     h.app.sessions.close_all().await;
 }

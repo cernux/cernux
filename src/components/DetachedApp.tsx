@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api } from "../api";
+import { ask } from "./dialogs";
 import TerminalView from "./TerminalView";
 import { IconReattach } from "./icons";
 
@@ -29,7 +30,7 @@ export default function DetachedApp() {
         await api.sessionClose(sid).catch(() => {});
         return;
       }
-      if (!confirm("Disconnect this SSH session?")) {
+      if (!(await ask("Disconnect this SSH session?", { ok: "Disconnect" }))) {
         event.preventDefault();
         return;
       }

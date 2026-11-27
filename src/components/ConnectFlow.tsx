@@ -25,6 +25,8 @@ export interface FlowSpec {
   mode: "auto" | "pick" | "all";
   asRoot: boolean;
   size: { cols: number; rows: number };
+  /** "sftp": open an SFTP window instead of a terminal tab. */
+  purpose?: "shell" | "sftp";
 }
 
 type Prompt = Extract<
@@ -66,7 +68,10 @@ export default function ConnectFlow(props: {
   const [skipped, setSkipped] = useState<string[]>([]);
   const [selected, setSelected] = useState<{ provider_id: string; credential_ref: string } | null>(null);
   const [username, setUsername] = useState(host?.username ?? profile?.username ?? "");
-  const [asRoot, setAsRoot] = useState(spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot));
+  const isSftp = spec.purpose === "sftp";
+  const [asRoot, setAsRoot] = useState(
+    !isSftp && (spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot)),
+  );
   const [sudoSrc, setSudoSrc] = useState<SudoSource>(host?.sudo.source ?? spec.profile?.sudo.source ?? { type: "same_password" });
   const [rememberSudo, setRememberSudo] = useState(true);
   const [rememberChoice, setRememberChoice] = useState(true);
@@ -144,6 +149,7 @@ export default function ConnectFlow(props: {
       sudo: asRoot ? sudoSrc : null,
       cols: spec.size.cols,
       rows: spec.size.rows,
+      purpose: isSftp ? "sftp" : "shell",
     };
     api
       .connectStart(req, onEvent)
@@ -169,11 +175,13 @@ export default function ConnectFlow(props: {
       case "host_key_changed":
         setChanged(ev);
         break;
+      case "sftp_ready":
       case "connected":
         setConnected(true);
-        props.onConnected(ev.session_id, ev.title);
+        if (ev.type === "connected") props.onConnected(ev.session_id, ev.title);
+        else api.sftpOpenWindow(ev.sftp_id).catch((e) => props.toast("error", errorMessage(e)));
         // Remember the explicit sudo choice made in this dialog for the host.
-        if (host && rememberSudoRef.current && pickedRef.current && (asRootRef.current !== host.sudo.enabled || asRootRef.current)) {
+        if (ev.type === "connected" && host && rememberSudoRef.current && pickedRef.current && (asRootRef.current !== host.sudo.enabled || asRootRef.current)) {
           api.hostSetSudo(host.id, { enabled: asRootRef.current, source: sudoSrcRef.current }).then(props.reload).catch(() => {});
         }
         const keyEntry = chosen.current?.type === "key_file" ? chosen.current.entry : null;
@@ -366,7 +374,7 @@ export default function ConnectFlow(props: {
     const total = search.results.reduce((n, r) => n + r.candidates.length, 0);
     const notReady = search.results.filter((r) => !r.complete && !skipped.includes(r.provider_id));
     return (
-      <Modal title={`Connect to ${subjectLabel}`} onClose={props.onDone} wide>
+      <Modal title={`${isSftp ? "SFTP to" : "Connect to"} ${subjectLabel}`} onClose={props.onDone} wide>
         <p className="muted small">
           {search.scope_used === "associated"
             ? "Searched only the managers where this host was found before."
@@ -454,6 +462,7 @@ export default function ConnectFlow(props: {
           {host ? " for this host" : " for this connection"} (next time it connects directly; if it fails you choose again)
         </label>
         )}
+        {!isSftp && (
         <div className="row">
           <label className="check">
             <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root with sudo -i after login
@@ -473,6 +482,7 @@ export default function ConnectFlow(props: {
             </label>
           )}
         </div>
+        )}
         <div className="actions">
           <button
             className="primary"
@@ -548,7 +558,7 @@ export default function ConnectFlow(props: {
   return (
     <>
       {!connected && !prompt && (
-        <Modal title={`Connecting to ${host?.label ?? host?.address ?? spec.profile?.name ?? ""}`} onClose={cancel}>
+        <Modal title={`${isSftp ? "SFTP: connecting" : "Connecting"} to ${host?.label ?? host?.address ?? spec.profile?.name ?? ""}`} onClose={cancel}>
           <p className="muted">{STAGES[stage] ?? stage}</p>
           <button onClick={cancel}>Cancel</button>
         </Modal>
