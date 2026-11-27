@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.7 — 2026-11-27
+* Optional (off by default) "Remember the Bitwarden/Vaultwarden master password": stored encrypted in
+  the app vault after a successful unlock, used to unlock on demand after each start; forgotten if
+  rejected; deleted when unticked. Deviation from the spec by owner decision (DECISIONS D18).
+
 ## 0.1.6 — 2026-11-27
 * Sidebar shows the name (your label, else the title of the password-manager entry used, else the
   hostname) with the IP smaller below; the entry title is stored when a credential is used and is

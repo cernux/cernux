@@ -108,7 +108,9 @@ export interface ProviderView {
   cli_path: string | null;
   ca_cert_path: string | null;
   use_system_ca: boolean;
+  remember_master_password: boolean;
   has_api_key: boolean;
+  has_master_password: boolean;
   paired_databases: number;
 }
 

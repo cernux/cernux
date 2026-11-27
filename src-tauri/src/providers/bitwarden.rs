@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::discovery::text_mentions_host;
-use crate::model::ProviderInstance;
+use crate::model::{ProviderInstance, ProviderSecret};
 use crate::secret::{scrub_json, Sensitive};
 
 const CMD_TIMEOUT: Duration = Duration::from_secs(90);
@@ -40,6 +40,8 @@ const PASSTHROUGH_ENV: &[&str] = &[
 struct Inner {
     session: Option<Zeroizing<String>>,
     last_sync: Option<Instant>,
+    /// Opt-in only (D18): master password kept in the encrypted app vault.
+    stored_master: Option<Sensitive>,
 }
 
 pub struct BitwardenProvider {
@@ -47,6 +49,7 @@ pub struct BitwardenProvider {
     cli_path: Option<String>,
     ca_cert_path: Option<String>,
     use_system_ca: bool,
+    remember_master: bool,
     client_id: Option<Sensitive>,
     client_secret: Option<Sensitive>,
     runtime_dir: PathBuf,
@@ -248,7 +251,8 @@ impl BitwardenProvider {
             client_id,
             client_secret,
             runtime_dir,
-            inner: Mutex::new(Inner { session: None, last_sync: None }),
+            inner: Mutex::new(Inner { session: None, last_sync: None, stored_master: None }),
+            remember_master: inst.remember_master_password,
         }
     }
 
@@ -312,6 +316,57 @@ impl BitwardenProvider {
             _ => "",
         };
         BwErr::Failed(format!("could not start the Bitwarden CLI '{exe}': {e}{hint}"))
+    }
+
+    pub fn set_stored_master(&self, m: Option<Sensitive>) {
+        if let Ok(mut i) = self.inner.try_lock() {
+            i.stored_master = m.filter(|_| self.remember_master);
+        }
+    }
+
+    /// Login (API key) + unlock with the given master password; stores the session in memory.
+    async fn unlock_with(&self, inner: &mut Inner, pw: &str) -> Result<(), BwErr> {
+        self.ensure_logged_in().await?;
+        let out = self.run(&["unlock", "--passwordenv", PW_ENV, "--raw"], &[(PW_ENV, pw)], None).await?;
+        if !out.ok {
+            return Err(Self::failure(&out));
+        }
+        let text = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        // --raw prints the bare session key; tolerate the descriptive format too.
+        let key = if let Some(i) = text.find("BW_SESSION=\"") {
+            text[i + 12..].split('"').next().unwrap_or("").to_string()
+        } else {
+            text.lines().last().unwrap_or("").trim().to_string()
+        };
+        if key.len() < 16 || key.chars().any(|c| c.is_whitespace()) {
+            return Err(BwErr::Failed("unexpected output from bw unlock".into()));
+        }
+        inner.session = Some(Zeroizing::new(key));
+        inner.last_sync = None;
+        Ok(())
+    }
+
+    /// Current session, unlocking on demand with the remembered master password (opt-in).
+    async fn ensure_session(&self, inner: &mut Inner) -> Result<Zeroizing<String>, (ProviderState, String, Option<ProviderAction>)> {
+        if let Some(s) = inner.session.clone() {
+            return Ok(s);
+        }
+        let Some(master) = inner.stored_master.clone() else {
+            return Err(self.locked_outcome().await);
+        };
+        match self.unlock_with(inner, master.expose()).await {
+            Ok(()) => Ok(inner.session.clone().unwrap_or_default()),
+            Err(BwErr::Failed(_)) => {
+                // Probably changed in Vaultwarden: forget it for this session and ask.
+                inner.stored_master = None;
+                Err((
+                    ProviderState::Locked,
+                    "The remembered master password was rejected (changed?). Enter it again.".into(),
+                    Some(ProviderAction::EnterMasterPassword),
+                ))
+            }
+            Err(e) => Err(Self::not_ready(e)),
+        }
     }
 
     fn ensure_runtime_dir(&self) -> Result<(), BwErr> {
@@ -516,9 +571,9 @@ impl CredentialProvider for BitwardenProvider {
 
     async fn status(&self) -> (ProviderState, Option<String>, Option<ProviderAction>) {
         let mut inner = self.inner.lock().await;
-        let Some(session) = inner.session.clone() else {
-            let (s, m, a) = self.locked_outcome().await;
-            return (s, Some(m), a);
+        let session = match self.ensure_session(&mut inner).await {
+            Ok(s) => s,
+            Err((s, m, a)) => return (s, Some(m), a),
         };
         match self.status_str(Some(&session)).await {
             Ok(s) if s == "unlocked" => (ProviderState::Ready, None, None),
@@ -539,31 +594,19 @@ impl CredentialProvider for BitwardenProvider {
             return AuthOutcome { state: ProviderState::Locked, message: Some("Master password required.".into()), updated_secret: None };
         };
         let mut inner = self.inner.lock().await;
-        let res: Result<Zeroizing<String>, BwErr> = async {
-            self.ensure_logged_in().await?;
-            let out = self.run(&["unlock", "--passwordenv", PW_ENV, "--raw"], &[(PW_ENV, pw.expose())], None).await?;
-            if !out.ok {
-                return Err(Self::failure(&out));
-            }
-            let text = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_string());
-            // --raw prints the bare session key; tolerate the descriptive format too.
-            let key = if let Some(i) = text.find("BW_SESSION=\"") {
-                text[i + 12..].split('"').next().unwrap_or("").to_string()
-            } else {
-                text.lines().last().unwrap_or("").trim().to_string()
-            };
-            if key.len() < 16 || key.chars().any(|c| c.is_whitespace()) {
-                return Err(BwErr::Failed("unexpected output from bw unlock".into()));
-            }
-            Ok(Zeroizing::new(key))
-        }
-        .await;
-        drop(pw);
+        let res = self.unlock_with(&mut inner, pw.expose()).await;
         match res {
-            Ok(k) => {
-                inner.session = Some(k);
-                inner.last_sync = None;
-                AuthOutcome { state: ProviderState::Ready, message: Some("Unlocked.".into()), updated_secret: None }
+            Ok(()) => {
+                // Opt-in (D18): remember the master password in the encrypted app vault.
+                let updated_secret = match (self.remember_master, &self.client_id, &self.client_secret) {
+                    (true, Some(id), Some(sec)) => {
+                        inner.stored_master = Some(pw.clone());
+                        Some(ProviderSecret::Bitwarden { client_id: id.clone(), client_secret: sec.clone(), master_password: Some(pw.clone()) })
+                    }
+                    _ => None,
+                };
+                drop(pw);
+                AuthOutcome { state: ProviderState::Ready, message: Some("Unlocked.".into()), updated_secret }
             }
             Err(e) => {
                 let (state, m, _) = Self::not_ready(e);
@@ -575,9 +618,9 @@ impl CredentialProvider for BitwardenProvider {
 
     async fn search(&self, query: &HostQuery) -> SearchOutcome {
         let mut inner = self.inner.lock().await;
-        let Some(session) = inner.session.clone() else {
-            let (s, m, a) = self.locked_outcome().await;
-            return SearchOutcome::not_ready(s, m, a);
+        let session = match self.ensure_session(&mut inner).await {
+            Ok(s) => s,
+            Err((s, m, a)) => return SearchOutcome::not_ready(s, m, a),
         };
         let res: Result<Vec<Candidate>, BwErr> = async {
             self.sync_if_needed(&mut inner, &session).await?;
@@ -621,9 +664,9 @@ impl CredentialProvider for BitwardenProvider {
             let (state, message, action) = Self::not_ready(e);
             ResolveError::Unavailable { state, message, action }
         };
-        let Some(session) = inner.session.clone() else {
-            let (state, message, action) = self.locked_outcome().await;
-            return Err(ResolveError::Unavailable { state, message, action });
+        let session = match self.ensure_session(&mut inner).await {
+            Ok(s) => s,
+            Err((state, message, action)) => return Err(ResolveError::Unavailable { state, message, action }),
         };
         // Always fetch the current value (A16): sync if the local copy may be stale.
         self.sync_if_needed(&mut inner, &session).await.map_err(unavailable)?;
@@ -731,6 +774,7 @@ esac
             cli_path: Some(exe.to_string_lossy().into()),
             ca_cert_path: Some(dir.join("ca.pem").to_string_lossy().into()),
             use_system_ca: true,
+            remember_master_password: false,
         };
         BitwardenProvider::new(
             &inst,
@@ -785,6 +829,61 @@ esac
         let ca = std::fs::read_to_string(d.path().join("rt").join("ca.log")).unwrap();
         assert!(ca.lines().all(|l| l.ends_with("extra-ca.pem 1")), "{ca}");
         assert!(p.validate_config().is_ok());
+    }
+
+    #[tokio::test]
+    async fn remembered_master_password_unlocks_after_restart() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("rt")).unwrap();
+        let mk = |remember: bool| {
+            let base = provider(d.path());
+            let inst = ProviderInstance {
+                id: "bw1".into(),
+                kind: ProviderKind::Bitwarden,
+                name: "Vaultwarden".into(),
+                enabled: true,
+                endpoint: None,
+                server_url: Some("https://vault.example.test".into()),
+                cli_path: base.cli_path.clone(),
+                ca_cert_path: None,
+                use_system_ca: false,
+                remember_master_password: remember,
+            };
+            BitwardenProvider::new(
+                &inst,
+                Some(Sensitive::new("user.cid".into())),
+                Some(Sensitive::new("csecret".into())),
+                d.path().join("rt").join("bw-bw1"),
+            )
+        };
+        let q = HostQuery { address: "10.0.0.11".into(), port: 22 };
+        // Not opted in: nothing to remember.
+        let p = mk(false);
+        let o = p.authenticate(AuthInput::MasterPassword(Sensitive::new("master-pw".into()))).await;
+        assert!(o.updated_secret.is_none());
+        p.lock().await;
+        // Opted in: the secret to store includes the master password.
+        let p = mk(true);
+        let o = p.authenticate(AuthInput::MasterPassword(Sensitive::new("master-pw".into()))).await;
+        let master = match o.updated_secret {
+            Some(ProviderSecret::Bitwarden { master_password: Some(m), .. }) => m,
+            other => panic!("{other:?}"),
+        };
+        p.lock().await; // app lock/exit: CLI session and data wiped
+        // "Restart": new provider with the stored master password unlocks on demand.
+        let p = mk(true);
+        p.set_stored_master(Some(master));
+        let s = p.search(&q).await;
+        assert!(s.complete && !s.candidates.is_empty(), "{:?}", s.message);
+        p.lock().await;
+        // A wrong remembered password is forgotten and the user is asked.
+        let p = mk(true);
+        p.set_stored_master(Some(Sensitive::new("old-password".into())));
+        let s = p.search(&q).await;
+        assert_eq!(s.state, ProviderState::Locked);
+        assert!(s.message.unwrap_or_default().contains("rejected"));
+        let s = p.search(&q).await;
+        assert_eq!(s.action, Some(ProviderAction::EnterMasterPassword));
     }
 
     #[test]

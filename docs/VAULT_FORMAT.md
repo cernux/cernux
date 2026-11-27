@@ -47,5 +47,6 @@ sudo opt-in), provider instances (non-secret config), provider auth material
 (Bitwarden personal API key; KeePass association id + public identification key), manual
 profiles (key file *path*, never key content), trusted host keys, settings.
 
-Never stored: app master password, password-manager master passwords, SSH/sudo passwords, key
-passphrases, private keys, `BW_SESSION`, terminal output.
+Never stored: app master password, password-manager master passwords (exception: the opt-in
+"Remember the master password" for a Bitwarden/Vaultwarden instance, DECISIONS D18), SSH/sudo
+passwords, key passphrases, private keys, `BW_SESSION`, terminal output.

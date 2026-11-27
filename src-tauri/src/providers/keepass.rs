@@ -814,6 +814,7 @@ mod tests {
             cli_path: None,
             ca_cert_path: None,
             use_system_ca: true,
+            remember_master_password: false,
         };
         let p = KeePassProvider::new(&inst, vec![]);
         let q = HostQuery { address: "10.0.0.11".into(), port: 22 };
@@ -844,6 +845,7 @@ mod tests {
             cli_path: None,
             ca_cert_path: None,
             use_system_ca: true,
+            remember_master_password: false,
         };
         let p = KeePassProvider::new(&inst, vec![]);
         let s = p.search(&HostQuery { address: "10.0.0.1".into(), port: 22 }).await;

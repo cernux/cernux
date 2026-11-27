@@ -37,6 +37,7 @@ Tip: in KeePassXC put `ssh://<ip>` in the entry URL.
 | hosts, inventories, contexts, settings | SSH and sudo passwords |
 | references to password-manager entries | your password managers' master passwords |
 | Bitwarden personal API key, KeePass pairing id | private keys, key passphrases |
+| Bitwarden master password **only if you opt in** | KeePass master passwords |
 | trusted host keys, key-file *paths* | session keys (`BW_SESSION`), terminal output |
 
 ## Documentation

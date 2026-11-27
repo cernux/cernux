@@ -160,11 +160,17 @@ pub fn build(
             Arc::new(keepass::KeePassProvider::new(inst, assocs))
         }
         ProviderKind::Bitwarden => {
-            let (id, sec) = match secret {
-                Some(ProviderSecret::Bitwarden { client_id, client_secret }) => (Some(client_id.clone()), Some(client_secret.clone())),
-                _ => (None, None),
+            let (id, sec, master) = match secret {
+                Some(ProviderSecret::Bitwarden { client_id, client_secret, master_password }) => (
+                    Some(client_id.clone()),
+                    Some(client_secret.clone()),
+                    master_password.clone().filter(|_| inst.remember_master_password),
+                ),
+                _ => (None, None, None),
             };
-            Arc::new(bitwarden::BitwardenProvider::new(inst, id, sec, runtime_dir.join(format!("bw-{}", inst.id))))
+            let p = bitwarden::BitwardenProvider::new(inst, id, sec, runtime_dir.join(format!("bw-{}", inst.id)));
+            p.set_stored_master(master);
+            Arc::new(p)
         }
     }
 }

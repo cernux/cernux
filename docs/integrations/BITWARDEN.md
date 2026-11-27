@@ -39,6 +39,13 @@ instance, SSH Client offers:
 If TLS verification fails, the provider shows a specific "certificate not trusted" message.
 Verification is never disabled (`NODE_TLS_REJECT_UNAUTHORIZED=0` is not used).
 
+## Remembering the master password (opt-in, not recommended)
+Settings → Password managers → Edit → "Remember the Bitwarden/Vaultwarden master password". Off by
+default. When enabled, the password is saved inside SSH Client's encrypted vault after the next
+successful unlock, and used to unlock on demand after each app start. If it is rejected (changed in
+Vaultwarden) it is forgotten and asked again. Unticking deletes it. This deviates from the original
+specification by decision of the product owner (DECISIONS D18).
+
 ## Not equivalent to 2FA
 Logging in with the API key does not go through the interactive two-step login. Bitwarden
 documents the API key as the recommended CLI method for accounts using FIDO2/Duo; SSH Client does

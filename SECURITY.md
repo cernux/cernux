@@ -17,7 +17,9 @@ secure by itself. A security review is planned before the first public 1.0 relea
 * Local data at rest while the app is locked: inventories, hosts, credential references,
   provider API keys, pairings and known host keys are encrypted with a key derived from your
   master password (Argon2id + XChaCha20-Poly1305, see `docs/VAULT_FORMAT.md`).
-* SSH passwords, sudo passwords and password-manager master passwords are **never stored**.
+* SSH passwords, sudo passwords and password-manager master passwords are **never stored** —
+  with one opt-in exception: the Bitwarden/Vaultwarden master password, only if you enable
+  "Remember the master password" for that instance (encrypted in the app vault; see DECISIONS D18).
   They are fetched or typed at connection time and wiped from memory on a best-effort basis.
 * Server identity is verified before any credential is sent; unexpected key changes block.
 * The UI (WebView) never receives secrets; it has no generic file/shell access, a strict CSP,

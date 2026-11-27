@@ -243,6 +243,9 @@ pub struct ProviderInstance {
     /// Bitwarden: also trust CAs installed in the operating system store.
     #[serde(default = "default_true")]
     pub use_system_ca: bool,
+    /// Bitwarden: opt-in, store the master password encrypted in the app vault (D18).
+    #[serde(default)]
+    pub remember_master_password: bool,
 }
 
 fn default_true() -> bool {
@@ -287,8 +290,14 @@ pub struct KeePassAssociation {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ProviderSecret {
     Keepass { associations: Vec<KeePassAssociation> },
-    /// Personal API key (authenticates; does NOT decrypt the vault).
-    Bitwarden { client_id: Sensitive, client_secret: Sensitive },
+    /// Personal API key (authenticates; does NOT decrypt the vault). `master_password`: only when
+    /// the user explicitly enabled "remember the master password" (owner decision D18).
+    Bitwarden {
+        client_id: Sensitive,
+        client_secret: Sensitive,
+        #[serde(default)]
+        master_password: Option<Sensitive>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -477,6 +486,7 @@ mod tests {
             cli_path: Some("\"C:\\Users\\x\\vaultwarden.crt\"".into()),
             ca_cert_path: None,
             use_system_ca: true,
+            remember_master_password: false,
         };
         p.normalize();
         assert_eq!(p.cli_path, None);
@@ -518,6 +528,7 @@ mod tests {
                 cli_path: None,
                 ca_cert_path: None,
                 use_system_ca: true,
+                remember_master_password: false,
             });
         }
         s.contexts.push(Context { id: "a".into(), name: "A".into(), allowed_providers: Some(vec!["kp".into()]) });
