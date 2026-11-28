@@ -4,6 +4,7 @@
 // Elements are found by role/text/selectors, never by screen coordinates.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 
 const OUT = process.env.E2E_OUT ?? "/tmp";
 
@@ -98,7 +99,7 @@ async function step(name, fn) {
     // Diagnostics: screenshot + visible dialog/toast texts (test data only).
     try {
       console.log("     visible:", await js(`return [...document.querySelectorAll(".modal, .toast, .error, .sidebar .host")].map(e => e.textContent).join(" | ").slice(0, 600)`));
-      writeFileSync(`${OUT}/e2e-failure.png`, Buffer.from(await wd("GET", s("/screenshot")), "base64"));
+      execFileSync("import", ["-window", "root", `${OUT}/e2e-failure.png`]);
       console.log(`     screenshot: ${OUT}/e2e-failure.png`);
     } catch (d) {
       console.log("     (diagnostics failed: " + d.message + ")");
@@ -243,6 +244,32 @@ try {
     await type(pw, MASTER + ENTER);
     await waitFor(() => byText(".sidebar .host", "test-srv"), "main window again");
   });
+  // Optional visual review: every Settings tab in every theme (E2E_SHOTS=1).
+  if (process.env.E2E_SHOTS) {
+    await step("screenshots of the Settings tabs in each theme", async () => {
+      // X display capture (WebKitWebDriver's screenshot command crashes under Xvfb).
+      const shot = async (name) => execFileSync("import", ["-window", "root", `${OUT}/${name}.png`]);
+      for (const theme of ["light", "dark", "midnight", "taupe"]) {
+        await click((await find('.side-actions button[aria-label="Settings"]'))[0]);
+        await clickText(".modal button", "General");
+        const sel = await waitFor(() => js(`return [...document.querySelectorAll(".modal select")].find(x => [...x.options].some(o => o.value === "taupe"))`), "theme select");
+        await js(
+          `Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`,
+          sel,
+          theme,
+        );
+        await sleep(300);
+        for (const tab of ["Password managers", "Contexts", "Source files", "General", "Known hosts", "Backup", "Security & about"]) {
+          await clickText(".settings-tabs button", tab);
+          await sleep(250);
+          await shot(`theme-${theme}-${tab.split(" ")[0].toLowerCase()}`);
+        }
+        await keys(ESC);
+        await sleep(200);
+        await shot(`theme-${theme}-main`);
+      }
+    });
+  }
 } finally {
   if (sid) await wd("DELETE", `/session/${sid}`).catch(() => {});
   const failed = results.filter((r) => r[0] !== "ok").length;

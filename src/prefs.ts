@@ -4,7 +4,7 @@
 import type { ITheme } from "@xterm/xterm";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
-export type ThemeName = "light" | "dark" | "midnight";
+export type ThemeName = "light" | "dark" | "midnight" | "taupe";
 
 export const THEMES: { id: ThemeName; label: string; terminal: ITheme }[] = [
   {
@@ -64,6 +64,32 @@ export const THEMES: { id: ThemeName; label: string; terminal: ITheme }[] = [
       brightWhite: "#c8d3f5",
     },
   },
+  {
+    id: "taupe",
+    label: "Taupe (dark grey-brown)",
+    terminal: {
+      background: "#1e1a17",
+      foreground: "#ddd3c7",
+      cursor: "#d4a373",
+      selectionBackground: "#4a4038",
+      black: "#2a2420",
+      red: "#d9776b",
+      green: "#a3be8c",
+      yellow: "#e5c07b",
+      blue: "#8fa9c4",
+      magenta: "#c49ad6",
+      cyan: "#8fbcbb",
+      white: "#cfc4b8",
+      brightBlack: "#6b5f55",
+      brightRed: "#e8907f",
+      brightGreen: "#b8d19e",
+      brightYellow: "#f0d49a",
+      brightBlue: "#a9c0d8",
+      brightMagenta: "#d4b0e3",
+      brightCyan: "#a6d0cf",
+      brightWhite: "#ede4da",
+    },
+  },
 ];
 
 const KEY = { theme: "ui.theme", zoom: "ui.zoom", sidebar: "ui.sidebarWidth" };
@@ -90,7 +116,7 @@ function write(k: string, v: string) {
 
 export function getTheme(): ThemeName {
   const t = read(KEY.theme);
-  if (t === "light" || t === "dark" || t === "midnight") return t;
+  if (t === "light" || t === "dark" || t === "midnight" || t === "taupe") return t;
   return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
