@@ -1,6 +1,6 @@
 [package]
 name = "ssh-client"
-version = "0.1.26"
+version = "0.1.27"
 description = "Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
 authors = ["SSH Client contributors"]
 license = "Apache-2.0"

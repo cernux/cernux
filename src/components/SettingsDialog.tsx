@@ -83,7 +83,7 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
   if (editing) return <ProviderForm init={editing} onDone={() => (setEditing(null), props.reload())} toast={props.toast} />;
 
   return (
-    <div>
+    <div className="settings-tab">
       <p className="muted small">
         SSH Client never copies your vaults: only references to entries are remembered. Master passwords are not stored (except the
         Bitwarden/Vaultwarden one, only if you enable “Remember the master password”).
@@ -316,7 +316,7 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
     }
   };
   return (
-    <div>
+    <div className="settings-tab">
       <p className="muted small">
         A context (client/environment) limits which password managers may be searched for its hosts. The scope is never widened silently.
       </p>
@@ -441,7 +441,7 @@ function SourceFiles(props: { state: StateView; reload: () => void; toast: Toast
     }
   };
   return (
-    <div>
+    <div className="settings-tab">
       <p className="muted small">
         Files imported by path are kept in sync automatically while SSH Client is unlocked (checked every 15 s). New addresses are added;
         hosts no longer in any file of their list are marked (purple dot) for you to review. Files are only read, never modified.
@@ -592,7 +592,7 @@ function General(props: { state: StateView; reload: () => void; toast: ToastFn }
   const [s, setS] = useState<Settings>(props.state.settings);
   const num = (k: keyof Settings) => (e: React.ChangeEvent<HTMLInputElement>) => setS({ ...s, [k]: Number(e.target.value.replace(/\D/g, "")) });
   return (
-    <div>
+    <div className="settings-tab">
       <Appearance />
       <div className="row">
         <Field label="Auto-lock after inactivity (minutes)">
@@ -634,7 +634,7 @@ function General(props: { state: StateView; reload: () => void; toast: ToastFn }
 function KnownHosts(props: { state: StateView; reload: () => void; toast: ToastFn }) {
   const ctxName = (id: string) => (id === "manual" ? "manual" : (props.state.contexts.find((c) => c.id === id)?.name ?? id));
   return (
-    <div>
+    <div className="settings-tab">
       <p className="muted small">Server identities you confirmed. Remove an entry only after verifying a new key independently.</p>
       <table className="small">
         <thead>
@@ -698,7 +698,7 @@ function Security(props: { version: string; toast: ToastFn }) {
     }
   };
   return (
-    <div>
+    <div className="settings-tab">
       <h3>Change master password</h3>
       <SecretInput label="Current password" value={cur} onChange={setCur} />
       <SecretInput label="New password" value={n1} onChange={setN1} />
@@ -785,7 +785,7 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
   };
 
   return (
-    <div>
+    <div className="settings-tab">
       <h3>Export an encrypted backup</h3>
       <p className="muted small">
         Everything SSH Client knows (hosts, lists, manual connections, password-manager settings, entry references, known server keys,

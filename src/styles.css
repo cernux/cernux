@@ -2,7 +2,7 @@
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
   font-size: 14px;
 }
-/* Themes: set by prefs.ts on <html data-theme="..."> (light, dark, midnight). */
+/* Themes: set by prefs.ts on <html data-theme="..."> (light, dark, midnight, taupe). */
 :root, :root[data-theme="dark"] {
   --bg: #0f141a;
   --panel: #161c24;
@@ -37,6 +37,24 @@
   --missing: #8250df;
   color-scheme: light;
 }
+:root[data-theme="taupe"] {
+  --bg: #1c1916;
+  --panel: #24201c;
+  --panel2: #2d2823;
+  --hover: #36302a;
+  --border: #433b34;
+  --text: #e3dbd1;
+  --muted: #a39686;
+  --accent: #d4a373;
+  --on-accent: #1c1916;
+  --ok: #9fbf7f;
+  --warn: #e0b45e;
+  --bad: #e07a6a;
+  --term: #1e1a17;
+  --term-text: #ddd3c7;
+  --missing: #c49ad6;
+  color-scheme: dark;
+}
 :root[data-theme="midnight"] {
   --bg: #0b0f1c;
   --panel: #121a2e;
@@ -62,7 +80,7 @@ button {
 }
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: 0.5; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
 button.danger { color: var(--bad); }
 button.link { background: none; border: none; color: var(--accent); padding: 4px; }
 button.icon { background: none; border: none; padding: 2px; color: var(--muted); display: inline-flex; align-items: center; border-radius: 4px; }
@@ -217,3 +235,13 @@ td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--bord
 .term-search input.not-found { border-color: var(--bad); }
 .term-search button.icon { width: 24px; height: 24px; justify-content: center; }
 .ctx-name { min-width: 140px; }
+
+/* Settings tabs: consistent vertical rhythm (fields, checkboxes and buttons never touch);
+   buttons keep their natural width. */
+.settings-tab { display: flex; flex-direction: column; gap: 10px; }
+.settings-tab > button, .settings-tab > .row > button { align-self: flex-start; }
+.settings-tab > h3 { margin: 10px 0 0; }
+.settings-tab > h3:first-child { margin-top: 0; }
+.settings-tab p { margin: 0; }
+.provider-block > .row { align-items: center; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }

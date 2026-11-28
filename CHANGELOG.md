@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.27 — 2026-11-27
+* New theme: Taupe (dark grey-brown), with matching terminal colours.
+* Settings: consistent spacing in every tab (e.g. "Change password" no longer touches the field
+  above); context rows aligned; checkboxes follow the theme colour.
+* GUI tests: optional screenshots of every Settings tab in every theme (`E2E_SHOTS=1`).
+
 ## 0.1.26 — 2026-11-27
 * Closing the main window keeps SSH Client running in the system tray / menu bar (sessions and
   terminal/SFTP windows stay open). Tray menu (right click): Open SSH Client, Lock now, Quit
