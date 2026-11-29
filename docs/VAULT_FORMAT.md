@@ -1,7 +1,15 @@
 # Local vault format (version 1)
 
-File: `<app data dir>/vault.json` (Linux: `~/.local/share/io.github.sshclient.desktop/`,
-Windows: `%APPDATA%\io.github.sshclient.desktop\`, macOS: `~/Library/Application Support/io.github.sshclient.desktop/`).
+File: `<app data dir>/vault.json` (Linux: `~/.local/share/io.github.cernux.desktop/`,
+Windows: `%APPDATA%\io.github.cernux.desktop\`, macOS: `~/Library/Application Support/io.github.cernux.desktop/`).
+Until 0.1.36 the app was called "SSH Client" (`io.github.sshclient.desktop`): on the first start of
+Cernux, `vault.json` and `window-state.json` are copied once from that folder, which is left
+unchanged (DECISIONS D35). The format tags and key-derivation labels below keep their original
+`ssh-client` names: they are part of the file format, and changing them would make existing vaults
+and backups unreadable.
+
+Other files in the same folder (not secret): `window-state.json` (window positions, D29) and
+`brand.json` (the logo colours of the last theme, so the native icons start in them, D35).
 Permissions 0600 (file) / 0700 (dir) on Unix.
 
 ```json
@@ -48,11 +56,18 @@ See `src-tauri/src/model.rs`. Contents: contexts, inventories (names, source fil
 hosts (normalized address, port, optional label/hostname/username, credential **references**,
 sudo opt-in), provider instances (non-secret config), provider auth material
 (Bitwarden personal API key; KeePass association id + public identification key), manual
-profiles (key file *path*, never key content), trusted host keys, settings.
+profiles (key file *path*, never key content), trusted host keys, settings, interface state
+(recently connected items, collapsed sidebar groups, "separate windows" mode, last and recent SFTP folders
+per host). New fields are optional (`serde(default)`), so the schema version is unchanged.
+
+Outside the vault, `window-state.json` (same folder, not encrypted, DECISIONS D29) keeps window
+positions and sizes keyed by window kind and opaque host ids; it holds no names, addresses or
+paths.
 
 Never stored: app master password, password-manager master passwords (exception: the opt-in
 "Remember the master password" for a Bitwarden/Vaultwarden instance, DECISIONS D18), SSH/sudo
-passwords, key passphrases, private keys, `BW_SESSION`, terminal output.
+passwords (exception: passwords of manual connections the user chose to save in Cernux,
+`profile_secrets`, DECISIONS D34), key passphrases, private keys, `BW_SESSION`, terminal output.
 
 ## Encrypted backup file (`ssh-client-backup`, version 1)
 Settings > Backup. JSON header + ciphertext:

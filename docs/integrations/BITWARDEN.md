@@ -9,11 +9,11 @@
 
 ## How it works
 1. API key (`client_id`/`client_secret`) is stored only inside the encrypted vault.
-2. On first need, SSH Client creates an isolated CLI directory
+2. On first need, Cernux creates an isolated CLI directory
    `<app data>/runtime/bw-<instance>/` (0700) and runs, without a shell:
    `bw config server <url>` → `bw login --apikey` (env `BW_CLIENTID`, `BW_CLIENTSECRET`).
    This authenticates but does **not** decrypt the vault.
-3. You type your Bitwarden master password in SSH Client when the vault must be unlocked:
+3. You type your Bitwarden master password in Cernux when the vault must be unlocked:
    `bw unlock --passwordenv SSHC_BW_MASTER --raw` → session key kept in memory only.
 4. Search: `bw sync` (at most every 30 s) → `bw list items --search <ip>` → the app keeps only
    items whose URI/name/notes/text fields contain the exact IP (boundary-checked) and discards
@@ -26,7 +26,7 @@ Your personal `bw` login/config (default data dir) is never read or changed.
 ## Self-hosted server with a self-signed / private-CA certificate
 The CLI is a Node.js program and does not always use the OS certificate store. Bitwarden
 documents `NODE_EXTRA_CA_CERTS` for this case (CLI help, "Using self-signed certificates"). Per
-instance, SSH Client offers:
+instance, Cernux offers:
 * **Trust the certificates installed in the operating system** (default on):
   * Linux: `NODE_EXTRA_CA_CERTS` = system bundle (`/etc/ssl/certs/ca-certificates.crt`,
     `/etc/pki/tls/certs/ca-bundle.crt`, …). Install your CA first (`update-ca-certificates` /
@@ -41,14 +41,14 @@ Verification is never disabled (`NODE_TLS_REJECT_UNAUTHORIZED=0` is not used).
 
 ## Remembering the master password (opt-in, not recommended)
 Settings → Password managers → Edit → "Remember the Bitwarden/Vaultwarden master password". Off by
-default. When enabled, the password is saved inside SSH Client's encrypted vault after the next
+default. When enabled, the password is saved inside Cernux's encrypted vault after the next
 successful unlock, and used to unlock on demand after each app start. If it is rejected (changed in
 Vaultwarden) it is forgotten and asked again. Unticking deletes it. This deviates from the original
 specification by decision of the product owner (DECISIONS D18).
 
 ## Not equivalent to 2FA
 Logging in with the API key does not go through the interactive two-step login. Bitwarden
-documents the API key as the recommended CLI method for accounts using FIDO2/Duo; SSH Client does
+documents the API key as the recommended CLI method for accounts using FIDO2/Duo; Cernux does
 not claim it provides MFA.
 
 ## Sources consulted (2026-11-27)

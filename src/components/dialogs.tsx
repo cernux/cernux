@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal } from "./ui";
 
 /**
@@ -42,18 +42,59 @@ export function DialogHost() {
     (cur.resolve as (x: typeof v) => void)(v);
   };
   if (cur.kind === "confirm")
-    return (
-      <Modal title={cur.title} onClose={() => done(false)}>
-        <p className="pre-wrap">{cur.message}</p>
-        <div className="actions">
-          <button className={cur.danger ? "danger" : "primary"} autoFocus onClick={() => done(true)}>
-            {cur.ok}
-          </button>
-          <button onClick={() => done(false)}>Cancel</button>
-        </div>
-      </Modal>
-    );
+    return <ConfirmDialog key={queue.length} title={cur.title} message={cur.message} ok={cur.ok} danger={cur.danger} done={(v) => done(v)} />;
   return <TextDialog key={queue.length} title={cur.title} value={cur.value} done={(v) => done(v)} />;
+}
+
+/**
+ * Confirmation: ← → ↑ ↓ or Tab move between the buttons, Enter chooses the selected one, Esc
+ * cancels. Irreversible (danger) actions start on Cancel, the others on the action. The keys are
+ * taken before anything else in the window (terminal, SFTP lists) while the dialog is open.
+ */
+function ConfirmDialog(props: { title: string; message: string; ok: string; danger: boolean; done: (v: boolean) => void }) {
+  const [sel, setSel] = useState(props.danger ? 1 : 0);
+  const okRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const selRef = useRef(sel);
+  selRef.current = sel;
+  useEffect(() => {
+    (sel === 0 ? okRef : cancelRef).current?.focus();
+  }, [sel]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Tab"].includes(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSel((s) => 1 - s);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        props.done(selRef.current === 0);
+      }
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <Modal title={props.title} onClose={() => props.done(false)}>
+      <p className="pre-wrap">{props.message}</p>
+      <div className="actions">
+        <button
+          ref={okRef}
+          className={(props.danger ? "danger" : "primary") + (sel === 0 ? " selected" : "")}
+          onFocus={() => setSel(0)}
+          onClick={() => props.done(true)}
+        >
+          {props.ok}
+        </button>
+        <button ref={cancelRef} className={sel === 1 ? "selected" : ""} onFocus={() => setSel(1)} onClick={() => props.done(false)}>
+          Cancel
+        </button>
+      </div>
+      <p className="muted small">← → choose · Enter confirms · Esc cancels</p>
+    </Modal>
+  );
 }
 
 function TextDialog(props: { title: string; value: string; done: (v: string | null) => void }) {

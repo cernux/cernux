@@ -501,7 +501,7 @@ impl KeePassProvider {
             ),
             KpError::Code(E_ASSOCIATION_FAILED, _) => (
                 ProviderState::AuthRequired,
-                format!("SSH Client is not paired with the open {app} database. Pair to continue."),
+                format!("Cernux is not paired with the open {app} database. Pair to continue."),
                 Some(ProviderAction::Pair),
             ),
             KpError::Code(E_ACTION_CANCELLED_OR_DENIED, _) => {
@@ -595,6 +595,45 @@ impl CredentialProvider for KeePassProvider {
                 AuthOutcome { state, message: Some(m), updated_secret: None }
             }
         }
+    }
+
+    async fn save_login(&self, login: &super::NewLogin<'_>) -> Result<String, String> {
+        let url = host_url("ssh", login.address);
+        let mut inner = self.inner.lock().await;
+        self.ensure_associated(&mut inner, true).await.map_err(|e| self.map_error(e).1)?;
+        let assoc_id = inner.associations.first().map(|a| a.id.clone()).ok_or_else(|| format!("{} is not paired.", self.app_name()))?;
+        {
+            let conn = inner.conn.as_mut().ok_or_else(|| format!("{} is not running.", self.app_name()))?;
+            let mut p = Map::new();
+            p.insert("url".into(), json!(url));
+            p.insert("submitUrl".into(), json!(url));
+            p.insert("id".into(), json!(assoc_id));
+            p.insert("login".into(), json!(login.username));
+            p.insert("password".into(), json!(login.password));
+            p.insert("uuid".into(), json!(""));
+            match tokio::time::timeout(T_INTERACTIVE, conn.request("set-login", p, true)).await {
+                Err(_) => {
+                    inner.conn = None;
+                    return Err(format!("{} did not answer in time.", self.app_name()));
+                }
+                Ok(Err(e)) => {
+                    inner.conn = None;
+                    return Err(self.map_error(e).1);
+                }
+                Ok(Ok(_)) => {}
+            }
+        }
+        // The protocol does not return the new entry: find it (same user name and password).
+        let mut entries = self
+            .get_logins_once(&mut inner, &HostQuery { address: login.address.to_string(), port: login.port })
+            .await
+            .map_err(|e| self.map_error(e).1)?;
+        let found = entries
+            .iter()
+            .find(|e| entry_str(e, "login").as_deref() == Some(login.username) && e.get("password").and_then(Value::as_str) == Some(login.password))
+            .and_then(|e| entry_str(e, "uuid"));
+        entries.iter_mut().for_each(scrub_json);
+        found.ok_or_else(|| format!("The entry was saved in {} but could not be found again; search for it when connecting.", self.app_name()))
     }
 
     async fn search(&self, query: &HostQuery) -> SearchOutcome {
@@ -727,6 +766,7 @@ mod tests {
             let host_secret = SecretKey::from(random::<32>());
             let mut client_pub: Option<PublicKey> = None;
             let mut associated = false;
+            let mut created: Vec<Value> = Vec::new();
             let mut buf = Vec::new();
             let mut chunk = [0u8; 65536];
             loop {
@@ -779,13 +819,22 @@ mod tests {
                             continue;
                         }
                     }
+                    "set-login" => {
+                        assert!(associated);
+                        assert_eq!(inner["id"], "ssh-client-test");
+                        assert_eq!(inner["uuid"], "");
+                        created.push(json!({"login": inner["login"], "name": inner["url"], "password": inner["password"], "uuid": format!("new-{}", created.len() + 1)}));
+                        json!({"count": null, "entries": null, "error": ""})
+                    }
                     "get-logins" => {
                         assert!(associated);
                         if inner["url"] == "ssh://10.0.0.11" {
-                            json!({"count": 2, "entries": [
-                                {"login": "admin", "name": "web01 admin", "password": "pw-admin", "uuid": "u1", "group": "Servers"},
-                                {"login": "root", "name": "web01 root", "password": "pw-root", "uuid": "u2"}
-                            ]})
+                            let mut list = vec![
+                                json!({"login": "admin", "name": "web01 admin", "password": "pw-admin", "uuid": "u1", "group": "Servers"}),
+                                json!({"login": "root", "name": "web01 root", "password": "pw-root", "uuid": "u2"}),
+                            ];
+                            list.extend(created.iter().cloned());
+                            json!({"count": list.len(), "entries": list})
                         } else {
                             let e = json!({"action": action, "errorCode": "15", "error": "No logins found"});
                             s.write_all(&serde_json::to_vec(&e).unwrap()).await.unwrap();
@@ -831,6 +880,11 @@ mod tests {
         assert!(matches!(p.resolve("zzz", &q).await, Err(ResolveError::NotMatching)));
         let none = p.search(&HostQuery { address: "10.0.0.99".into(), port: 22 }).await;
         assert!(none.complete && none.candidates.is_empty());
+        // Saving a typed password creates an entry and returns its reference.
+        let new = super::super::NewLogin { title: "srv", address: "10.0.0.11", port: 22, username: "deploy", password: "typed-pw" };
+        let r = p.save_login(&new).await.unwrap();
+        assert_eq!(r, "new-1");
+        assert_eq!(&*p.resolve("new-1", &q).await.unwrap().password, "typed-pw");
     }
 
     #[tokio::test]

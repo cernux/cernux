@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SSH Client",
-  "version": "0.1.27",
-  "identifier": "io.github.sshclient.desktop",
+  "productName": "Cernux",
+  "version": "0.1.38",
+  "identifier": "io.github.cernux.desktop",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
@@ -14,11 +14,12 @@
     "windows": [
       {
         "label": "main",
-        "title": "SSH Client",
+        "title": "Cernux",
         "width": 1200,
         "height": 760,
         "minWidth": 720,
         "minHeight": 420,
+        "visible": false,
         "dragDropEnabled": true
       }
     ],
@@ -31,10 +32,10 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
-    "shortDescription": "Open-source SSH client that uses your existing password managers",
-    "longDescription": "Discovers hosts from text files and retrieves credentials on demand from KeePassXC, KeePass (KeePassNatMsg) and Bitwarden/Vaultwarden, without duplicating your secrets. Local-first, no telemetry.",
+    "shortDescription": "Where hosts meet credentials. Open-source SSH client that uses your existing password managers",
+    "longDescription": "Cernux (Cernunnos + Unix) discovers hosts from text files and retrieves credentials on demand from KeePassXC, KeePass (KeePassNatMsg) and Bitwarden/Vaultwarden, without duplicating your secrets. Local-first, no telemetry.",
     "license": "Apache-2.0",
-    "copyright": "SSH Client contributors",
+    "copyright": "Cernux contributors",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -48,7 +49,14 @@
         "silent": true
       },
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "installer/nsis-header.bmp",
+        "sidebarImage": "installer/nsis-sidebar.bmp"
+      },
+      "wix": {
+        "bannerPath": "installer/wix-banner.bmp",
+        "dialogImagePath": "installer/wix-dialog.bmp"
       }
     },
     "macOS": {

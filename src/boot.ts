@@ -5,7 +5,7 @@ function show(msg: string) {
   if (root && !root.hasChildNodes()) {
     const pre = document.createElement("pre");
     pre.style.cssText = "padding:16px;white-space:pre-wrap;color:#e5534b;font:13px monospace";
-    pre.textContent = `SSH Client failed to start:\n${msg}`;
+    pre.textContent = `Cernux failed to start:\n${msg}`;
     root.appendChild(pre);
   }
 }

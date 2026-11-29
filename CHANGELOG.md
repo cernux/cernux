@@ -2,6 +2,182 @@
 
 ## Unreleased
 
+## 0.1.38 — 2026-11-29
+* The name in the empty terminal area is written in capitals, like the CERNUX wordmark.
+
+## 0.1.37 — 2026-11-29
+* **SSH Client is now Cernux** — *Where hosts meet credentials.* The name comes from Cernunnos,
+  the antlered figure of Celtic mythology, and Unix. New logo (a geometric deer: the left antler
+  stands for your host sources, the right one for your password managers, meeting in the head)
+  and the official "Celtic green" palette (D35).
+* Your data moves with you: on the first start, Cernux copies the encrypted data and window
+  positions of SSH Client (same master password). SSH Client's folder is left unchanged and can
+  be removed after uninstalling it. Interface preferences (theme, scale, terminal font, OSC 52)
+  start from their defaults once. Cernux installs next to SSH Client: uninstall SSH Client
+  yourself (its "delete application data" option does not touch Cernux's data).
+* The logo and the app icon follow the theme: on the setup/unlock screens, the empty terminal
+  area and Settings → About inside the app, and the window, taskbar and tray icons on Windows and
+  Linux (X11) and the Dock icon on macOS — changed immediately, without restarting. Small icons
+  (16-32 px) use slightly thicker strokes so both antlers stay visible. Installers, shortcuts
+  and the macOS menu bar (monochrome) keep the official icon.
+* New theme **Cernux (official, Celtic green)**, the default when the system prefers dark.
+* Installers in the official identity: new icons, NSIS installer side and header images (and
+  for the MSI built in CI). New backups are saved as `.cernuxbak`; `.sshcbak` backups made by
+  SSH Client can still be restored.
+
+## 0.1.36 — 2026-11-29
+* Manual connections can save a password (D34, owner decision — deviation from spec 7.2):
+  after a typed password works, SSH Client asks where to save it: in a password manager (a new
+  entry is created in KeePassXC / KeePass / Bitwarden and the connection uses it), in SSH Client
+  (encrypted with the master password), in both (SSH Client's copy is used when the manager is
+  not available), "Not now", or "Never for this connection". Without a password manager the choice
+  is SSH Client. New authentication "Password saved in SSH Client" in the connection editor (set
+  or forget it there). Saved passwords are left out of backups made without credentials.
+* Servers that require a key AND a password (`AuthenticationMethods publickey,password`): after
+  the key is accepted, the password comes from the entry chosen with the key, else the password
+  saved in SSH Client, else it is asked. Integration test with such a server.
+* SFTP rename in place selects the whole name, extension included.
+
+## 0.1.35 — 2026-11-29
+* Fix: in the "separate windows" mode, windows opened one after another could land exactly on top
+  of the previous one (the fallback position restarted at the same corner every time, and windows
+  the app had arranged were treated as if you had placed them, so there was never free space).
+  Now windows placed by the app make room when a new one opens (windows you moved or resized
+  yourself keep their place); more free space is searched (denser grid, other monitors); a
+  window never starts where another one starts; one arrangement at a time.
+* SFTP: Delete on the server asks and deletes (there is no recycle bin there); on this computer
+  Delete moves to the Recycle Bin / Trash and Shift+Delete deletes permanently (after asking).
+* SFTP: rename in place with F2 or Ctrl+R (Windows style: the name before the extension is
+  selected; Enter or leaving the field saves, Esc cancels), on both sides.
+* SFTP: right-click menu (Open, Copy to the other side, Rename, Delete, New folder, Refresh) on an
+  item or the empty area, on both sides (new folders on this computer too); the New folder /
+  Rename / Delete buttons are gone.
+* SFTP: back / forward through the folders visited on each side: the mouse's side buttons (on the
+  side under the pointer) or ◀ ▶ at the top of each side.
+* SFTP: × on each recent folder to remove it (or Delete in the list).
+* SFTP in a narrow window: the sides shrink (fields narrow, titles cut with "…") and below 720 px
+  they stack; no more horizontal scroll cutting off the left side.
+* Confirmations: ← → ↑ ↓ or Tab choose the button, Enter confirms the selected one, Esc cancels;
+  irreversible actions (delete on the server, delete permanently, remove…) start on Cancel.
+* Settings: "Security" and "About" are separate tabs; the fonts credit left About (the font
+  licences are still included in the application).
+
+## 0.1.34 — 2026-11-29
+* "Separate windows" mode arranges the windows over the screen(s) (D33): windows with a
+  remembered place keep it; the others (and windows on top of another, e.g. the same host twice)
+  go to free places of a grid next to the list, which sits at the left of its monitor at full
+  height. The grid depends on the number of windows and on each monitor's size and shape (side by
+  side on wide and ultrawide monitors, rows on portrait ones, never below about 80 × 20
+  characters); with several monitors the main window's monitor is filled first up to a
+  comfortable number for its size, then the others from left to right, then all get denser;
+  beyond that, cascade. New "Organize windows" button (only in that mode) re-tiles everything.
+  On Windows the invisible window borders are compensated so the windows touch.
+* Narrow sidebar window: notifications appear above the bottom buttons instead of covering them;
+  the buttons share the width.
+
+## 0.1.33 — 2026-11-29
+* SFTP keyboard: ↑/↓ move through the files (Shift extends the selection), Home/End/PgUp/PgDn,
+  ←/→ or Tab change side, Enter opens a folder, Backspace goes up, Ctrl+A selects all, and
+  Shift+→ / Shift+← copy the selection to the other side (in the arrow's direction; asks only
+  before replacing). The shortcuts are shown at the bottom of the window.
+* SFTP recent folders (max 10 per side and host, encrypted vault): Ctrl+↓ / Ctrl+↑ — hold Ctrl,
+  press the arrow to choose, release to open (or the clock button next to the path). Only folders
+  worked in are kept (a file selected, files copied from/to it, its path typed, something
+  created/renamed/deleted in it), not every folder passed through.
+* SFTP transfers: all listed at the bottom with progress; up to 2 run at the same time and the
+  others wait in the queue; × cancels a running transfer (the file being copied is deleted, never
+  left half done), removes a waiting one, or clears a finished one.
+* SFTP filter: besides plain text, `*` and `?` wildcards (`*cli*`, `*.log`, `cli?.txt`) and
+  regular expressions between slashes (`/^cli.*\.log$/`); an invalid expression is shown.
+
+## 0.1.32 — 2026-11-28
+* Tabs of the same host keep their number: with (1) (2) (3) (4) open, closing (3) leaves
+  (1) (2) (4); the next one opened takes the lowest free number.
+* Reordering tabs is animated: the dragged tab is lifted and follows the mouse, the others slide
+  to their new place.
+* Scrollbars: the terminal's was 14 px wide, nearly invisible (light themes) and faded out when
+  the mouse stopped. All scrollbars in the app (terminals, lists, dialogs, SFTP) are now the same:
+  8 px, rounded, a subtle track and a lighter bar in the theme's colours, no arrows, lighter on
+  hover; the terminal's stays visible while there is scrollback (it also shows search matches).
+* Detached terminal windows: on Windows and Linux (X11), drag the window by its own title bar
+  onto the main window's tabs to put it back as a tab at that place (the tab bar is highlighted
+  while you are over it); the floating re-attach handle is gone there. Where this cannot be
+  detected (Wayland, macOS) the handle stays. New SFTP button in detached windows (files over the
+  same connection, no new login).
+
+## 0.1.31 — 2026-11-28
+* Terminal fonts (Settings > General, with a preview): Cascadia Mono (default), JetBrains Mono,
+  Fira Code, Source Code Pro, Maple Mono, or the system font. Chosen from usage data (Google
+  Fonts popularity, GitHub stars, editor/terminal defaults; D30) and checked for the characters
+  terminals draw borders with; bundled with the app (544 KB, SIL OFL 1.1), so they look the same
+  on every computer. Applies to open terminals in every window. Fira Code, JetBrains Mono and
+  Maple Mono show ligatures (e.g. `=>` as one symbol); Cascadia Mono and Source Code Pro do not.
+
+## 0.1.30 — 2026-11-28
+* Window positions and sizes are remembered between sessions (D29): the main window in each
+  layout (tabs / "separate windows" sidebar), terminal windows per host and per mode, Settings,
+  Import, the editors and SFTP windows (per host). A second window of the same host opens a little
+  offset; a remembered place on a screen that is no longer connected is not used. The main window
+  appears where it was already on the lock screen.
+* SFTP window: the folders shown on each side are remembered per host (encrypted vault); a filter
+  per side (typing letters while a side is selected starts it, Enter opens the first folder, Esc
+  clears; hidden items are unselected so actions never touch them); column header with
+  resizable Size / Modified columns (drag the separators, double-click resets; remembered on this
+  computer).
+* The right-click menu always fits inside the window (in the narrow "separate windows" layout it
+  was cut off at the window's edge); notifications fit narrow windows too.
+* Two new themes: Mint (light green) and Ember (dark red) — 11 themes.
+* GUI tests (24 steps): SFTP filter / columns / remembered folders, context menu in the narrow
+  window, window positions and SFTP folders after a restart.
+
+## 0.1.29 — 2026-11-28
+* Security: pasted text can no longer run hidden commands. The terminal engine passed escape
+  sequences in clipboard text through, so text ending the "bracketed paste" early
+  (`ESC[201~`) made the shell run the rest as if typed (e.g. text swapped by a web page, or put
+  in the clipboard by a server through OSC 52). Control characters are now removed from every
+  paste (Ctrl+Shift+V, right click, Shift+Insert / middle click) and from OSC 52 copies; text,
+  tabs and line breaks are kept. GUI test reproduces the attack (it ran on 0.1.28).
+* The OSC 52 bar ("Copy / Always allow") shows the text that would be copied.
+* Smoother tab dragging with large host lists: the window is no longer redrawn on every mouse
+  move while a tab is dragged out (3000 hosts: 22 → 17 ms per frame in the test environment).
+* GUI tests: paste injection, optional measurements (`E2E_PERF=1`: memory per window, window
+  opening times, frame time while dragging with 3000 hosts).
+
+## 0.1.28 — 2026-11-28
+* "Separate windows" mode (new button at the bottom of the sidebar): every open tab becomes its
+  own window and the main window shrinks to the sidebar; new terminals always open in a window.
+  Clicking the button again brings the windows back as tabs. Remembered across restarts (D28).
+  The lock screen keeps the normal size.
+* Settings, Import hosts, Edit host and New/Edit manual connection open as normal windows
+  instead of overlays in the main window (one window per item; opening it again brings it to the
+  front; files dropped on the main window go to the Import window). Connection prompts (server
+  key, password, choose entry), confirmations and connection details stay in the window where
+  they were triggered (D28).
+* Sidebar dots also show connections open in separate windows.
+* Terminal fits its frame: no more dark border and uncovered strip around the terminal (a CSS
+  class clash with xterm.js added padding and showed xterm's black background); the active tab
+  now flows into the terminal.
+* Five new themes: Sepia (warm light), Graphite (neutral grey), Ocean (dark teal), Forest (dark
+  green) and Plum (dark purple), each with matching terminal colours (9 themes in total).
+* Tabs can be dragged: along the tab bar to reorder; away from it (below the tab bar or out of
+  the window) to open the tab in its own window where it is dropped. In a detached window, drag
+  the re-attach handle onto the main window to put the tab back at that place (a click still
+  re-attaches). "web01 (2)" keeps its number when tabs are reordered.
+* Copy in programs that handle the mouse themselves (e.g. tmux, vim, mc): their copy
+  request (OSC 52) now asks "Copy / Always allow" (D26); "Always allow" can be changed in
+  Settings > General. Reading the clipboard is never allowed. Holding Shift (Option on macOS)
+  while selecting uses the terminal's own selection.
+* Inventories can be renamed by clicking their pill in Settings > Contexts (Enter saves, Esc
+  cancels).
+* Collapsed sidebar groups are saved in the encrypted vault (immediately written, part of
+  backups) instead of the WebView's storage, which may not be written when the app quits right
+  after a change (D27). Checked by a GUI test that restarts the app.
+* GUI tests (21 steps): terminal frame, OSC 52 permission, tab reorder and drag-out/re-attach,
+  separate windows mode (also after a restart), dialog windows (single instance), inventory
+  rename, collapsed groups after a restart; screenshots in every theme (`E2E_SHOTS=1`).
+* Fix (found by the GUI tests): the terminal font size changed in the Settings window now also
+  applies to terminals in other windows.
+
 ## 0.1.27 — 2026-11-27
 * New theme: Taupe (dark grey-brown), with matching terminal colours.
 * Settings: consistent spacing in every tab (e.g. "Change password" no longer touches the field

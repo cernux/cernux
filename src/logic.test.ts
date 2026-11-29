@@ -1,4 +1,4 @@
-import { autoPick, compareAddress, filterHosts, hostBadge, passwordStrength, rememberedCredential } from "./logic";
+import { autoPick, compareAddress, decodeOsc52, nameFilter, sanitizePaste, filterHosts, hostBadge, passwordStrength, rememberedCredential } from "./logic";
 import type { Host, ProviderResult } from "./types";
 
 const host = (over: Partial<Host>): Host => ({
@@ -109,8 +109,65 @@ describe("rememberedCredential", () => {
       sudo: { enabled: false, source: { type: "same_password" as const } },
       login_key: null,
       list_id: null,
+      has_saved_password: false,
+      save_offer_declined: false,
     };
     expect(rememberedCredential("auto", undefined, p)).toEqual({ provider_id: "bw", credential_ref: "i1" });
     expect(rememberedCredential("auto", undefined, { ...p, auth: { type: "search" } })).toBeNull();
+  });
+});
+
+describe("decodeOsc52", () => {
+  const b64 = (t: string) => btoa(String.fromCharCode(...new TextEncoder().encode(t)));
+  it("decodes clipboard writes (UTF-8)", () => {
+    expect(decodeOsc52(`c;${b64("hello")}`)).toBe("hello");
+    expect(decodeOsc52(`;${b64("olá — ✓")}`)).toBe("olá — ✓");
+  });
+  it("never answers queries and rejects invalid data", () => {
+    expect(decodeOsc52("c;?")).toBeNull();
+    expect(decodeOsc52("c;")).toBeNull();
+    expect(decodeOsc52("nonsense")).toBeNull();
+    expect(decodeOsc52("c;***")).toBeNull();
+    expect(decodeOsc52(`c;${btoa("\xff\xfe")}`)).toBeNull();
+    expect(decodeOsc52(`c;${"A".repeat(1_400_004)}`)).toBeNull();
+  });
+});
+
+describe("sanitizePaste", () => {
+  it("removes escape sequences and other control characters, keeps text, tabs and newlines", () => {
+    expect(sanitizePaste("echo SAFE\u001b[201~rm -rf ~\r")).toBe("echo SAFE[201~rm -rf ~\r");
+    expect(sanitizePaste("a\tb\nc\r\nd")).toBe("a\tb\nc\r\nd");
+    expect(sanitizePaste("x\u007f\u0008\u009b31my\u0000")).toBe("x31my");
+    expect(sanitizePaste("olá — ✓ 日本")).toBe("olá — ✓ 日本");
+  });
+  it("is applied to OSC 52 copies", () => {
+    const b64 = btoa("ls\u001b[201~id\n");
+    expect(decodeOsc52(`c;${b64}`)).toBe("ls[201~id\n");
+    expect(decodeOsc52(`c;${btoa("\u001b\u001b")}`)).toBeNull();
+  });
+});
+
+describe("nameFilter", () => {
+  const names = ["client.log", "Cli-tool", "mycli", "server.log", "cli1.txt", "cli22.txt", "a.b"];
+  const run = (f: string) => names.filter(nameFilter(f).match);
+  it("plain text: contains, case-insensitive", () => {
+    expect(run("cli")).toEqual(["client.log", "Cli-tool", "mycli", "cli1.txt", "cli22.txt"]);
+    expect(run("")).toEqual(names);
+  });
+  it("wildcards: * and ? on the whole name", () => {
+    expect(run("*cli*")).toEqual(["client.log", "Cli-tool", "mycli", "cli1.txt", "cli22.txt"]);
+    expect(run("*.log")).toEqual(["client.log", "server.log"]);
+    expect(run("cli*")).toEqual(["client.log", "Cli-tool", "cli1.txt", "cli22.txt"]);
+    expect(run("cli?.txt")).toEqual(["cli1.txt"]);
+    expect(run("a.b")).toEqual(["a.b"]);
+    expect(run("a?b")).toEqual(["a.b"]);
+    expect(run("*(x)*")).toEqual([]);
+  });
+  it("regular expressions between slashes", () => {
+    expect(run("/^cli\\d+\\.txt$/")).toEqual(["cli1.txt", "cli22.txt"]);
+    expect(run("/log$/")).toEqual(["client.log", "server.log"]);
+    const bad = nameFilter("/([a-/");
+    expect(bad.error).toBeTruthy();
+    expect(names.filter(bad.match)).toEqual(names);
   });
 });

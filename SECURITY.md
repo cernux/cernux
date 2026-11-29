@@ -12,15 +12,17 @@ reports within 7 days.
 This project has **not been independently audited**. Being open source does not make it
 secure by itself. A security review is planned before the first public 1.0 release.
 
-## What SSH Client protects
+## What Cernux protects
 
 * Local data at rest while the app is locked: inventories, hosts, credential references,
   provider API keys, pairings and known host keys are encrypted with a key derived from your
   master password (Argon2id + XChaCha20-Poly1305, see `docs/VAULT_FORMAT.md`).
-* SSH passwords, sudo passwords and password-manager master passwords are **never stored** —
-  with one opt-in exception: the Bitwarden/Vaultwarden master password, only if you enable
-  "Remember the master password" for that instance (encrypted in the app vault; see DECISIONS D18).
-  They are fetched or typed at connection time and wiped from memory on a best-effort basis.
+* SSH passwords, sudo passwords and password-manager master passwords are **not stored** unless
+  you choose so: the Bitwarden/Vaultwarden master password if you enable "Remember the master
+  password" (DECISIONS D18), and the password of a manual connection if you choose to save it in
+  Cernux (DECISIONS D34; saving it in your password manager is offered first). Those are kept
+  encrypted in the app vault. Otherwise they are fetched or typed at connection time and wiped
+  from memory on a best-effort basis.
 * Server identity is verified before any credential is sent; unexpected key changes block.
 * The UI (WebView) never receives secrets; it has no generic file/shell access, a strict CSP,
   and every backend command checks the lock state and the calling window.

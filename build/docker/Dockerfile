@@ -1,4 +1,4 @@
-# Reproducible build environment for SSH Client (Linux native + Windows cross-compile).
+# Reproducible build environment for Cernux (Linux native + Windows cross-compile).
 # macOS bundles cannot be produced here: they require Apple's SDK on macOS (see docs/BUILDING.md).
 FROM rust:1-bookworm
 

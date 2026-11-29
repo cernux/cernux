@@ -24,6 +24,8 @@ export interface VaultStatus {
   unlocked: boolean;
   version: string;
   min_password_chars: number;
+  /** The data was copied from SSH Client (the app's former name) at this start (D35). */
+  legacy_imported: boolean;
 }
 
 export interface Context {
@@ -105,8 +107,16 @@ export type ProfileAuth =
   | { type: "search" }
   | { type: "ask_password" }
   | { type: "provider_ref"; provider_id: string; credential_ref: string }
-  | { type: "key_file"; path: string; passphrase_ref?: { provider_id: string; credential_ref: string } | null }
-  | { type: "agent"; fingerprint: string | null };
+  | {
+      type: "key_file";
+      path: string;
+      passphrase_ref?: { provider_id: string; credential_ref: string } | null;
+      /** Entry whose password is used when the server also wants a password after the key. */
+      entry?: { provider_id: string; credential_ref: string } | null;
+    }
+  | { type: "agent"; fingerprint: string | null; entry?: { provider_id: string; credential_ref: string } | null }
+  /** Password saved in Cernux (D34). */
+  | { type: "saved_password" };
 
 export interface Profile {
   id: string;
@@ -120,6 +130,17 @@ export interface Profile {
   login_key: LoginKey | null;
   /** Sidebar list (inventory id); null = Manual connections. */
   list_id: string | null;
+  /** A password is saved in Cernux for this connection. */
+  has_saved_password: boolean;
+  /** "Don't ask again" was chosen when offered to save a typed password. */
+  save_offer_declined: boolean;
+}
+
+/** The typed password worked: where may it be saved. */
+export interface SaveOffer {
+  token: string;
+  title: string;
+  providers: { id: string; name: string }[];
 }
 
 export interface ProviderView {
@@ -166,6 +187,17 @@ export interface StateView {
   settings: Settings;
   /** Recently connected: host ids or "p:" + manual connection id, most recent first. */
   recent: string[];
+  /** Collapsed sidebar groups (list ids, "__manual", "__recent"). */
+  collapsed: string[];
+  /** "Separate windows" mode: every terminal in its own window, main window = sidebar only. */
+  window_mode: boolean;
+}
+
+/** What a dialog window shows: kind "settings" | "import" | "host" | "profile". */
+export interface DialogInit {
+  kind: string;
+  id: string | null;
+  paths: string[];
 }
 
 export interface Special {
@@ -229,7 +261,8 @@ export type CredentialChoice =
       /** Entry chosen with the key: username, first passphrase candidate, sudo password. */
       entry?: { provider_id: string; credential_ref: string } | null;
     }
-  | { type: "agent"; fingerprint: string | null };
+  | { type: "agent"; fingerprint: string | null; entry?: { provider_id: string; credential_ref: string } | null }
+  | { type: "saved_password" };
 
 export interface ConnectRequest {
   target: Target;
@@ -273,6 +306,7 @@ export type ConnectEvent =
     }
   | { type: "choose_agent_identity"; request_id: string; identities: AgentIdentityView[] }
   | { type: "choose_login_key"; request_id: string; keys: string[] }
+  | { type: "save_offer"; token: string; title: string; providers: { id: string; name: string }[] }
   | { type: "connected"; session_id: string; title: string; summary: ConnSummary }
   | { type: "sftp_ready"; sftp_id: string; title: string }
   | { type: "failed"; message: string; credential_status: string | null }
@@ -297,6 +331,8 @@ export interface ConnSummary {
   detail: string | null;
   host_key: string;
   sudo: string | null;
+  /** sudo -i confirmed: root shell. */
+  elevated: boolean;
   connected_at: number;
 }
 
@@ -332,6 +368,12 @@ export interface SftpListing {
 }
 
 export interface SftpWindowInfo {
+  /** Folders shown last time for this host (null: start at home). */
+  remote_start: string | null;
+  local_start: string | null;
+  /** Recent folders for this host, most recent first (max 10 per side). */
+  recent_remote: string[];
+  recent_local: string[];
   sftp_id: string;
   title: string;
   remote_home: string;
@@ -342,7 +384,8 @@ export type TransferEvent =
   | { type: "progress"; file: string; done: number; total: number; files_done: number }
   | { type: "skipped"; name: string; reason: string }
   | { type: "finished"; files: number; bytes: number }
-  | { type: "failed"; message: string };
+  | { type: "failed"; message: string }
+  | { type: "cancelled"; files: number; bytes: number };
 
 export interface BackupSummary {
   created_at: number;

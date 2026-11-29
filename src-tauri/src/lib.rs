@@ -1,11 +1,16 @@
-//! SSH Client - backend (Rust / Tauri 2).
+//! Cernux - backend (Rust / Tauri 2). Where hosts meet credentials.
 //!
 //! The backend owns secrets, lock state, SSH sessions and encrypted storage.
 //! The WebView only receives metadata, states and terminal data.
 
+mod arrange;
+mod brand;
+#[cfg(test)]
+mod brand_assets;
 mod commands;
 mod discovery;
 mod error;
+mod legacy;
 mod model;
 mod providers;
 mod secret;
@@ -14,6 +19,8 @@ mod sources;
 mod ssh;
 mod state;
 mod vault;
+mod windrag;
+mod winstate;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -36,12 +43,12 @@ fn show_main(app: &AppHandle) {
 
 /// System tray / menu bar icon. Right click: menu; left click (Windows/macOS): open the window.
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Open SSH Client", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "Open Cernux", true, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Lock now", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit (closes all sessions)", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &lock, &PredefinedMenuItem::separator(app)?, &quit])?;
     let mut b = TrayIconBuilder::with_id("main")
-        .tooltip("SSH Client")
+        .tooltip("Cernux - Where hosts meet credentials.")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id.as_ref() {
@@ -58,8 +65,14 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 show_main(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        b = b.icon(icon.clone());
+    // In the theme's colours (brand.rs); macOS: monochrome template that the menu bar tints.
+    match brand::tray_initial(app.handle()) {
+        Some((icon, template)) => b = b.icon(icon).icon_as_template(template),
+        None => {
+            if let Some(icon) = app.default_window_icon() {
+                b = b.icon(icon.clone());
+            }
+        }
     }
     b.build(app)?;
     Ok(())
@@ -77,18 +90,51 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             vault::ensure_private_dir(&dir)?;
+            // First start after the rename from "SSH Client": copy its data (D35).
+            let imported = legacy::import(&dir);
+            app.manage(brand::Brand::load(&dir));
             let st = Arc::new(state::AppState::new(dir));
+            st.legacy_imported.store(imported, Ordering::SeqCst);
             // Crash recovery: remove CLI runtime data left by a previous run.
             providers::bitwarden::cleanup_runtime(&st.runtime_dir());
             let _ = st.app.set(app.handle().clone());
             st.spawn_auto_lock();
             sources::spawn_watcher(st.clone());
+            windrag::init();
+            // Window positions: written at most every 2 s, only when something moved.
+            {
+                let st = st.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        st.winstate.flush();
+                    }
+                });
+            }
+            // The main window starts hidden and appears where it was last time.
+            if let Some(main) = app.get_webview_window("main") {
+                if let Some(g) = st.winstate.get(&["main:tabs".to_string()]) {
+                    winstate::apply_to_window(app.handle(), &main, &g);
+                }
+                let _ = main.show();
+            }
             app.manage(st);
             // Without a tray (e.g. no indicator support), closing the main window quits.
             TRAY.store(build_tray(app).is_ok(), Ordering::SeqCst);
+            // Icons in the colours of the theme used last time (the interface confirms them).
+            brand::apply_all(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Remember where windows are (in memory; written by the flush task and at exit).
+            if matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::CloseRequested { .. }) {
+                let st = window.state::<Arc<state::AppState>>();
+                st.winstate.record(window, st.main_narrow.load(Ordering::SeqCst));
+            }
+            // A detached terminal window dragged by its title bar onto the main window's tabs.
+            if let tauri::WindowEvent::Moved(_) = event {
+                windrag::on_moved(window.app_handle(), window.label());
+            }
             // Main window X: keep running in the tray (sessions and terminal windows stay open).
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" && TRAY.load(Ordering::SeqCst) {
@@ -98,6 +144,10 @@ pub fn run() {
                 return;
             }
             if let tauri::WindowEvent::Destroyed = event {
+                window.state::<Arc<state::AppState>>().winstate.forget(window.label());
+                window.state::<Arc<state::AppState>>().needs_place.lock().unwrap_or_else(|e| e.into_inner()).remove(window.label());
+                window.state::<Arc<state::AppState>>().windrag.window_gone(window.label());
+                brand::window_gone(window.app_handle(), window.label());
                 if window.label() == "main" {
                     // Closing the main window quits the app (sessions end, keys wiped).
                     window.app_handle().exit(0);
@@ -118,6 +168,7 @@ pub fn run() {
             commands::activity,
             commands::state_get,
             commands::settings_update,
+            commands::ui_set_collapsed,
             commands::context_create,
             commands::context_update,
             commands::context_delete,
@@ -144,6 +195,8 @@ pub fn run() {
             commands::profile_save,
             commands::profile_duplicate,
             commands::profile_delete,
+            commands::profile_set_password,
+            commands::password_save,
             commands::known_host_remove,
             commands::agent_identities,
             commands::connect_start,
@@ -158,11 +211,28 @@ pub fn run() {
             commands::window_session,
             commands::window_reattach,
             commands::window_close_self,
+            commands::window_tab_drag,
+            commands::main_tabbar_rect,
+            commands::window_drag_support,
+            commands::brand_apply,
+            commands::ui_set_window_mode,
+            commands::window_mode_get,
+            commands::main_window_layout,
+            commands::windows_reattach_all,
+            commands::windows_arrange,
+            commands::dialog_open,
+            commands::dialog_init,
             commands::session_password_candidates,
             commands::session_send_password,
             commands::sftp_from_session,
             commands::sftp_open_window,
             commands::sftp_window_info,
+            commands::sftp_save_paths,
+            commands::sftp_recent,
+            commands::sftp_cancel,
+            commands::sftp_delete_local,
+            commands::sftp_rename_local,
+            commands::sftp_mkdir_local,
             commands::sftp_list_remote,
             commands::sftp_list_local,
             commands::sftp_mkdir,
@@ -172,7 +242,7 @@ pub fn run() {
             commands::sftp_download,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building SSH Client")
+        .expect("error while building Cernux")
         .run(|app, event| {
             // macOS: clicking the Dock icon brings the window back.
             #[cfg(target_os = "macos")]
@@ -187,6 +257,7 @@ pub fn run() {
             }
             if let tauri::RunEvent::Exit = event {
                 let st = app.state::<Arc<state::AppState>>().inner().clone();
+                st.winstate.flush();
                 tauri::async_runtime::block_on(async move {
                     st.lock("exit").await;
                     st.sessions.close_all().await;

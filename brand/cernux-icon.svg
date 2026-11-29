@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 280 280" role="img" aria-labelledby="title desc">
+  <title id="title">Cernux</title>
+  <desc id="desc">Geometric deer with green and gold branching antlers. Where hosts meet credentials.</desc>
+  <style>
+    .background { fill: var(--logo-background, #101915); }
+    .hosts { color: var(--logo-hosts, #97D8A7); }
+    .credentials { color: var(--logo-credentials, #DCC18D); }
+    .face { stroke: var(--logo-face, #E4EFE6); fill: var(--logo-face-fill, #17231D); }
+    .details { stroke: var(--logo-face, #E4EFE6); }
+    .nose, .wordmark { fill: var(--logo-face, #E4EFE6); }
+    .tagline { fill: var(--logo-hosts, #97D8A7); }
+  </style>
+  <defs>
+    <g id="antler" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M34 102 L54 65 L54 12 M54 65 L99 40 L114 10 M82 50 L126 55 M54 40 L24 20 L24 6"/>
+      <g fill="currentColor" stroke="none">
+        <circle cx="54" cy="12" r="4"/><circle cx="114" cy="10" r="4"/><circle cx="126" cy="55" r="4"/><circle cx="24" cy="6" r="4"/>
+      </g>
+    </g>
+  </defs>
+  <rect class="background" fill="#101915" width="280" height="280" rx="40"/>
+  <g transform="translate(140 52)" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#antler" xlink:href="#antler" class="hosts" color="#97D8A7" transform="scale(-1 1)"/>
+    <use href="#antler" xlink:href="#antler" class="credentials" color="#DCC18D"/>
+    <path class="face" stroke="#E4EFE6" fill="#17231D" stroke-width="3.2" d="M-34 102 L-65 87 L-53 112 L-29 123 L-22 148 L-11 162 L0 170 L11 162 L22 148 L29 123 L53 112 L65 87 L34 102 L0 94 Z"/>
+    <path class="details" stroke="#E4EFE6" fill="none" stroke-width="2.8" d="M-23 126 L-12 130 M23 126 L12 130"/>
+    <path class="nose" fill="#E4EFE6" d="M-8 153 L0 160 L8 153 Z"/>
+  </g>
+</svg>

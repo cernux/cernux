@@ -2,8 +2,9 @@
 //!
 //! * No generic shell/file/JS execution command exists.
 //! * Every command except vault bootstrap requires the unlocked state.
-//! * Only the main window may manage data; detached terminal windows (label `term-*`)
-//!   may only use terminal commands for the session they display.
+//! * Only the main window and the app's dialog windows (`dlg-*`: Settings, Import, editors;
+//!   local UI only) may manage data; detached terminal windows (label `term-*`) may only use
+//!   terminal commands for the session they display, SFTP windows only their SFTP session.
 //! * Responses never contain secrets: provider auth material is reduced to booleans.
 
 use std::sync::Arc;
@@ -24,9 +25,22 @@ use crate::state::AppState;
 type S<'a> = State<'a, Arc<AppState>>;
 
 const MAIN: &str = "main";
+/// Label prefix of the app's dialog windows.
+pub(crate) const DLG: &str = "dlg-";
 
 fn main_only(w: &WebviewWindow) -> AppResult<()> {
     if w.label() == MAIN {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// Windows that manage app data: the main window and the app's own dialog windows (label
+/// `dlg-*`: Settings, Import, editors). Those show local UI only, never remote content, unlike
+/// terminal and SFTP windows, which stay restricted to their own session.
+fn data_window(w: &WebviewWindow) -> AppResult<()> {
+    if w.label() == MAIN || w.label().starts_with(DLG) {
         Ok(())
     } else {
         Err(AppError::Forbidden)
@@ -69,6 +83,8 @@ pub struct VaultStatus {
     unlocked: bool,
     version: String,
     min_password_chars: usize,
+    /// The data was copied from SSH Client (the app's former name) at this start (D35).
+    legacy_imported: bool,
 }
 
 #[tauri::command]
@@ -78,6 +94,7 @@ pub async fn vault_status(st: S<'_>) -> AppResult<VaultStatus> {
         unlocked: st.is_unlocked(),
         version: env!("CARGO_PKG_VERSION").into(),
         min_password_chars: crate::vault::MIN_PASSWORD_CHARS,
+        legacy_imported: st.legacy_imported.load(std::sync::atomic::Ordering::SeqCst),
     })
 }
 
@@ -101,7 +118,7 @@ pub async fn vault_lock(st: S<'_>) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn vault_change_password(w: WebviewWindow, st: S<'_>, current: String, new: String) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.change_password(current, new).await
 }
 
@@ -125,7 +142,7 @@ pub async fn backup_export(
     include_secrets: bool,
     path: String,
 ) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     let path = backup_path(&st, &path)?;
     let bytes = st.export_backup(master_password, backup_password, include_secrets).await?;
     crate::vault::atomic_write(&path, &bytes)
@@ -148,7 +165,7 @@ const MAX_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
 fn read_backup_file(path: &std::path::Path) -> AppResult<Vec<u8>> {
     let meta = std::fs::metadata(path).map_err(|_| AppError::invalid("Cannot read the file."))?;
     if !meta.is_file() || meta.len() > MAX_BACKUP_BYTES {
-        return Err(AppError::invalid("This is not an SSH Client backup file."));
+        return Err(AppError::invalid("This is not a Cernux backup file."));
     }
     std::fs::read(path).map_err(|_| AppError::invalid("Cannot read the file."))
 }
@@ -163,7 +180,7 @@ pub async fn backup_restore(
     path: String,
     restore: bool,
 ) -> AppResult<BackupSummary> {
-    main_only(&w)?;
+    data_window(&w)?;
     let p = std::path::PathBuf::from(clean_path(&path).ok_or_else(|| AppError::invalid("Choose a file."))?);
     let bytes = read_backup_file(&p)?;
     let (meta, state) = st.open_backup(master_password, bytes, backup_password).await?;
@@ -220,11 +237,13 @@ pub struct StateView {
     known_hosts: Vec<KnownHostKey>,
     settings: Settings,
     recent: Vec<String>,
+    collapsed: Vec<String>,
+    window_mode: bool,
 }
 
 #[tauri::command]
 pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.read(|s| StateView {
         contexts: s.contexts.clone(),
         // The UI gets counts, not the address lists of source files.
@@ -239,7 +258,11 @@ pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
             })
             .collect(),
         hosts: s.hosts.clone(),
-        profiles: s.profiles.clone(),
+        profiles: s
+            .profiles
+            .iter()
+            .map(|p| Profile { has_saved_password: s.profile_secrets.contains_key(&p.id), ..p.clone() })
+            .collect(),
         providers: s
             .providers
             .iter()
@@ -268,13 +291,40 @@ pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
             })
             .cloned()
             .collect(),
+        collapsed: s.collapsed.iter().filter(|c| group_id_known(s, c)).cloned().collect(),
+        window_mode: s.window_mode,
+    })
+    .await
+}
+
+/// A sidebar group id: an existing list, or one of the fixed groups.
+fn group_id_known(s: &crate::model::State, id: &str) -> bool {
+    id == "__manual" || id == "__recent" || s.inventories.iter().any(|i| i.id == id)
+}
+
+/// Remember which sidebar groups are collapsed (written to the vault immediately).
+#[tauri::command]
+pub async fn ui_set_collapsed(w: WebviewWindow, st: S<'_>, ids: Vec<String>) -> AppResult<()> {
+    main_only(&w)?;
+    if ids.len() > 10_000 {
+        return Err(AppError::invalid("Too many groups."));
+    }
+    st.mutate_quiet(|s| {
+        let mut keep: Vec<String> = Vec::new();
+        for id in ids {
+            if group_id_known(s, &id) && !keep.contains(&id) {
+                keep.push(id);
+            }
+        }
+        s.collapsed = keep;
+        Ok(())
     })
     .await
 }
 
 #[tauri::command]
 pub async fn settings_update(w: WebviewWindow, st: S<'_>, settings: Settings) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     settings.validate()?;
     st.mutate(|s| {
         s.settings = settings;
@@ -287,7 +337,7 @@ pub async fn settings_update(w: WebviewWindow, st: S<'_>, settings: Settings) ->
 
 #[tauri::command]
 pub async fn context_create(w: WebviewWindow, st: S<'_>, name: String) -> AppResult<String> {
-    main_only(&w)?;
+    data_window(&w)?;
     let name = clean_name(&name, "context name")?;
     st.mutate(|s| {
         let id = new_id();
@@ -305,7 +355,7 @@ pub async fn context_update(
     name: String,
     allowed_providers: Option<Vec<String>>,
 ) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     let name = clean_name(&name, "context name")?;
     st.mutate(|s| {
         if let Some(list) = &allowed_providers {
@@ -323,7 +373,7 @@ pub async fn context_update(
 
 #[tauri::command]
 pub async fn context_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.mutate(|s| {
         if s.inventories.iter().any(|i| i.context_id == id) || s.hosts.iter().any(|h| h.context_id == id) {
             return Err(AppError::invalid("Delete the inventories of this context first."));
@@ -369,7 +419,7 @@ pub struct ImportReport {
 /// The content is parsed as untrusted data and dropped; only addresses are kept.
 #[tauri::command]
 pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>) -> AppResult<ImportReport> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.require_unlocked()?;
     let meta_raw = request
         .headers()
@@ -400,7 +450,7 @@ pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>)
 /// Import one file by path: the file becomes a synced source of the inventory.
 #[tauri::command]
 pub async fn inventory_import_path(w: WebviewWindow, st: S<'_>, path: String, meta: ImportMeta) -> AppResult<ImportReport> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.require_unlocked()?;
     let path = clean_path(&path).ok_or_else(|| AppError::invalid("Invalid file path."))?;
     let file_name = std::path::Path::new(&path)
@@ -523,7 +573,7 @@ async fn apply_import(
 
 #[tauri::command]
 pub async fn source_sync(w: WebviewWindow, st: S<'_>, inventory_id: String, source_id: String) -> AppResult<crate::sources::SyncReport> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.require_unlocked()?;
     crate::sources::sync_source(&st, &inventory_id, &source_id).await
 }
@@ -531,7 +581,7 @@ pub async fn source_sync(w: WebviewWindow, st: S<'_>, inventory_id: String, sour
 /// Stop syncing a file. Its hosts stay (now "kept"); delete the inventory to remove them.
 #[tauri::command]
 pub async fn source_remove(w: WebviewWindow, st: S<'_>, inventory_id: String, source_id: String) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.mutate(|s| {
         let inv = s.inventories.iter_mut().find(|i| i.id == inventory_id).ok_or_else(|| AppError::NotFound("inventory".into()))?;
         if let Some(pos) = inv.source_files.iter().position(|f| f.id == source_id) {
@@ -551,7 +601,7 @@ pub async fn source_remove(w: WebviewWindow, st: S<'_>, inventory_id: String, so
 /// Review of hosts no longer in their source files: keep them (no longer flagged).
 #[tauri::command]
 pub async fn hosts_keep(w: WebviewWindow, st: S<'_>, host_ids: Vec<String>) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.mutate(|s| {
         let targets: Vec<(String, Vec<String>)> =
             s.hosts.iter().filter(|h| host_ids.contains(&h.id)).map(|h| (h.address.clone(), h.inventory_ids.clone())).collect();
@@ -589,7 +639,7 @@ fn percent_decode(s: &str) -> Option<String> {
 
 #[tauri::command]
 pub async fn inventory_rename(w: WebviewWindow, st: S<'_>, id: String, name: String) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     let name = clean_name(&name, "inventory name")?;
     st.mutate(|s| {
         s.inventories.iter_mut().find(|i| i.id == id).ok_or_else(|| AppError::NotFound("inventory".into()))?.name = name;
@@ -610,7 +660,7 @@ fn detach_hosts(s: &mut crate::model::State, inventory_id: &str, host_ids: Optio
 
 #[tauri::command]
 pub async fn inventory_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.mutate(|s| {
         detach_hosts(s, &id, None);
         s.inventories.retain(|i| i.id != id);
@@ -625,7 +675,7 @@ pub async fn inventory_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppRes
 
 #[tauri::command]
 pub async fn inventory_remove_hosts(w: WebviewWindow, st: S<'_>, inventory_id: String, host_ids: Vec<String>) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.mutate(|s| {
         detach_hosts(s, &inventory_id, Some(&host_ids));
         Ok(())
@@ -668,7 +718,7 @@ fn clean_login_key(k: Option<LoginKey>) -> AppResult<Option<LoginKey>> {
 
 #[tauri::command]
 pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: HostPatch) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     if patch.port == 0 {
         return Err(AppError::invalid("Invalid port."));
     }
@@ -712,7 +762,7 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
 /// Remember the sudo choice made in the connection dialog (explicit user opt-in).
 #[tauri::command]
 pub async fn host_set_sudo(w: WebviewWindow, st: S<'_>, host_id: String, sudo: SudoConfig) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.mutate(|s| {
         if let SudoSource::ProviderRef { provider_id, .. } = &sudo.source {
             if s.provider(provider_id).is_none() {
@@ -851,7 +901,7 @@ pub async fn credentials_search(
     scope: SearchScope,
     skip: Vec<String>,
 ) -> AppResult<SearchResult> {
-    main_only(&w)?;
+    data_window(&w)?;
     let epoch = st.epoch();
     let (host, address, allowed, names) = st
         .read(|s| -> AppResult<_> {
@@ -1044,7 +1094,7 @@ fn yes() -> bool {
 
 #[tauri::command]
 pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) -> AppResult<String> {
-    main_only(&w)?;
+    data_window(&w)?;
     let name = clean_name(&input.name, "name")?;
     let trim = |o: Option<String>| o.and_then(|x| clean_path(&x));
     let mut inst_tmp = ProviderInstance {
@@ -1118,7 +1168,7 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
 
 #[tauri::command]
 pub async fn provider_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.mutate(|s| {
         s.providers.retain(|p| p.id != id);
         s.provider_secrets.remove(&id);
@@ -1143,7 +1193,7 @@ pub async fn provider_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResu
 
 #[tauri::command]
 pub async fn provider_forget_pairing(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.mutate(|s| {
         s.provider_secrets.remove(&id);
         Ok(())
@@ -1161,7 +1211,7 @@ pub struct ProviderStatusView {
 
 #[tauri::command]
 pub async fn provider_status(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<ProviderStatusView> {
-    main_only(&w)?;
+    data_window(&w)?;
     let p = st.provider(&id).await?;
     let (state, message, action) = p.status().await;
     Ok(ProviderStatusView { state, message, action })
@@ -1170,7 +1220,7 @@ pub async fn provider_status(w: WebviewWindow, st: S<'_>, id: String) -> AppResu
 /// Pair (KeePass) or unlock (Bitwarden: master password typed by the user, never stored).
 #[tauri::command]
 pub async fn provider_authenticate(w: WebviewWindow, st: S<'_>, id: String, password: Option<String>) -> AppResult<ProviderStatusView> {
-    main_only(&w)?;
+    data_window(&w)?;
     let p = st.provider(&id).await?;
     let epoch = st.epoch();
     let input = match password {
@@ -1194,7 +1244,7 @@ pub async fn provider_authenticate(w: WebviewWindow, st: S<'_>, id: String, pass
 
 #[tauri::command]
 pub async fn provider_lock(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.provider(&id).await?.lock().await;
     Ok(())
 }
@@ -1224,7 +1274,7 @@ pub struct ProfileInput {
 
 #[tauri::command]
 pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> AppResult<String> {
-    main_only(&w)?;
+    data_window(&w)?;
     let name = clean_name(&input.name, "name")?;
     let address = normalize_address(&input.address)?;
     let username = input.username.trim().to_string();
@@ -1326,6 +1376,8 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
                 Some(k) => k.clone(),
                 None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).and_then(|x| x.login_key.clone()),
             },
+            has_saved_password: false,
+            save_offer_declined: input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).is_some_and(|x| x.save_offer_declined),
         };
         let id = p.id.clone();
         match s.profiles.iter_mut().find(|x| x.id == id) {
@@ -1357,6 +1409,92 @@ pub async fn profile_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResul
     main_only(&w)?;
     st.mutate(|s| {
         s.profiles.retain(|p| p.id != id);
+        s.profile_secrets.remove(&id);
+        Ok(())
+    })
+    .await
+}
+
+/// Save (or forget, with None) the password of a manual connection in Cernux (D34).
+#[tauri::command]
+pub async fn profile_set_password(w: WebviewWindow, st: S<'_>, id: String, password: Option<String>) -> AppResult<()> {
+    data_window(&w)?;
+    let password = Sensitive::new(password.unwrap_or_default());
+    if password.expose().len() > 4096 {
+        return Err(AppError::invalid("Password too long."));
+    }
+    st.mutate(|s| {
+        s.profile(&id)?;
+        if password.is_empty() {
+            s.profile_secrets.remove(&id);
+        } else {
+            s.profile_secrets.insert(id.clone(), ProfileSecret { password: password.expose().to_string() });
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The user's answer to "save the password you typed?" (D34): in a password manager (an entry
+/// is created and the connection uses it), in Cernux, both, or `never` (not asked again for
+/// this connection). Without any target the typed password is just forgotten.
+#[tauri::command]
+pub async fn password_save(w: WebviewWindow, st: S<'_>, token: String, provider_id: Option<String>, app: bool, never: bool) -> AppResult<()> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let Some(offer) = st.take_save(&token) else {
+        return Err(AppError::invalid("This offer expired: save the password from the connection's Edit window."));
+    };
+    if never {
+        return st
+            .mutate(|s| {
+                s.profiles.iter_mut().find(|p| p.id == offer.profile_id).ok_or_else(|| AppError::NotFound("connection".into()))?.save_offer_declined = true;
+                Ok(())
+            })
+            .await;
+    }
+    let mut new_ref: Option<String> = None;
+    if let Some(pid) = &provider_id {
+        let allowed = st
+            .read(|s| {
+                let ctx = s.profile(&offer.profile_id).ok().and_then(|p| p.context_id.clone());
+                s.allowed_providers(ctx.as_deref()).contains(pid)
+            })
+            .await?;
+        if !allowed {
+            return Err(AppError::invalid("This password manager is not allowed for this connection."));
+        }
+        let p = st.provider(pid).await?;
+        let login = crate::providers::NewLogin {
+            title: &offer.title,
+            address: &offer.address,
+            port: offer.port,
+            username: &offer.username,
+            password: offer.password.as_str(),
+        };
+        match p.save_login(&login).await {
+            Ok(r) => new_ref = Some(r),
+            Err(e) => {
+                st.restore_save(&token, offer);
+                return Err(AppError::Other(e));
+            }
+        }
+    }
+    st.mutate(move |s| {
+        let id = offer.profile_id.clone();
+        let p = s.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("connection".into()))?;
+        if let (Some(pid), Some(r)) = (&provider_id, &new_ref) {
+            let cref = CredentialRef { provider_id: pid.clone(), credential_ref: r.clone() };
+            match &mut p.auth {
+                ProfileAuth::KeyFile { entry, .. } | ProfileAuth::Agent { entry, .. } => *entry = Some(cref),
+                other => *other = ProfileAuth::ProviderRef { provider_id: pid.clone(), credential_ref: r.clone() },
+            }
+        } else if app && matches!(p.auth, ProfileAuth::AskPassword | ProfileAuth::Search) {
+            p.auth = ProfileAuth::SavedPassword;
+        }
+        if app {
+            s.profile_secrets.insert(id, ProfileSecret { password: offer.password.as_str().to_string() });
+        }
         Ok(())
     })
     .await
@@ -1364,7 +1502,7 @@ pub async fn profile_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResul
 
 #[tauri::command]
 pub async fn known_host_remove(w: WebviewWindow, st: S<'_>, scope: String, host: String, port: u16) -> AppResult<()> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.mutate(|s| {
         s.known_hosts.retain(|k| !(k.scope == scope && k.host == host && k.port == port));
         Ok(())
@@ -1374,7 +1512,7 @@ pub async fn known_host_remove(w: WebviewWindow, st: S<'_>, scope: String, host:
 
 #[tauri::command]
 pub async fn agent_identities(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<connect::AgentIdentityView>> {
-    main_only(&w)?;
+    data_window(&w)?;
     st.require_unlocked()?;
     connect::agent_identities().await.map(|v| v.into_iter().map(|(_, v)| v).collect()).map_err(AppError::Other)
 }
@@ -1462,18 +1600,51 @@ pub async fn session_list(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<SessionI
 // ------------------------------------------------------------------ windows
 
 #[tauri::command]
-pub async fn window_detach(app: AppHandle, w: WebviewWindow, st: S<'_>, session_id: String, title: String) -> AppResult<()> {
+pub async fn window_detach(
+    app: AppHandle,
+    w: WebviewWindow,
+    st: S<'_>,
+    session_id: String,
+    title: String,
+    at_cursor: Option<bool>,
+) -> AppResult<()> {
     main_only(&w)?;
     st.require_unlocked()?;
-    st.sessions.get(&session_id)?;
+    let subject = st.sessions.get(&session_id)?.meta.subject.clone();
+    // Remembered per host and per "separate windows" mode (plus the last one of that mode).
+    let mode = if st.read(|s| s.window_mode).await? { "windows" } else { "tabs" };
+    let mut keys = vec![format!("term:{mode}")];
+    if !subject.is_empty() && subject.len() <= 80 {
+        keys.insert(0, format!("term:{mode}:{subject}"));
+    }
+    let geo = st.winstate.get(&keys);
+    // A second window of the same host opens a little lower and to the right.
+    let offset = 28.0 * st.winstate.open_with_key(&keys[0]).min(8) as f64;
+    // Separate-windows mode: without a place of its own (or on top of the same host's window), it
+    // is placed by windows_arrange.
+    let own_place = keys.len() > 1 && st.winstate.get(&keys[..1]).is_some();
+    let needs_place = mode == "windows" && at_cursor != Some(true) && (!own_place || offset > 0.0);
     let label = format!("term-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     st.detached.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone(), session_id);
     let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
-    let res = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
-        .title(format!("{title} - SSH Client"))
+    let mut b = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(format!("{title} - Cernux"))
         .inner_size(960.0, 600.0)
-        .min_inner_size(400.0, 240.0)
-        .build();
+        .min_inner_size(400.0, 240.0);
+    // Tab dragged out of the main window: open the window where the tab was dropped (not
+    // possible on Wayland, where the window manager places it), with the remembered size.
+    // Otherwise where this host's window was last time.
+    if at_cursor == Some(true) {
+        if let Some(g) = geo {
+            b = b.inner_size(g.w, g.h);
+        }
+        if let Some((x, y)) = cursor_logical(&app) {
+            b = b.position((x - 120.0).max(0.0), (y - 20.0).max(0.0));
+        }
+    } else if let Some(g) = geo {
+        b = crate::winstate::apply_to_builder(&app, b, &g, offset);
+    }
+    let res = b.build();
     match res {
         Err(_) => {
             st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
@@ -1484,8 +1655,47 @@ pub async fn window_detach(app: AppHandle, w: WebviewWindow, st: S<'_>, session_
             let _ = win.destroy();
             Err(AppError::Locked)
         }
-        Ok(_) => Ok(()),
+        Ok(win) => {
+            crate::brand::decorate(&app, &win);
+            if let Some(g) = geo.filter(|g| g.auto && mode == "windows" && at_cursor != Some(true)) {
+                st.winstate.placed_auto(&label, crate::winstate::Geo { x: g.x + offset, y: g.y + offset, ..g });
+            }
+            st.winstate.register(&label, keys);
+            st.windrag.window_created(&label);
+            if needs_place {
+                st.needs_place.lock().unwrap_or_else(|e| e.into_inner()).insert(label);
+            }
+            Ok(())
+        }
     }
+}
+
+/// The main window's tab bar (logical pixels in its content; None: no tab bar shown), where a
+/// detached window dragged by its title bar can be dropped.
+#[tauri::command]
+pub async fn main_tabbar_rect(w: WebviewWindow, st: S<'_>, rect: Option<[f64; 4]>) -> AppResult<()> {
+    main_only(&w)?;
+    let t = rect
+        .filter(|r| r.iter().all(|v| v.is_finite() && v.abs() < 100_000.0) && r[2] > 0.0 && r[3] > 0.0)
+        .map(|r| crate::windrag::TabBar { x: r[0], y: r[1], w: r[2], h: r[3] });
+    st.windrag.set_tabbar(t);
+    Ok(())
+}
+
+/// Whether detached windows can be re-attached by dragging their title bar (else they keep a
+/// re-attach button): Windows, Linux on X11.
+/// The interface resolved the logo colours of the active theme (D35): recolour the native icons
+/// (window, taskbar, tray, Dock). Any window may call it (each applies the theme); the colours are
+/// strictly "#rrggbb" and repeated palettes are ignored.
+#[tauri::command]
+pub async fn brand_apply(app: AppHandle, palette: crate::brand::Palette) -> AppResult<()> {
+    crate::brand::set_palette(&app, palette);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn window_drag_support() -> AppResult<bool> {
+    Ok(crate::windrag::supported())
 }
 
 /// A detached terminal / SFTP window closes itself (they have no window permissions of their
@@ -1511,19 +1721,425 @@ pub async fn window_session(w: WebviewWindow, st: S<'_>) -> AppResult<Option<Str
 #[derive(Serialize, Clone)]
 pub struct ReattachEvent {
     session_id: String,
+    /// Where it was dropped, in logical pixels from the main window's top-left corner (tab
+    /// dragged onto the main window); None = append.
+    x: Option<f64>,
+}
+
+/// Mouse position on the screen, in logical pixels.
+fn cursor_logical(app: &AppHandle) -> Option<(f64, f64)> {
+    let p = app.cursor_position().ok()?;
+    let sf = app.monitor_from_point(p.x, p.y).ok().flatten().map(|m| m.scale_factor()).unwrap_or(1.0);
+    Some((p.x / sf, p.y / sf))
+}
+
+/// Mouse position relative to the main window's content, in logical pixels, if the mouse is
+/// over the (visible) main window.
+fn cursor_over_main(app: &AppHandle) -> Option<(f64, f64)> {
+    let main = app.get_webview_window(MAIN)?;
+    if !main.is_visible().unwrap_or(false) || main.is_minimized().unwrap_or(true) {
+        return None;
+    }
+    let p = app.cursor_position().ok()?;
+    let pos = main.inner_position().ok()?;
+    let size = main.inner_size().ok()?;
+    let (x, y) = (p.x - pos.x as f64, p.y - pos.y as f64);
+    if x < 0.0 || y < 0.0 || x >= size.width as f64 || y >= size.height as f64 {
+        return None;
+    }
+    let sf = main.scale_factor().unwrap_or(1.0);
+    Some((x / sf, y / sf))
+}
+
+#[derive(Serialize, Clone)]
+pub struct TabDragHover {
+    /// Logical pixels from the main window's top-left corner; None = not over the main window.
+    x: Option<f64>,
+}
+
+/// Re-attach a detached window's session to the main window (`x`: drop position) and close it.
+pub(crate) fn reattach_window(app: &AppHandle, st: &AppState, w: &WebviewWindow, x: Option<f64>) {
+    let sid = st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(w.label());
+    if let Some(sid) = sid {
+        st.sessions.detach_window(w.label());
+        let _ = app.emit_to(MAIN, "session-reattach", ReattachEvent { session_id: sid, x });
+    }
+    // destroy(): no close-requested event (that would disconnect).
+    let _ = w.destroy();
+}
+
+/// The tab handle of a detached terminal window is being dragged: `move` reports whether the
+/// mouse is over the main window (and shows where the tab would go), `drop` re-attaches the
+/// session there (returns false if the mouse is not over the main window), `cancel` ends it.
+#[tauri::command]
+pub async fn window_tab_drag(app: AppHandle, w: WebviewWindow, st: S<'_>, phase: String) -> AppResult<bool> {
+    st.require_unlocked()?;
+    if !st.detached.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    let over = cursor_over_main(&app);
+    match phase.as_str() {
+        "move" => {
+            let _ = app.emit_to(MAIN, "tab-drag-hover", TabDragHover { x: over.map(|p| p.0) });
+            Ok(over.is_some())
+        }
+        "drop" => {
+            let _ = app.emit_to(MAIN, "tab-drag-hover", TabDragHover { x: None });
+            let Some((x, _)) = over else { return Ok(false) };
+            reattach_window(&app, &st, &w, Some(x));
+            if let Some(main) = app.get_webview_window(MAIN) {
+                let _ = main.set_focus();
+            }
+            Ok(true)
+        }
+        "cancel" => {
+            let _ = app.emit_to(MAIN, "tab-drag-hover", TabDragHover { x: None });
+            Ok(false)
+        }
+        _ => Err(AppError::invalid("Invalid drag phase.")),
+    }
 }
 
 /// Detached window -> back into a main-window tab (session untouched).
 #[tauri::command]
 pub async fn window_reattach(app: AppHandle, w: WebviewWindow, st: S<'_>) -> AppResult<()> {
-    let sid = st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(w.label());
-    if let Some(sid) = sid {
-        st.sessions.detach_window(w.label());
-        let _ = app.emit_to(MAIN, "session-reattach", ReattachEvent { session_id: sid });
-    }
-    // destroy(): no close-requested event, so the "disconnect?" prompt is not shown.
-    let _ = w.destroy();
+    reattach_window(&app, &st, &w, None);
     Ok(())
+}
+
+// ------------------------------------------------------------------ "separate windows" mode
+
+#[derive(Serialize, Clone)]
+pub struct WindowModeEvent {
+    enabled: bool,
+}
+
+/// Turn the "separate windows" mode on/off (remembered in the vault). Every window is told, so
+/// detached terminal windows hide their re-attach handle while it is on.
+#[tauri::command]
+pub async fn ui_set_window_mode(app: AppHandle, w: WebviewWindow, st: S<'_>, enabled: bool) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        s.window_mode = enabled;
+        Ok(())
+    })
+    .await?;
+    let _ = app.emit("window-mode", WindowModeEvent { enabled });
+    Ok(())
+}
+
+/// The mode, for the main window and detached terminal windows.
+#[tauri::command]
+pub async fn window_mode_get(w: WebviewWindow, st: S<'_>) -> AppResult<bool> {
+    if w.label() != MAIN && !st.detached.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    st.read(|s| s.window_mode).await
+}
+
+/// Main window size: only the sidebar (`width` logical pixels wide) or the normal layout.
+/// Each layout comes back where it was: the normal one as it was before narrowing (or, after a
+/// restart, as remembered), the narrow one as remembered (`main:windows`). Works while locked
+/// (the lock screen uses the normal layout). No lock is held while the window is changed (its
+/// move/resize events record the geometry on the main thread).
+#[tauri::command]
+pub async fn main_window_layout(app: AppHandle, w: WebviewWindow, st: S<'_>, sidebar_only: bool, width: f64) -> AppResult<()> {
+    use std::sync::atomic::Ordering;
+    main_only(&w)?;
+    let sf = w.scale_factor().unwrap_or(1.0);
+    let size = w.inner_size().ok().map(|s| s.to_logical::<f64>(sf));
+    let pos = w.outer_position().ok().map(|p| p.to_logical::<f64>(sf));
+    if sidebar_only {
+        if st.main_narrow.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let maximized = w.is_maximized().unwrap_or(false);
+        if let (Some(s), Some(p)) = (size, pos) {
+            let normal = crate::winstate::Geo { x: p.x, y: p.y, w: s.width, h: s.height, max: maximized, auto: false };
+            *st.main_normal.lock().unwrap_or_else(|e| e.into_inner()) = Some(normal);
+        }
+        if maximized {
+            let _ = w.unmaximize();
+        }
+        let _ = w.set_min_size(Some(tauri::LogicalSize::new(220.0, 420.0)));
+        match st.winstate.get(&["main:windows".to_string()]) {
+            Some(g) => crate::winstate::apply_to_window(&app, &w, &crate::winstate::Geo { max: false, ..g }),
+            None => {
+                let width = if width.is_finite() { width.clamp(220.0, 900.0) } else { 280.0 };
+                let _ = w.set_size(tauri::LogicalSize::new(width, size.map(|s| s.height).unwrap_or(760.0)));
+            }
+        }
+    } else {
+        let was_narrow = st.main_narrow.swap(false, Ordering::SeqCst);
+        let _ = w.set_min_size(Some(tauri::LogicalSize::new(720.0, 420.0)));
+        if !was_narrow {
+            return Ok(());
+        }
+        let normal = st.main_normal.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match normal.or_else(|| st.winstate.get(&["main:tabs".to_string()])) {
+            Some(g) => crate::winstate::apply_to_window(&app, &w, &g),
+            None => {
+                if let Some(s) = size.filter(|s| s.width < 720.0) {
+                    let _ = w.set_size(tauri::LogicalSize::new(1200.0, s.height.max(760.0)));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A window's outer rectangle in physical pixels.
+fn outer_rect(w: &WebviewWindow) -> Option<crate::arrange::Rect> {
+    let (p, s) = (w.outer_position().ok()?, w.outer_size().ok()?);
+    Some(crate::arrange::Rect { x: p.x as f64, y: p.y as f64, w: s.width as f64, h: s.height as f64 })
+}
+
+fn area_of(m: &tauri::Monitor) -> crate::arrange::Area {
+    let r = m.work_area();
+    crate::arrange::Area {
+        rect: crate::arrange::Rect { x: r.position.x as f64, y: r.position.y as f64, w: r.size.width as f64, h: r.size.height as f64 },
+        scale: m.scale_factor(),
+    }
+}
+
+/// Put a window exactly on a rectangle (physical pixels): position of the frame, size of the
+/// content. On Windows the frame includes invisible resize borders (left, right, bottom), which
+/// are allowed to overlap the neighbours so the visible edges touch.
+/// Returns the geometry as `WinState::record` will measure it (logical: frame position, content
+/// size), to recognise the window as placed by the app.
+fn place_window(w: &WebviewWindow, r: crate::arrange::Rect) -> Option<crate::winstate::Geo> {
+    if w.is_maximized().unwrap_or(false) {
+        let _ = w.unmaximize();
+    }
+    let (Ok(outer), Ok(inner)) = (w.outer_size(), w.inner_size()) else { return None };
+    let dw = outer.width.saturating_sub(inner.width) as f64;
+    let dh = outer.height.saturating_sub(inner.height) as f64;
+    let b = if cfg!(target_os = "windows") { (dw / 2.0).floor() } else { 0.0 };
+    let (x, y) = ((r.x - b) as i32, r.y as i32);
+    let (iw, ih) = ((r.w + 2.0 * b - dw).max(200.0) as u32, (r.h + b - dh).max(150.0) as u32);
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    let _ = w.set_size(tauri::PhysicalSize::new(iw, ih));
+    let sf = w.scale_factor().unwrap_or(1.0);
+    Some(crate::winstate::Geo {
+        x: (x as f64 / sf).round(),
+        y: (y as f64 / sf).round(),
+        w: (iw as f64 / sf).round(),
+        h: (ih as f64 / sf).round(),
+        max: false,
+        auto: true,
+    })
+}
+
+/// Separate-windows mode: arrange the windows over the screens (DECISIONS D33). `all` ("Organize
+/// windows"): the sidebar at the left of its monitor (full height, `sidebar_width` logical px)
+/// and every terminal window in the grid. Otherwise: windows the user placed keep their place
+/// (unless on top of another one); windows without a place, windows placed by the app and not
+/// moved since, and duplicates share the free space (least dense grid with enough free cells,
+/// other monitors, then cascade at distinct places). The sidebar only moves if it has no
+/// remembered place in this mode. `order`: session ids in tab order. One arrangement at a time.
+#[tauri::command]
+pub async fn windows_arrange(app: AppHandle, w: WebviewWindow, st: S<'_>, all: bool, order: Vec<String>, sidebar_width: f64) -> AppResult<()> {
+    use crate::arrange::{assign_free, Area, Rect};
+    main_only(&w)?;
+    st.require_unlocked()?;
+    if !st.read(|s| s.window_mode).await? || order.len() > 10_000 {
+        return Ok(());
+    }
+    let _one_at_a_time = st.arrange_lock.lock().await;
+    let Some(mon) = w.current_monitor().ok().flatten() else { return Ok(()) };
+    let home = area_of(&mon);
+    let wa = home.rect;
+    // The sidebar.
+    let side = if all || st.winstate.get(&["main:windows".to_string()]).is_none() {
+        let width = if sidebar_width.is_finite() { sidebar_width.clamp(220.0, 900.0) } else { 280.0 };
+        let r = Rect { x: wa.x, y: wa.y, w: (width * home.scale).round(), h: wa.h };
+        let _ = place_window(&w, r);
+        r
+    } else {
+        outer_rect(&w).unwrap_or(Rect { x: wa.x, y: wa.y, w: 0.0, h: wa.h })
+    };
+    // Terminals on the sidebar's monitor go beside it (on the wider side).
+    let mut first = wa;
+    if side.x + side.w / 2.0 < wa.x + wa.w / 2.0 {
+        let left = (side.x + side.w).clamp(wa.x, wa.x + wa.w);
+        first = Rect { x: left, w: wa.x + wa.w - left, ..wa };
+    } else {
+        first.w = (side.x - wa.x).clamp(0.0, wa.w);
+    }
+    let mut areas = vec![Area { rect: first, scale: home.scale }];
+    // The other monitors, left to right.
+    let mut others: Vec<Area> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| m.position() != mon.position() || m.size() != mon.size())
+        .map(area_of)
+        .collect();
+    others.sort_by(|a, b| a.rect.x.total_cmp(&b.rect.x).then(a.rect.y.total_cmp(&b.rect.y)));
+    areas.extend(others);
+    // Terminal windows in tab order (unknown ones last).
+    let mut wins: Vec<(usize, String, WebviewWindow)> = st
+        .detached
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter_map(|(label, sid)| {
+            let i = order.iter().position(|o| o == sid).unwrap_or(usize::MAX);
+            app.get_webview_window(label).map(|win| (i, label.clone(), win))
+        })
+        .collect();
+    wins.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let needs = st.needs_place.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // Kept: placed by the user and not on top of an earlier kept window. The rest flows.
+    let tol = 24.0 * home.scale;
+    let mut kept: Vec<Rect> = Vec::new();
+    let mut flow = Vec::new();
+    for (_, label, win) in &wins {
+        let user_placed = !all && !needs.contains(label) && !st.winstate.is_auto(label);
+        match outer_rect(win) {
+            Some(r) if user_placed && !kept.iter().any(|k| k.same_place(&r, tol)) => kept.push(r),
+            _ => flow.push((label, win)),
+        }
+    }
+    let mut placed = Vec::new();
+    for ((label, win), r) in flow.iter().zip(assign_free(&areas, &kept, flow.len())) {
+        if let Some(g) = place_window(win, r) {
+            st.winstate.placed_auto(label, g);
+        }
+        placed.push((*label).clone());
+    }
+    let mut n = st.needs_place.lock().unwrap_or_else(|e| e.into_inner());
+    for l in placed {
+        n.remove(&l);
+    }
+    Ok(())
+}
+
+/// Leaving the mode: every detached terminal window becomes a tab again.
+#[tauri::command]
+pub async fn windows_reattach_all(app: AppHandle, w: WebviewWindow, st: S<'_>) -> AppResult<()> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let labels: Vec<String> = st.detached.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+    for l in labels {
+        if let Some(win) = app.get_webview_window(&l) {
+            reattach_window(&app, &st, &win, None);
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ dialog windows
+
+/// What a dialog window shows (from its label) and the files to import it was opened with.
+#[derive(Serialize)]
+pub struct DialogInit {
+    kind: String,
+    id: Option<String>,
+    paths: Vec<String>,
+}
+
+fn dialog_label(kind: &str, id: Option<&str>) -> AppResult<String> {
+    let id_ok = |i: &str| !i.is_empty() && i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    match (kind, id) {
+        ("settings" | "import", None) => Ok(format!("{DLG}{kind}")),
+        ("host" | "profile", Some(i)) if id_ok(i) => Ok(format!("{DLG}{kind}-{i}")),
+        _ => Err(AppError::invalid("Invalid dialog.")),
+    }
+}
+
+/// Open (or bring to the front) a dialog window: Settings, Import (optionally with dropped
+/// files, added to an open Import window), or the editor of a host / manual connection
+/// (`id` = host id, manual connection id or "new"). One window per item.
+#[tauri::command]
+pub async fn dialog_open(
+    app: AppHandle,
+    w: WebviewWindow,
+    st: S<'_>,
+    kind: String,
+    id: Option<String>,
+    paths: Option<Vec<String>>,
+) -> AppResult<()> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let label = dialog_label(&kind, id.as_deref())?;
+    let paths: Vec<String> = paths.unwrap_or_default().into_iter().filter(|p| !p.is_empty() && p.len() <= 4096).take(1000).collect();
+    let title = match (kind.as_str(), id.as_deref()) {
+        ("settings", _) => "Settings".to_string(),
+        ("import", _) => "Import hosts".to_string(),
+        ("profile", Some("new")) => "New manual connection".to_string(),
+        ("host", Some(i)) => st
+            .read(|s| s.hosts.iter().find(|h| h.id == i).map(|h| format!("Edit {}", h.address)))
+            .await?
+            .ok_or_else(|| AppError::NotFound("host".into()))?,
+        (_, Some(i)) => st
+            .read(|s| s.profiles.iter().find(|p| p.id == i).map(|p| format!("Edit {}", p.name)))
+            .await?
+            .ok_or_else(|| AppError::NotFound("connection".into()))?,
+        _ => return Err(AppError::invalid("Invalid dialog.")),
+    };
+    if let Some(existing) = app.get_webview_window(&label) {
+        if !paths.is_empty() {
+            let _ = app.emit_to(label.as_str(), "import-paths", paths);
+        }
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    st.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone(), paths);
+    let (width, height) = match kind.as_str() {
+        "settings" => (880.0, 680.0),
+        "import" => (820.0, 640.0),
+        "profile" => (780.0, 700.0),
+        _ => (600.0, 560.0),
+    };
+    // Where this kind of window was last time, else centred.
+    let keys = vec![format!("dlg:{kind}")];
+    let geo = st.winstate.get(&keys);
+    let make = || {
+        let b = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+            .title(format!("{title} - Cernux"))
+            .inner_size(width, height)
+            .min_inner_size(420.0, 320.0);
+        match &geo {
+            Some(g) => crate::winstate::apply_to_builder(&app, b, g, 0.0),
+            None => b.center(),
+        }
+    };
+    // Belongs to the visible main window (stays above it, placed over it).
+    let b = match app.get_webview_window(MAIN).filter(|m| m.is_visible().unwrap_or(false)) {
+        Some(main) => make().parent(&main).unwrap_or_else(|_| make()),
+        None => make(),
+    };
+    match b.build() {
+        Err(_) => {
+            st.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+            Err(AppError::Other("Could not open a new window.".into()))
+        }
+        Ok(win) if !st.is_unlocked() => {
+            let _ = win.destroy();
+            Err(AppError::Locked)
+        }
+        Ok(win) => {
+            crate::brand::decorate(&app, &win);
+            st.winstate.register(&label, keys);
+            Ok(())
+        }
+    }
+}
+
+/// Called by a dialog window to learn what it shows.
+#[tauri::command]
+pub async fn dialog_init(w: WebviewWindow, st: S<'_>) -> AppResult<DialogInit> {
+    st.require_unlocked()?;
+    let rest = w.label().strip_prefix(DLG).ok_or(AppError::Forbidden)?;
+    let (kind, id) = match rest.split_once('-') {
+        Some((k, i)) => (k.to_string(), Some(i.to_string())),
+        None => (rest.to_string(), None),
+    };
+    let paths = st.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).remove(w.label()).unwrap_or_default();
+    Ok(DialogInit { kind, id, paths })
 }
 
 // ------------------------------------------------------------------ password on request (Ctrl+Shift+P)
@@ -1656,17 +2272,28 @@ fn open_sftp_window(app: &AppHandle, st: &AppState, sftp_id: &str, title: &str) 
     let label = format!("sftp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone(), sftp_id.to_string());
     let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
-    tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()))
+    // Where this host's SFTP window was last time (else the last SFTP window).
+    let subject = st.sftp.get(sftp_id).map(|c| c.subject.clone()).unwrap_or_default();
+    let mut keys = vec!["sftp".to_string()];
+    if !subject.is_empty() && subject.len() <= 80 {
+        keys.insert(0, format!("sftp:{subject}"));
+    }
+    let mut b = tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()))
         .title(format!("SFTP - {title}"))
         .inner_size(1100.0, 680.0)
-        .min_inner_size(640.0, 360.0)
-        .build()
+        .min_inner_size(640.0, 360.0);
+    if let Some(g) = st.winstate.get(&keys) {
+        b = crate::winstate::apply_to_builder(app, b, &g, 28.0 * st.winstate.open_with_key(&keys[0]).min(8) as f64);
+    }
+    st.winstate.register(&label, keys);
+    b.build()
         .map_err(|_| {
             st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
             AppError::Other("Could not open the SFTP window.".into())
         })
         .and_then(|win| {
             if st.is_unlocked() {
+                crate::brand::decorate(app, &win);
                 Ok(())
             } else {
                 let _ = win.destroy();
@@ -1678,12 +2305,13 @@ fn open_sftp_window(app: &AppHandle, st: &AppState, sftp_id: &str, title: &str) 
 /// SFTP on an open terminal session's connection (no new authentication).
 #[tauri::command]
 pub async fn sftp_from_session(app: AppHandle, w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
-    main_only(&w)?;
+    // The main window, or the detached terminal window of that session (its SFTP button).
     st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
     let epoch = st.epoch();
     let s = st.sessions.get(&session_id)?;
     let ch = s.open_channel().await?;
-    let c = st.sftp.register(s.title.clone(), ch, None).await?;
+    let c = st.sftp.register(s.title.clone(), s.meta.subject.clone(), ch, None).await?;
     if !st.is_unlocked() || st.epoch() != epoch {
         // Locked while opening: do not leave an SFTP session behind.
         st.sftp.close(&c.id).await;
@@ -1707,6 +2335,12 @@ pub struct SftpWindowInfo {
     title: String,
     remote_home: String,
     local_home: String,
+    /// Folders shown last time for this host (None: start at home).
+    remote_start: Option<String>,
+    local_start: Option<String>,
+    /// Recent folders for this host, most recent first.
+    recent_remote: Vec<String>,
+    recent_local: Vec<String>,
 }
 
 #[tauri::command]
@@ -1714,7 +2348,93 @@ pub async fn sftp_window_info(w: WebviewWindow, st: S<'_>) -> AppResult<SftpWind
     st.require_unlocked()?;
     let id = st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).get(w.label()).cloned().ok_or(AppError::Forbidden)?;
     let c = st.sftp.get(&id)?;
-    Ok(SftpWindowInfo { sftp_id: id, title: c.title.clone(), remote_home: c.home.clone(), local_home: crate::sftp::local_home() })
+    let saved = if c.subject.is_empty() { None } else { st.read(|s| s.sftp_paths.get(&c.subject).cloned()).await? };
+    let saved = saved.unwrap_or_default();
+    Ok(SftpWindowInfo {
+        sftp_id: id,
+        title: c.title.clone(),
+        remote_home: c.home.clone(),
+        local_home: crate::sftp::local_home(),
+        remote_start: saved.remote,
+        local_start: saved.local,
+        recent_remote: saved.recent_remote,
+        recent_local: saved.recent_local,
+    })
+}
+
+fn clean_sftp_path(p: Option<String>) -> AppResult<Option<String>> {
+    match p {
+        Some(p) if p.len() > 4096 || p.chars().any(|c| c.is_control()) => Err(AppError::invalid("Invalid path.")),
+        Some(p) if p.is_empty() => Ok(None),
+        other => Ok(other),
+    }
+}
+
+/// The SFTP window shows new folders: remember them for this host (encrypted vault). Only the
+/// window of that SFTP session; folders of hosts that no longer exist are dropped.
+#[tauri::command]
+pub async fn sftp_save_paths(w: WebviewWindow, st: S<'_>, sftp_id: String, local: Option<String>, remote: Option<String>) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let (local, remote) = (clean_sftp_path(local)?, clean_sftp_path(remote)?);
+    let subject = st.sftp.get(&sftp_id)?.subject.clone();
+    if subject.is_empty() {
+        return Ok(());
+    }
+    st.mutate_quiet(move |s| {
+        let exists = |k: &str| match k.strip_prefix("p:") {
+            Some(p) => s.profiles.iter().any(|x| x.id == p),
+            None => s.hosts.iter().any(|h| h.id == k),
+        };
+        if !exists(&subject) {
+            return Ok(());
+        }
+        let keep: Vec<String> = s.sftp_paths.keys().filter(|k| exists(k)).cloned().collect();
+        s.sftp_paths.retain(|k, _| keep.contains(k));
+        let e = s.sftp_paths.entry(subject).or_default();
+        if local.is_some() {
+            e.local = local;
+        }
+        if remote.is_some() {
+            e.remote = remote;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Add a folder to (or remove it from) this host's recent folders of one side ("local" or
+/// "remote"), for the SFTP window of that session only. Returns the updated list.
+#[tauri::command]
+pub async fn sftp_recent(w: WebviewWindow, st: S<'_>, sftp_id: String, side: String, path: String, remove: bool) -> AppResult<Vec<String>> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let Some(path) = clean_sftp_path(Some(path))? else { return Err(AppError::invalid("Invalid path.")) };
+    if side != "local" && side != "remote" {
+        return Err(AppError::invalid("Invalid side."));
+    }
+    let subject = st.sftp.get(&sftp_id)?.subject.clone();
+    if subject.is_empty() {
+        return Ok(vec![]);
+    }
+    st.mutate_quiet(move |s| {
+        let known = match subject.strip_prefix("p:") {
+            Some(p) => s.profiles.iter().any(|x| x.id == p),
+            None => s.hosts.iter().any(|h| h.id == subject),
+        };
+        if !known {
+            return Ok(vec![]);
+        }
+        let e = s.sftp_paths.entry(subject).or_default();
+        let list = if side == "local" { &mut e.recent_local } else { &mut e.recent_remote };
+        list.retain(|p| p != &path);
+        if !remove {
+            list.insert(0, path);
+            list.truncate(crate::model::MAX_SFTP_RECENT);
+        }
+        Ok(list.clone())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1777,15 +2497,15 @@ pub async fn sftp_upload(
     locals: Vec<String>,
     remote_dir: String,
     overwrite: bool,
+    transfer_id: String,
     on_event: Channel<crate::sftp::TransferEvent>,
 ) -> AppResult<()> {
     st.require_unlocked()?;
     sftp_window_ok(&st, &w, &sftp_id)?;
     let c = st.sftp.get(&sftp_id)?;
-    let r = crate::sftp::upload(&c, locals, &remote_dir, overwrite, &on_event).await;
-    if let Err(e) = &r {
-        let _ = on_event.send(crate::sftp::TransferEvent::Failed { message: e.to_string() });
-    }
+    let cancel = st.sftp.start_transfer(&sftp_id, &transfer_id)?;
+    let r = crate::sftp::upload(&c, locals, &remote_dir, overwrite, &on_event, &cancel).await;
+    st.sftp.end_transfer(&transfer_id);
     r
 }
 
@@ -1798,22 +2518,78 @@ pub async fn sftp_download(
     names: Vec<String>,
     local_dir: String,
     overwrite: bool,
+    transfer_id: String,
     on_event: Channel<crate::sftp::TransferEvent>,
 ) -> AppResult<()> {
     st.require_unlocked()?;
     sftp_window_ok(&st, &w, &sftp_id)?;
     let c = st.sftp.get(&sftp_id)?;
     let remotes = names.iter().filter(|n| crate::sftp::safe_name(n)).map(|n| crate::sftp::remote_join(&remote_dir, n)).collect();
-    let r = crate::sftp::download(&c, remotes, &local_dir, overwrite, &on_event).await;
-    if let Err(e) = &r {
-        let _ = on_event.send(crate::sftp::TransferEvent::Failed { message: e.to_string() });
-    }
+    let cancel = st.sftp.start_transfer(&sftp_id, &transfer_id)?;
+    let r = crate::sftp::download(&c, remotes, &local_dir, overwrite, &on_event, &cancel).await;
+    st.sftp.end_transfer(&transfer_id);
     r
+}
+
+/// Delete files of a local folder from the SFTP window (only SFTP windows): Delete = to the
+/// Recycle Bin / Trash, Shift+Delete = permanently. The window asks first.
+#[tauri::command]
+pub async fn sftp_delete_local(w: WebviewWindow, st: S<'_>, dir: String, names: Vec<String>, permanent: bool) -> AppResult<()> {
+    st.require_unlocked()?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    crate::sftp::delete_local(&dir, &names, permanent).await
+}
+
+/// New folder in a local folder from the SFTP window (only SFTP windows).
+#[tauri::command]
+pub async fn sftp_mkdir_local(w: WebviewWindow, st: S<'_>, dir: String, name: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    if !crate::sftp::safe_local_name(&name) {
+        return Err(AppError::invalid("Invalid folder name."));
+    }
+    let base = std::path::PathBuf::from(crate::model::clean_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
+    let p = base.join(&name);
+    std::fs::create_dir(&p).map_err(|e| AppError::Other(format!("{}: {e}", p.display())))
+}
+
+/// Rename a file/folder of a local folder from the SFTP window (only SFTP windows). Never
+/// replaces an existing item.
+#[tauri::command]
+pub async fn sftp_rename_local(w: WebviewWindow, st: S<'_>, dir: String, from: String, to: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    if !crate::sftp::safe_name(&from) || !crate::sftp::safe_local_name(&to) {
+        return Err(AppError::invalid("Invalid name."));
+    }
+    let base = std::path::PathBuf::from(crate::model::clean_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
+    let (a, b) = (base.join(&from), base.join(&to));
+    if std::fs::symlink_metadata(&b).is_ok() && !from.eq_ignore_ascii_case(&to) {
+        return Err(AppError::invalid(format!("{to} already exists.")));
+    }
+    std::fs::rename(&a, &b).map_err(|e| AppError::Other(format!("{}: {e}", a.display())))
+}
+
+/// Stop a running transfer of this SFTP window (the file being copied is deleted).
+#[tauri::command]
+pub async fn sftp_cancel(w: WebviewWindow, st: S<'_>, sftp_id: String, transfer_id: String) -> AppResult<bool> {
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    Ok(st.sftp.cancel_transfer(&sftp_id, &transfer_id))
 }
 
 /// Window destroyed (user closed a detached window): give the session back to main.
 pub fn on_window_destroyed(app: &AppHandle, label: &str) {
     let st = app.state::<Arc<AppState>>();
+    if label.starts_with(DLG) {
+        st.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+        return;
+    }
     // SFTP window closed: close its SFTP session (and dedicated connection).
     let sftp_id = st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
     if let Some(id) = sftp_id {
@@ -1825,7 +2601,7 @@ pub fn on_window_destroyed(app: &AppHandle, label: &str) {
     let sid = st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
     if let Some(sid) = sid {
         if st.is_unlocked() {
-            let _ = app.emit_to(MAIN, "session-reattach", ReattachEvent { session_id: sid });
+            let _ = app.emit_to(MAIN, "session-reattach", ReattachEvent { session_id: sid, x: None });
         }
     }
 }

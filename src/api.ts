@@ -5,6 +5,7 @@ import type {
   ConnectEvent,
   ConnectRequest,
   ConnectResponse,
+  DialogInit,
   ImportReport,
   SyncReport,
   BackupSummary,
@@ -52,6 +53,7 @@ export const api = {
 
   stateGet: () => invoke<StateView>("state_get"),
   settingsUpdate: (settings: Settings) => invoke<void>("settings_update", { settings }),
+  uiSetCollapsed: (ids: string[]) => invoke<void>("ui_set_collapsed", { ids }),
 
   contextCreate: (name: string) => invoke<string>("context_create", { name }),
   contextUpdate: (id: string, name: string, allowedProviders: string[] | null) =>
@@ -149,6 +151,11 @@ export const api = {
   }) => invoke<string>("profile_save", { input }),
   profileDuplicate: (id: string) => invoke<string>("profile_duplicate", { id }),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),
+  /** Save (or forget, with null) a manual connection's password in Cernux (D34). */
+  profileSetPassword: (id: string, password: string | null) => invoke<void>("profile_set_password", { id, password }),
+  /** Answer to "save the password you typed?": manager, Cernux, both, or never ask again. */
+  passwordSave: (token: string, providerId: string | null, app: boolean, never: boolean) =>
+    invoke<void>("password_save", { token, providerId, app, never }),
   knownHostRemove: (scope: string, host: string, port: number) => invoke<void>("known_host_remove", { scope, host, port }),
   agentIdentities: () => invoke<AgentIdentityView[]>("agent_identities"),
 
@@ -171,9 +178,28 @@ export const api = {
   sessionClose: (sessionId: string) => invoke<void>("session_close", { sessionId }),
   sessionList: () => invoke<SessionInfo[]>("session_list"),
 
-  windowDetach: (sessionId: string, title: string) => invoke<void>("window_detach", { sessionId, title }),
+  windowDetach: (sessionId: string, title: string, atCursor = false) => invoke<void>("window_detach", { sessionId, title, atCursor }),
+  /** Detached window: its tab handle is dragged ("move"), dropped ("drop": true = re-attached) or not ("cancel"). */
+  windowTabDrag: (phase: "move" | "drop" | "cancel") => invoke<boolean>("window_tab_drag", { phase }),
   windowSession: () => invoke<string | null>("window_session"),
   windowReattach: () => invoke<void>("window_reattach"),
+  /** "Separate windows" mode (remembered in the vault). */
+  uiSetWindowMode: (enabled: boolean) => invoke<void>("ui_set_window_mode", { enabled }),
+  windowModeGet: () => invoke<boolean>("window_mode_get"),
+  /** Main window size: only the sidebar (width in logical pixels) or the normal layout. */
+  mainWindowLayout: (sidebarOnly: boolean, width: number) => invoke<void>("main_window_layout", { sidebarOnly, width }),
+  windowsReattachAll: () => invoke<void>("windows_reattach_all"),
+  /** Separate-windows mode: arrange the windows (all = "Organize windows"; otherwise only the
+   * windows without a remembered place). `order`: session ids in tab order. */
+  windowsArrange: (all: boolean, order: string[], sidebarWidth: number) => invoke<void>("windows_arrange", { all, order, sidebarWidth }),
+  /** Where the tab bar is (logical px in the main window's content; null: no tab bar). */
+  mainTabbarRect: (rect: [number, number, number, number] | null) => invoke<void>("main_tabbar_rect", { rect }),
+  /** Detached windows can be re-attached by dragging their title bar (Windows, Linux/X11). */
+  windowDragSupport: () => invoke<boolean>("window_drag_support"),
+  /** Open (or focus) a dialog window: settings, import (with dropped files), host / profile editor. */
+  dialogOpen: (kind: "settings" | "import" | "host" | "profile", id: string | null = null, paths: string[] | null = null) =>
+    invoke<void>("dialog_open", { kind, id, paths }),
+  dialogInit: () => invoke<DialogInit>("dialog_init"),
   windowCloseSelf: () => invoke<void>("window_close_self"),
 
   sessionPasswordCandidates: (sessionId: string) =>
@@ -184,26 +210,42 @@ export const api = {
   sftpFromSession: (sessionId: string) => invoke<void>("sftp_from_session", { sessionId }),
   sftpOpenWindow: (sftpId: string) => invoke<void>("sftp_open_window", { sftpId }),
   sftpWindowInfo: () => invoke<SftpWindowInfo>("sftp_window_info"),
+  /** Remember the folders shown for this host (encrypted vault). */
+  sftpSavePaths: (sftpId: string, local: string | null, remote: string | null) =>
+    invoke<void>("sftp_save_paths", { sftpId, local, remote }),
   sftpListRemote: (sftpId: string, path: string) => invoke<SftpListing>("sftp_list_remote", { sftpId, path }),
   sftpListLocal: (path: string) => invoke<SftpListing>("sftp_list_local", { path }),
   sftpMkdir: (sftpId: string, dir: string, name: string) => invoke<void>("sftp_mkdir", { sftpId, dir, name }),
   sftpRename: (sftpId: string, dir: string, from: string, to: string) => invoke<void>("sftp_rename", { sftpId, dir, from, to }),
   sftpRemove: (sftpId: string, dir: string, names: string[]) => invoke<void>("sftp_remove", { sftpId, dir, names }),
-  sftpUpload: (sftpId: string, locals: string[], remoteDir: string, overwrite: boolean, onEvent: (e: TransferEvent) => void) => {
+  /** Copy local files/folders into a server folder; `transferId` identifies it for sftpCancel. */
+  sftpUpload: (sftpId: string, locals: string[], remoteDir: string, overwrite: boolean, transferId: string, onEvent: (e: TransferEvent) => void) => {
     const ch = new Channel<TransferEvent>();
     ch.onmessage = onEvent;
-    return invoke<void>("sftp_upload", { sftpId, locals, remoteDir, overwrite, onEvent: ch });
+    return invoke<void>("sftp_upload", { sftpId, locals, remoteDir, overwrite, transferId, onEvent: ch });
   },
+  /** Delete local files (SFTP window): to the Recycle Bin / Trash, or permanently. */
+  sftpDeleteLocal: (dir: string, names: string[], permanent: boolean) => invoke<void>("sftp_delete_local", { dir, names, permanent }),
+  /** New local folder (SFTP window). */
+  sftpMkdirLocal: (dir: string, name: string) => invoke<void>("sftp_mkdir_local", { dir, name }),
+  /** Rename a local file/folder (SFTP window; never replaces an existing item). */
+  sftpRenameLocal: (dir: string, from: string, to: string) => invoke<void>("sftp_rename_local", { dir, from, to }),
+  /** Stop a running transfer (false: it had already ended). */
+  sftpCancel: (sftpId: string, transferId: string) => invoke<boolean>("sftp_cancel", { sftpId, transferId }),
+  /** Add a folder to this host's recent folders of one side (or remove it); returns the list. */
+  sftpRecent: (sftpId: string, side: "local" | "remote", path: string, remove: boolean) =>
+    invoke<string[]>("sftp_recent", { sftpId, side, path, remove }),
   sftpDownload: (
     sftpId: string,
     remoteDir: string,
     names: string[],
     localDir: string,
     overwrite: boolean,
+    transferId: string,
     onEvent: (e: TransferEvent) => void,
   ) => {
     const ch = new Channel<TransferEvent>();
     ch.onmessage = onEvent;
-    return invoke<void>("sftp_download", { sftpId, remoteDir, names, localDir, overwrite, onEvent: ch });
+    return invoke<void>("sftp_download", { sftpId, remoteDir, names, localDir, overwrite, transferId, onEvent: ch });
   },
 };

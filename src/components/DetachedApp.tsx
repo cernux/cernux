@@ -1,18 +1,46 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { useActivityPing } from "../activity";
 import TerminalView from "./TerminalView";
-import { IconReattach } from "./icons";
+import { IconFolder, IconReattach } from "./icons";
 
 /**
- * A detached terminal window showing one backend session. No toolbar: a small floating button
- * re-attaches it to the main window; the window's own X disconnects.
+ * A detached terminal window showing one backend session. No toolbar, small floating buttons:
+ * SFTP (files over this connection) and, where dragging the window by its title bar onto the
+ * main window's tabs cannot be detected (Wayland, macOS), a re-attach handle (click, or drag it
+ * onto the main window). On Windows and Linux/X11 the window itself is dragged onto the tabs
+ * (backend windrag.rs). The window's own X disconnects.
  */
 export default function DetachedApp() {
   const [sid, setSid] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // Handle being dragged: is the mouse over the main window?
+  const [drag, setDrag] = useState<null | "out" | "over">(null);
+  const dragRef = useRef<{ x0: number; y0: number; on: boolean; busy: boolean; last: number } | null>(null);
+  const suppressClick = useRef(false);
+  // "Separate windows" mode: terminals stay in windows (no re-attach handle).
+  const [windowMode, setWindowMode] = useState(false);
+  // The window itself can be dragged onto the main window's tabs (no handle needed).
+  const [titleDrag, setTitleDrag] = useState(true);
+  const [err2, setErr2] = useState<string | null>(null);
   useActivityPing();
+
+  useEffect(() => {
+    api
+      .windowModeGet()
+      .then(setWindowMode)
+      .catch(() => {});
+    api
+      .windowDragSupport()
+      .then(setTitleDrag)
+      .catch(() => setTitleDrag(false));
+    const un = listen<{ enabled: boolean }>("window-mode", (e) => setWindowMode(e.payload.enabled));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
 
   useEffect(() => {
     api
@@ -37,18 +65,94 @@ export default function DetachedApp() {
     };
   }, [sid]);
 
+  // The handle keeps the pointer captured, so the drag goes on outside this window; the backend
+  // knows where the mouse is relative to the main window.
+  const onPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return;
+    suppressClick.current = false;
+    dragRef.current = { x0: e.clientX, y0: e.clientY, on: false, busy: false, last: 0 };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic pointer */
+    }
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    if (!d.on) {
+      if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 6) return;
+      d.on = true;
+      setDrag("out");
+    }
+    const now = Date.now();
+    if (d.busy || now - d.last < 50) return;
+    d.busy = true;
+    d.last = now;
+    api
+      .windowTabDrag("move")
+      .then((over) => dragRef.current?.on && setDrag(over ? "over" : "out"))
+      .catch(() => {})
+      .finally(() => d && (d.busy = false));
+  };
+  const onPointerUp = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (!d?.on) return; // a plain click: onClick re-attaches
+    suppressClick.current = true;
+    setDrag(null);
+    // Re-attached: this window is closed by the backend; otherwise nothing happens.
+    api.windowTabDrag(e.type === "pointerup" ? "drop" : "cancel").catch(() => {});
+  };
+
   if (err) return <div className="center muted">{err}</div>;
   if (!sid) return <div className="center muted">Loading…</div>;
   return (
     <div className="detached">
-      <button className="reattach" title="Re-attach to the main window" aria-label="Re-attach" onClick={() => api.windowReattach()}>
-        <IconReattach />
-      </button>
-      <TerminalView
-        sessionId={sid}
-        visible
-        onLocked={() => api.windowCloseSelf().catch(() => {})}
-      />
+      <div className="reattach-box">
+        {drag && (
+          <span className={drag === "over" ? "reattach-hint over" : "reattach-hint"}>
+            {drag === "over" ? "Release to put it back in the main window" : "Drag onto the main window"}
+          </span>
+        )}
+        <button
+          className="reattach sftp-btn"
+          title="SFTP (files) on this connection"
+          aria-label="SFTP"
+          onClick={() => {
+            setErr2(null);
+            api.sftpFromSession(sid).catch((e) => setErr2(String(e?.message ?? e)));
+          }}
+        >
+          <IconFolder />
+        </button>
+        {!windowMode && !titleDrag && (
+        <button
+          className={drag ? "reattach dragging" : "reattach"}
+          title="Re-attach to the main window (click, or drag onto the main window's tabs)"
+          aria-label="Re-attach"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+          onClick={() => {
+            if (suppressClick.current) {
+              suppressClick.current = false;
+              return;
+            }
+            api.windowReattach();
+          }}
+        >
+          <IconReattach />
+        </button>
+        )}
+      </div>
+      {err2 && (
+        <div className="term-note detached-error" role="alert" onClick={() => setErr2(null)}>
+          {err2}
+        </div>
+      )}
+      <TerminalView sessionId={sid} visible onLocked={() => api.windowCloseSelf().catch(() => {})} />
     </div>
   );
 }

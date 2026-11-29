@@ -4,8 +4,8 @@
 1. KeePassXC ≥ 2.7 running, database unlocked.
 2. KeePassXC → Settings → Browser Integration → **Enable browser integration** (this starts
    the local socket/pipe server; no browser needs to be selected).
-3. SSH Client → Settings → Password managers → **+ KeePassXC** → **Pair**. KeePassXC shows a
-   dialog: approve it and give the connection a name (e.g. "SSH Client laptop").
+3. Cernux → Settings → Password managers → **+ KeePassXC** → **Pair**. KeePassXC shows a
+   dialog: approve it and give the connection a name (e.g. "Cernux laptop").
 4. In each entry used for SSH, put the IP in the **URL** field (or an additional URL), e.g.
    `ssh://<ip>`. Also found: `ssh://<ip>:<port>`, `<ip>:<port>`, `https://<ip>`, `http://<ip>`,
    bare `<ip>`. The browser protocol only searches URLs: an IP written only in the title,
@@ -15,11 +15,11 @@
 
 KeePassXC may ask you to allow access to matching entries ("Remember" is handled by KeePassXC).
 To revoke: KeePassXC → Database → Database settings → Browser Integration → remove the key;
-SSH Client will then ask to pair again. SSH Client never bypasses this.
+Cernux will then ask to pair again. Cernux never bypasses this.
 
 ## Setup — KeePass 2 (experimental)
 Install the KeePassNatMsg plugin in KeePass 2.x, unlock the database, then add
-"KeePass 2 + KeePassNatMsg" in SSH Client and pair. Endpoint: Windows
+"KeePass 2 + KeePassNatMsg" in Cernux and pair. Endpoint: Windows
 `\\.\pipe\keepassxc\<USERNAME>\kpxc_server`; Linux/Mono `$XDG_RUNTIME_DIR/kpxc_server` or
 `/tmp/kpxc_server`.
 

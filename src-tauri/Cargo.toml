@@ -1,15 +1,15 @@
 [package]
-name = "ssh-client"
-version = "0.1.27"
-description = "Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
-authors = ["SSH Client contributors"]
+name = "cernux"
+version = "0.1.38"
+description = "Cernux - where hosts meet credentials. Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
+authors = ["Cernux contributors"]
 license = "Apache-2.0"
 edition = "2021"
 rust-version = "1.90"
 
 [lib]
-name = "ssh_client_lib"
-# Desktop only: main.rs calls ssh_client_lib::run(). staticlib/cdylib are only needed for
+name = "cernux_lib"
+# Desktop only: main.rs calls cernux_lib::run(). staticlib/cdylib are only needed for
 # Tauri mobile and made each build ~1.4 GB larger.
 crate-type = ["rlib"]
 
@@ -54,9 +54,31 @@ ssh-cipher = { version = "0.3", features = ["tdes"] }
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
 # SFTP client over an SSH channel (same author ecosystem; Apache-2.0).
 russh-sftp = "4"
+# SFTP window: Delete moves local files to the Recycle Bin / Trash (MIT).
+trash = "5.4"
+# Native icons in the theme's colours, rendered from the official SVG (brand.rs, D35;
+# Apache-2.0 OR MIT). No text, fonts or embedded raster images: the icon has none.
+resvg = { version = "0.50", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Mouse position/button while a detached window is dragged by its title bar (windrag.rs); both
+# are already in the dependency tree through Tauri.
+# Also the title bar / taskbar icons at the window's DPI (brand.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+# macOS Dock icon in the theme's colours (brand.rs); already in the dependency tree through Tauri.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gdk = "0.18"
+# Window icon list in the theme's colours (brand.rs); already in the tree through Tauri.
+gtk = "0.18"
 
 [dev-dependencies]
 tempfile = "3"
