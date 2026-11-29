@@ -41,6 +41,7 @@ pub fn init() {
     SUPPORTED.store(true, Ordering::SeqCst);
     #[cfg(target_os = "linux")]
     {
+        use gtk::gdk;
         use gdk::prelude::*;
         let x11 = gdk::Display::default().is_some_and(|d| d.type_().name() == "GdkX11Display");
         SUPPORTED.store(x11, Ordering::SeqCst);
@@ -86,6 +87,7 @@ fn pointer_state(_app: &AppHandle) -> Option<(f64, f64, bool)> {
 /// X11 through GDK: must run on the GTK main thread.
 #[cfg(target_os = "linux")]
 fn gdk_pointer() -> Option<(f64, f64, bool)> {
+    use gtk::gdk;
     use gdk::prelude::*;
     let display = gdk::Display::default()?;
     let pointer = display.default_seat()?.pointer()?;

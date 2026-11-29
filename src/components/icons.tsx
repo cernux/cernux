@@ -90,18 +90,6 @@ export const IconRefresh = (p: SVGProps<SVGSVGElement>) => (
   </svg>
 );
 
-export const IconNewFolder = (p: SVGProps<SVGSVGElement>) => (
-  <svg {...base({ width: 16, height: 16, ...p })}>
-    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 11v5M9.5 13.5h5" />
-  </svg>
-);
-
-export const IconRename = (p: SVGProps<SVGSVGElement>) => (
-  <svg {...base({ width: 16, height: 16, ...p })}>
-    <path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4" />
-  </svg>
-);
-
 export const IconTrash = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base({ width: 16, height: 16, ...p })}>
     <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />

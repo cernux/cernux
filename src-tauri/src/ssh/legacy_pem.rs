@@ -13,7 +13,7 @@
 //! PKCS#7 padding. Only maintained RustCrypto primitives are used (aes, des, cbc, md-5).
 //! The output is the same key re-encoded as an *unencrypted* PEM, kept only in zeroizing memory.
 
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use md5::{Digest, Md5};
@@ -92,16 +92,16 @@ pub fn decrypt(content: &str, passphrase: &[u8]) -> Result<Zeroizing<String>, Le
         match alg.as_str() {
             "AES-128-CBC" => cbc::Decryptor::<aes::Aes128>::new_from_slices(&key, &iv)
                 .map_err(|_| LegacyPemError::Malformed)?
-                .decrypt_padded_vec_mut::<Pkcs7>(&ct),
+                .decrypt_padded_vec::<Pkcs7>(&ct),
             "AES-192-CBC" => cbc::Decryptor::<aes::Aes192>::new_from_slices(&key, &iv)
                 .map_err(|_| LegacyPemError::Malformed)?
-                .decrypt_padded_vec_mut::<Pkcs7>(&ct),
+                .decrypt_padded_vec::<Pkcs7>(&ct),
             "AES-256-CBC" => cbc::Decryptor::<aes::Aes256>::new_from_slices(&key, &iv)
                 .map_err(|_| LegacyPemError::Malformed)?
-                .decrypt_padded_vec_mut::<Pkcs7>(&ct),
+                .decrypt_padded_vec::<Pkcs7>(&ct),
             _ => cbc::Decryptor::<des::TdesEde3>::new_from_slices(&key, &iv)
                 .map_err(|_| LegacyPemError::Malformed)?
-                .decrypt_padded_vec_mut::<Pkcs7>(&ct),
+                .decrypt_padded_vec::<Pkcs7>(&ct),
         }
         .map_err(|_| LegacyPemError::Decrypt)?,
     );

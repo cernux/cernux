@@ -1,88 +1,194 @@
 # Builds installers for Windows, Linux and macOS and attaches them to a DRAFT release.
-# Based on https://v2.tauri.app/distribute/pipelines/github/ . Trigger: push a tag "v*".
+# Trigger: push a tag "v<version>" (must match package.json), or run it manually.
+#
+# Supply chain:
+#  * build: one job per platform with read-only repository access, no caches (a poisoned
+#    cache could inject code into a release) and no install scripts (npm ci --ignore-scripts);
+#    Cargo.lock is enforced with --locked. Each job uploads its installers and their SHA-256
+#    list as a workflow artifact.
+#  * sbom: CycloneDX SBOM of the repository (third-party action, read-only token).
+#  * publish: the only job that can write. It runs first-party code only (actions/*, gh CLI):
+#    checks the downloaded files against the checksums computed by the build jobs, writes
+#    SHA256SUMS.txt from them, attests build provenance and creates the draft release.
+#  * every action is pinned to a full commit SHA (version in the trailing comment); Dependabot
+#    proposes updates. dtolnay/rust-toolchain has no release tags: pinned to the head of its
+#    "stable" branch, with the toolchain passed explicitly.
 name: release
 on:
   workflow_dispatch:
   push:
     tags: ['v*']
 
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  publish-tauri:
+  build:
+    name: build (${{ matrix.name }})
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: 'macos-latest' # Apple Silicon
-            args: '--target aarch64-apple-darwin'
-          - platform: 'macos-latest' # Intel
-            args: '--target x86_64-apple-darwin'
-          - platform: 'ubuntu-22.04'
-            args: ''
-          - platform: 'windows-latest'
-            args: ''
+          - name: macos-aarch64 # Apple Silicon
+            platform: macos-latest
+            target: aarch64-apple-darwin
+          - name: macos-x64 # Intel
+            platform: macos-latest
+            target: x86_64-apple-darwin
+          - name: linux-x64 # deb, rpm, AppImage
+            platform: ubuntu-22.04
+            target: ''
+          - name: windows-x64 # NSIS setup.exe, MSI
+            platform: windows-latest
+            target: ''
     runs-on: ${{ matrix.platform }}
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install dependencies (ubuntu only)
-        if: matrix.platform == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: lts/*
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+          package-manager-cache: false # no caches in release builds
+      - name: the tag matches the app version
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-14
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - uses: swatinem/rust-cache@v2
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      # No dependency needs an install script (only fsevents has one: optional, macOS file watching).
+      - run: npm ci --ignore-scripts
+      - name: the third-party notices match the locked dependencies
+        if: runner.os == 'Linux'
+        run: |
+          node scripts/gen-third-party-notices.mjs
+          if [ -n "$(git status --porcelain -- public/licenses/THIRD-PARTY.txt)" ]; then
+            echo "::error::public/licenses/THIRD-PARTY.txt is out of date: run scripts/gen-third-party-notices.sh and commit it"
+            exit 1
+          fi
+      - name: build the installers
+        # npm consumes the first `--`; tauri passes what follows the second one to cargo build.
+        run: npm run tauri build -- ${TARGET:+--target "$TARGET"} -- --locked
+      - name: collect the installers and their checksums
+        run: |
+          set -euo pipefail
+          bundle="src-tauri/target/${TARGET:+$TARGET/}release/bundle"
+          mkdir -p out/files out/sums
+          find "$bundle" -mindepth 2 -maxdepth 2 -type f \( -name '*.deb' -o -name '*.rpm' \
+            -o -name '*.AppImage' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -exec cp {} out/files/ \;
+          # macOS: the .app as a tarball too, named as tauri-action published it before.
+          if [ -d "$bundle/macos" ]; then
+            version="$(node -p "require('./package.json').version")"
+            case "$TARGET" in aarch64-*) arch=aarch64 ;; *) arch=x64 ;; esac
+            for app in "$bundle"/macos/*.app; do
+              tar -czf "out/files/$(basename "$app" .app)_${version}_${arch}.app.tar.gz" -C "$bundle/macos" "$(basename "$app")"
+            done
+          fi
+          cd out/files
+          [ -n "$(ls)" ] || { echo "::error::no installers found in $bundle"; exit 1; }
+          if command -v sha256sum >/dev/null; then sha256sum -- *; else shasum -a 256 -- *; fi > "../sums/${{ matrix.name }}.sha256"
+          cat "../sums/${{ matrix.name }}.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          workspaces: './src-tauri -> target'
-      - run: npm ci
-      - uses: tauri-apps/tauri-action@v1
-        id: tauri
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: v__VERSION__
-          releaseName: 'Cernux v__VERSION__'
-          releaseBody: 'See CHANGELOG.md. Verify downloads with SHA256SUMS.txt. Installers are not code-signed yet.'
-          releaseDraft: true
-          prerelease: true
-          args: ${{ matrix.args }}
-      - name: build provenance attestation
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: |
-            src-tauri/target/**/release/bundle/**/*.deb
-            src-tauri/target/**/release/bundle/**/*.rpm
-            src-tauri/target/**/release/bundle/**/*.AppImage
-            src-tauri/target/**/release/bundle/**/*.exe
-            src-tauri/target/**/release/bundle/**/*.msi
-            src-tauri/target/**/release/bundle/**/*.dmg
+          name: installers-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
 
-  checksums-and-sbom:
-    needs: publish-tauri
-    runs-on: ubuntu-22.04
+  sbom:
     permissions:
-      contents: write
+      contents: read
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - name: SBOM (CycloneDX)
-        uses: anchore/sbom-action@v0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: SBOM (CycloneDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
           format: cyclonedx-json
           output-file: sbom.cdx.json
+          upload-artifact: false
           upload-release-assets: false
-      - name: checksums
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [build, sbom]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the draft release and upload its files
+      id-token: write # Sigstore certificate for the provenance attestation
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: package.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          path: dl
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: dl
+      - name: SHA256SUMS.txt from the build jobs' checksums (verified against the files)
+        working-directory: dl
         run: |
-          TAG="v$(node -p "require('./package.json').version")"
-          mkdir dl && gh release download "$TAG" -D dl
-          (cd dl && sha256sum * > ../SHA256SUMS.txt)
-          gh release upload "$TAG" SHA256SUMS.txt sbom.cdx.json --clobber
+          set -euo pipefail
+          sort -k2 sums/*.sha256 > SHA256SUMS.txt
+          (cd files && sha256sum --check --strict ../SHA256SUMS.txt)
+          # Every file is listed exactly once, and nothing else is published.
+          diff <(find files -type f -printf '%f\n' | sort) <(awk '{ sub(/^\*/, "", $2); print $2 }' SHA256SUMS.txt | sort)
+          cat SHA256SUMS.txt
+      - name: build provenance attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dl/SHA256SUMS.txt
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v$(node -p "require('./package.json').version")"
+          files=(dl/files/* dl/SHA256SUMS.txt dl/sbom.cdx.json)
+          if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            # Re-run: replace the files of the existing draft; never touch a published release.
+            [ "$draft" = true ] || { echo "::error::release $tag is already published"; exit 1; }
+            gh release upload "$tag" --clobber "${files[@]}"
+          else
+            if [ "$GITHUB_REF_TYPE" = tag ]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
+            gh release create "$tag" "${where[@]}" --draft --prerelease --title "Cernux $tag" \
+              --notes "See CHANGELOG.md. Verify downloads with SHA256SUMS.txt and \`gh attestation verify <file> --repo $GH_REPO\`. Installers are not code-signed yet." \
+              "${files[@]}"
+          fi

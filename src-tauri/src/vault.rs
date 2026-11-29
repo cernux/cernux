@@ -20,8 +20,6 @@ use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -90,6 +88,16 @@ pub struct Unlocked {
     dek: Zeroizing<[u8; 32]>,
     state_key: Zeroizing<[u8; 32]>,
     pub state: State,
+    /// Size of the last serialized state: the next buffer is allocated large enough up front so
+    /// that growing it never leaves freed (non-wiped) copies of the plaintext on the heap.
+    plain_hint: usize,
+}
+
+/// Serialize into a wiped-on-drop buffer that is allocated once (no reallocation copies).
+pub fn to_json_zeroizing<T: Serialize>(v: &T, hint: usize) -> AppResult<Zeroizing<Vec<u8>>> {
+    let mut buf = Zeroizing::new(Vec::with_capacity(hint + hint / 4 + 64 * 1024));
+    serde_json::to_writer(&mut *buf, v).map_err(|e| AppError::Other(e.to_string()))?;
+    Ok(buf)
 }
 
 impl std::fmt::Debug for Unlocked {
@@ -98,9 +106,10 @@ impl std::fmt::Debug for Unlocked {
     }
 }
 
-fn rand_bytes<const N: usize>() -> [u8; N] {
+pub fn rand_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    OsRng.fill_bytes(&mut b);
+    // The OS generator failing is unrecoverable (no safe key or nonce can be made).
+    getrandom::fill(&mut b).expect("OS random number generator unavailable");
     b
 }
 
@@ -155,18 +164,16 @@ fn seal(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> AppResult<([u8; 24], Ve
     let cipher = XChaCha20Poly1305::new(key.into());
     let nonce = rand_bytes::<24>();
     let ct = cipher
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+        .encrypt(&XNonce::from(nonce), Payload { msg: plaintext, aad })
         .map_err(|_| AppError::Other("encryption failed".into()))?;
     Ok((nonce, ct))
 }
 
 fn open(key: &[u8; 32], nonce: &[u8], ct: &[u8], aad: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if nonce.len() != 24 {
-        return None;
-    }
+    let nonce = XNonce::try_from(nonce).ok()?; // exactly 24 bytes
     let cipher = XChaCha20Poly1305::new(key.into());
     cipher
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
+        .decrypt(&nonce, Payload { msg: ct, aad })
         .ok()
         .map(Zeroizing::new)
 }
@@ -242,7 +249,7 @@ impl Unlocked {
         let dek = Zeroizing::new(rand_bytes::<32>());
         let header = Self::wrap_header(password, &dek, params, uuid::Uuid::new_v4().to_string())?;
         let state_key = derive_state_key(&dek, &header.vault_id);
-        let mut u = Unlocked { path, header, dek, state_key, state: State::new_default() };
+        let mut u = Unlocked { path, header, dek, state_key, state: State::new_default(), plain_hint: 0 };
         u.save()?;
         Ok(u)
     }
@@ -319,12 +326,13 @@ impl Unlocked {
         )
         .ok_or(AppError::Integrity)?;
         let state = State::from_json(&pt)?;
-        Ok(Unlocked { path, header, dek, state_key, state })
+        Ok(Unlocked { path, header, dek, state_key, state, plain_hint: pt.len() })
     }
 
     /// Persist the current state (fresh nonce on every save; never reused).
     pub fn save(&mut self) -> AppResult<()> {
-        let pt = Zeroizing::new(serde_json::to_vec(&self.state).map_err(|e| AppError::Other(e.to_string()))?);
+        let pt = to_json_zeroizing(&self.state, self.plain_hint)?;
+        self.plain_hint = pt.len();
         let (nonce, ct) = seal(&self.state_key, &pt, &state_aad(&self.header))?;
         self.header.state_nonce = B64.encode(nonce);
         self.header.state_ciphertext = B64.encode(ct);
@@ -396,7 +404,7 @@ pub fn export_backup(state: &State, password: &str, include_secrets: bool, param
         copy.provider_secrets.clear();
         copy.profile_secrets.clear();
     }
-    let pt = Zeroizing::new(serde_json::to_vec(&copy).map_err(|e| AppError::Other(e.to_string()))?);
+    let pt = to_json_zeroizing(&copy, 0)?;
     drop(copy);
     let salt = rand_bytes::<16>();
     let mut b = BackupFile {
@@ -442,13 +450,31 @@ pub fn read_backup(bytes: &[u8], password: &str) -> AppResult<(BackupFile, State
 
 impl Unlocked {
     /// Check the master password against the file on disk (re-authentication for sensitive
-    /// operations such as export/restore).
+    /// operations such as export/restore; the app uses `password_check`).
+    #[cfg(test)]
     pub fn verify_password(&self, password: &str) -> AppResult<()> {
+        self.password_check().verify(password)
+    }
+
+    /// What is needed to check the master password later, without holding the vault (Argon2 takes
+    /// about a second; other commands must not wait for it).
+    pub fn password_check(&self) -> PasswordCheck {
+        PasswordCheck { path: self.path.clone(), dek: self.dek.clone() }
+    }
+}
+
+pub struct PasswordCheck {
+    path: PathBuf,
+    dek: Zeroizing<[u8; 32]>,
+}
+
+impl PasswordCheck {
+    pub fn verify(&self, password: &str) -> AppResult<()> {
         if password.len() > MAX_PASSWORD_BYTES {
             return Err(AppError::BadPassword);
         }
-        let on_disk = Self::read_header(&self.path)?;
-        let dek = Self::unwrap_dek(&on_disk, password)?;
+        let on_disk = Unlocked::read_header(&self.path)?;
+        let dek = Unlocked::unwrap_dek(&on_disk, password)?;
         if dek.as_ref() != self.dek.as_ref() {
             return Err(AppError::Integrity);
         }
@@ -459,13 +485,20 @@ impl Unlocked {
 /// Destructive local reset (spec §7.3, A32): only removes this application's vault.
 pub fn destroy(dir: &Path) -> AppResult<()> {
     let p = vault_path(dir);
-    if p.exists() {
-        // Overwrite then delete (best effort; SSDs/journaling FS may keep old blocks).
-        if let Ok(meta) = fs::metadata(&p) {
-            let _ = atomic_write(&p, &vec![0u8; meta.len().min(16 * 1024 * 1024) as usize]);
-        }
-        fs::remove_file(&p)?;
+    if !p.exists() {
+        return Ok(());
     }
+    // Move it out of the way first: if the overwrite below is interrupted, the app sees "no
+    // vault" (first run) instead of a zero-filled vault.json that fails every unlock.
+    let doomed = dir.join(format!(".{VAULT_FILE}.deleted"));
+    fs::rename(&p, &doomed)?;
+    // Overwrite the same file in place (best effort; SSDs/journaling/copy-on-write file systems
+    // may keep old blocks), then delete it.
+    if let Ok(mut f) = fs::OpenOptions::new().write(true).open(&doomed) {
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0).min(64 * 1024 * 1024) as usize;
+        let _ = f.write_all(&vec![0u8; len]).and_then(|_| f.sync_all());
+    }
+    fs::remove_file(&doomed)?;
     Ok(())
 }
 
@@ -615,5 +648,57 @@ mod tests {
     #[test]
     fn default_params_are_valid() {
         KDF_DEFAULT.validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod destroy_tests {
+    use super::*;
+
+    #[test]
+    fn destroy_removes_the_vault_and_leaves_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        Unlocked::create_with_params(d.path(), "correct horse battery staple", KdfParams { m_kib: 19 * 1024, t: 2, p: 1 }).unwrap();
+        assert!(exists(d.path()));
+        destroy(d.path()).unwrap();
+        assert!(!exists(d.path()));
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0, "temporary or zeroed copies left behind");
+    }
+}
+
+/// Files written by v0.1.38 (Argon2id/XChaCha20-Poly1305/HKDF through the RustCrypto crates of
+/// that time): every later version must still open them byte-for-byte.
+#[cfg(test)]
+mod format_fixtures {
+    use super::*;
+
+    fn fixtures() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    }
+
+    #[test]
+    fn opens_v0_1_38_vault() {
+        let d = tempfile::tempdir().unwrap();
+        fs::copy(fixtures().join("vault-v1.json"), vault_path(d.path())).unwrap();
+        assert!(matches!(Unlocked::unlock(d.path(), "fixture password 12"), Err(AppError::BadPassword)));
+        let u = Unlocked::unlock(d.path(), "fixture password 123").unwrap();
+        assert_eq!(u.state.contexts.last().unwrap().name, "FIXTURE-CTX");
+        assert_eq!(u.state.profile_secrets["prof-fixture"].password, "fixture ssh pw");
+        match &u.state.provider_secrets["bw-fixture"] {
+            crate::model::ProviderSecret::Bitwarden { client_secret, master_password, .. } => {
+                assert_eq!(client_secret.expose(), "fixture-client-secret");
+                assert_eq!(master_password.as_ref().unwrap().expose(), "fixture master");
+            }
+            _ => panic!("wrong secret kind"),
+        }
+    }
+
+    #[test]
+    fn opens_v0_1_38_backup() {
+        let bytes = fs::read(fixtures().join("backup-v1.json")).unwrap();
+        assert!(read_backup(&bytes, "fixture backup pw 2").is_err());
+        let (b, st) = read_backup(&bytes, "fixture backup pw 1").unwrap();
+        assert!(b.includes_secrets);
+        assert_eq!(st.profile_secrets["prof-fixture"].password, "fixture ssh pw");
     }
 }

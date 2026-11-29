@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api, errorMessage } from "../api";
@@ -111,7 +111,10 @@ const localJoin = (dir: string, name: string) => {
 const remoteJoin = (dir: string, name: string) => (dir.endsWith("/") ? dir + name : `${dir}/${name}`);
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
-export function formatSize(n: number): string {
+/** Same format as Date.toLocaleString(), created once (not per row and render). */
+const DATE_FMT = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" });
+
+function formatSize(n: number): string {
   if (n < 1024) return `${n} B`;
   const u = ["KiB", "MiB", "GiB", "TiB"];
   let v = n / 1024;
@@ -154,12 +157,14 @@ export default function SftpApp() {
       if (!(e.target as HTMLElement).closest?.(".context-menu")) setMenu(null);
     };
     const esc = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
+    const blur = () => setMenu(null);
     window.addEventListener("mousedown", close);
     window.addEventListener("keydown", esc, true);
-    window.addEventListener("blur", () => setMenu(null), { once: true });
+    window.addEventListener("blur", blur);
     return () => {
       window.removeEventListener("mousedown", close);
       window.removeEventListener("keydown", esc, true);
+      window.removeEventListener("blur", blur);
     };
   }, [menu]);
   // Item being renamed in place.
@@ -170,8 +175,13 @@ export default function SftpApp() {
     window.clearTimeout(hintTimer.current);
     hintTimer.current = window.setTimeout(() => setHintText(null), 5000);
   };
+  useEffect(() => () => window.clearTimeout(hintTimer.current), []);
   const [nameDlg, setNameDlg] = useState<{ title: string; value: string; apply: (v: string) => Promise<void> } | null>(null);
-  const [drag, setDrag] = useState<{ from: Side; names: string[]; x: number; y: number } | null>(null);
+  // Items dragged to the other side; the ghost under the pointer is moved directly in the DOM (no
+  // re-render of the window on every mouse move).
+  const [drag, setDrag] = useState<{ from: Side; names: string[] } | null>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const dragPos = useRef({ x: 0, y: 0 });
   const [osDrop, setOsDrop] = useState(false);
   const [filters, setFilters] = useState<Record<Side, string>>({ local: "", remote: "" });
   const filterRefs = { local: useRef<HTMLInputElement>(null), remote: useRef<HTMLInputElement>(null) };
@@ -180,6 +190,8 @@ export default function SftpApp() {
   const busyRef = useRef(false);
   busyRef.current = busy;
   const sftpId = info?.sftp_id ?? "";
+  // The window's SFTP session (set once, from sftp_window_info): read by the stable loaders.
+  const sftpIdRef = useRef("");
 
   // History: a new folder pushes the previous one on "back" and clears "forward"; going back /
   // forward moves it to the other list. Max 50 per list.
@@ -219,7 +231,7 @@ export default function SftpApp() {
   }, []);
 
   const loadRemote = useCallback(
-    async (path: string, id = sftpId, how: Nav = "push"): Promise<string | null> => {
+    async (path: string, id = sftpIdRef.current, how: Nav = "push"): Promise<string | null> => {
       setRemote((p) => ({ ...p, loading: true }));
       try {
         const l = await api.sftpListRemote(id, path);
@@ -234,14 +246,20 @@ export default function SftpApp() {
         return null;
       }
     },
-    [sftpId],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
   );
 
-  // Start where this host's SFTP window was last time (home if that folder is gone).
+  // Start where this host's SFTP window was last time (home if that folder is gone). Once: the
+  // window shows one SFTP session (StrictMode runs effects twice in development).
+  const initialized = useRef(false);
   useEffect(() => {
+    if (initialized.current) return;
+    initialized.current = true;
     api
       .sftpWindowInfo()
       .then((i) => {
+        sftpIdRef.current = i.sftp_id;
         setInfo(i);
         setRecents({ local: i.recent_local, remote: i.recent_remote });
         document.title = `SFTP - ${i.title}`;
@@ -335,12 +353,23 @@ export default function SftpApp() {
     } else setTransfers((ts) => ts.filter((x) => x.id !== t.id));
   };
 
-  /** Ask before replacing existing items; returns null when the user cancels. */
+  /** Ask before replacing existing items; returns null when the user cancels. An existing folder
+   * is not replaced: what is copied goes into it, files with the same name inside are overwritten
+   * (other files in it are kept). */
   const askOverwrite = async (names: string[], existing: SftpEntry[]): Promise<boolean | null> => {
-    const clash = names.filter((n) => existing.some((e) => e.name === n));
+    const byName = new Map(existing.map((e) => [e.name, e]));
+    const clash = names.map((n) => byName.get(n)).filter((e): e is SftpEntry => !!e);
     if (!clash.length) return false;
-    const list = clash.slice(0, 8).join("\n") + (clash.length > 8 ? `\n… and ${clash.length - 8} more` : "");
-    return (await ask(`These already exist in the destination and will be replaced:\n\n${list}`, { ok: "Replace", danger: true })) ? true : null;
+    const list = (xs: SftpEntry[]) => xs.slice(0, 8).map((e) => e.name).join("\n") + (xs.length > 8 ? `\n… and ${xs.length - 8} more` : "");
+    const files = clash.filter((e) => !e.is_dir);
+    const dirs = clash.filter((e) => e.is_dir);
+    const parts: string[] = [];
+    if (files.length) parts.push(`${files.length === 1 ? "This file already exists" : "These files already exist"} in the destination and will be replaced:\n\n${list(files)}`);
+    if (dirs.length)
+      parts.push(
+        `${dirs.length === 1 ? "This folder already exists" : "These folders already exist"} in the destination. Files with the same name inside will be overwritten; other files in ${dirs.length === 1 ? "it" : "them"} are kept:\n\n${list(dirs)}`,
+      );
+    return (await ask(parts.join("\n\n"), { ok: "Replace", danger: true })) ? true : null;
   };
   const describe = (names: string[]) => (names.length === 1 ? baseName(names[0]) : `${names.length} items`);
 
@@ -432,14 +461,22 @@ export default function SftpApp() {
       const s = dragStart.current;
       if (!s) return;
       if (!dragged.current && Math.hypot(e.clientX - s.x, e.clientY - s.y) < 6) return;
-      dragged.current = true;
-      setDrag({ from: s.side, names: s.names, x: e.clientX, y: e.clientY });
+      dragPos.current = { x: e.clientX, y: e.clientY };
+      if (!dragged.current) {
+        dragged.current = true;
+        setDrag({ from: s.side, names: s.names });
+      }
+      const g = ghostRef.current;
+      if (g) {
+        g.style.left = `${e.clientX + 12}px`;
+        g.style.top = `${e.clientY + 8}px`;
+      }
     };
     const up = (e: MouseEvent) => {
       const s = dragStart.current;
       dragStart.current = null;
-      setDrag(null);
       if (!s || !dragged.current) return;
+      setDrag(null);
       const el = document.elementFromPoint(e.clientX, e.clientY);
       const paneEl = el?.closest("[data-side]") as HTMLElement | null;
       const to = paneEl?.dataset.side as Side | undefined;
@@ -465,13 +502,10 @@ export default function SftpApp() {
   });
 
   const pane = (side: Side) => (side === "local" ? local : remote);
-  /** Entries matching the side's filter (case-insensitive part of the name). */
-  const shown = (side: Side) => {
-    const all = pane(side).entries;
-    if (!filters[side].trim()) return all;
-    const f = nameFilter(filters[side]);
-    return all.filter((e) => f.match(e.name));
-  };
+  /** Entries matching the side's filter (computed when the folder or the filter changes). */
+  const shownLocal = useMemo(() => filterEntries(local.entries, filters.local), [local.entries, filters.local]);
+  const shownRemote = useMemo(() => filterEntries(remote.entries, filters.remote), [remote.entries, filters.remote]);
+  const shown = (side: Side) => (side === "local" ? shownLocal : shownRemote);
   /** Change a side's filter; hidden items are unselected (actions never touch what is not shown). */
   const setFilter = (side: Side, v: string) => {
     setFilters((f) => ({ ...f, [side]: v }));
@@ -605,6 +639,32 @@ export default function SftpApp() {
     });
     noteFile(side, name);
   };
+  // Mouse on a row (stable handlers for the memoized rows; they call the latest functions).
+  const rowImpl = {
+    mouseDown: (side: Side, name: string, e: React.MouseEvent) => {
+      if (e.button !== 0) return;
+      const sel = select(side, name, e);
+      dragged.current = false;
+      if (!e.ctrlKey && !e.metaKey && !e.shiftKey) dragStart.current = { side, names: sel, x: e.clientX, y: e.clientY };
+    },
+    click: (side: Side, name: string, e: React.MouseEvent) => {
+      if (!dragged.current && !e.ctrlKey && !e.metaKey && !e.shiftKey) setPane(side)((p) => ({ ...p, sel: [name], cursor: name, anchor: name }));
+    },
+    open: (side: Side, name: string) => open(side, name),
+    rename: (side: Side, from: string, to: string | null) => finishRename(side, from, to),
+  };
+  const rowImplRef = useRef(rowImpl);
+  rowImplRef.current = rowImpl;
+  const rowHandlers = useMemo<RowHandlers>(
+    () => ({
+      mouseDown: (side, name, e) => rowImplRef.current.mouseDown(side, name, e),
+      click: (side, name, e) => rowImplRef.current.click(side, name, e),
+      open: (side, name) => rowImplRef.current.open(side, name),
+      rename: (side, from, to) => rowImplRef.current.rename(side, from, to),
+    }),
+    [],
+  );
+
   // Keep the keyboard position visible.
   useEffect(() => {
     for (const [side, p] of [["local", local], ["remote", remote]] as const) {
@@ -975,34 +1035,14 @@ export default function SftpApp() {
             setMenu({ side, x: e.clientX, y: e.clientY, name });
           }}
         >
-          {list.map((en) => (
-            <div
-              key={en.name}
-              className={`sftp-row${p.sel.includes(en.name) ? " selected" : ""}${p.cursor === en.name && focus === side ? " cursor" : ""}`}
-              data-name={en.name}
-              data-dir={en.is_dir ? en.name : undefined}
-              onMouseDown={(e) => {
-                if (e.button !== 0) return;
-                const sel = select(side, en.name, e);
-                dragged.current = false;
-                if (!e.ctrlKey && !e.metaKey && !e.shiftKey) dragStart.current = { side, names: sel, x: e.clientX, y: e.clientY };
-              }}
-              onClick={(e) => {
-                if (!dragged.current && !e.ctrlKey && !e.metaKey && !e.shiftKey) setPane(side)({ ...p, sel: [en.name], cursor: en.name, anchor: en.name });
-              }}
-              onDoubleClick={() => en.is_dir && open(side, en.name)}
-              title={en.is_link ? "Symbolic link" : undefined}
-            >
-              <span className="sftp-ico">{en.is_dir ? <IconFolder /> : <IconFile />}</span>
-              {renaming?.side === side && renaming.name === en.name ? (
-                <InlineName initial={en.name} isDir={en.is_dir} onDone={(v) => finishRename(side, en.name, v)} />
-              ) : (
-                <span className={`sftp-name${en.is_link ? " link" : ""}`}>{en.name}</span>
-              )}
-              <span className="sftp-size">{en.is_dir ? "" : formatSize(en.size)}</span>
-              <span className="sftp-date">{en.mtime ? new Date(en.mtime * 1000).toLocaleString() : ""}</span>
-            </div>
-          ))}
+          <FileList
+            side={side}
+            list={list}
+            sel={p.sel}
+            cursor={focus === side ? p.cursor : null}
+            renaming={renaming?.side === side ? renaming.name : null}
+            h={rowHandlers}
+          />
           {!p.loading && !p.entries.length && !p.error && <div className="muted small sftp-empty">Empty folder</div>}
           {!p.loading && p.entries.length > 0 && !list.length && (
             <div className="muted small sftp-empty">No names match “{filter.trim()}” (Esc clears the filter).</div>
@@ -1041,7 +1081,7 @@ export default function SftpApp() {
         </div>
       </footer>
       {drag && (
-        <div className="sftp-ghost" style={{ left: drag.x + 12, top: drag.y + 8 }}>
+        <div className="sftp-ghost" ref={ghostRef} style={{ left: dragPos.current.x + 12, top: dragPos.current.y + 8 }}>
           {drag.names.length === 1 ? drag.names[0] : `${drag.names.length} items`} → {drag.from === "local" ? "server" : "this computer"}
         </div>
       )}
@@ -1088,6 +1128,73 @@ export default function SftpApp() {
     </div>
   );
 }
+
+/** Entries whose name matches the filter (all of them without a filter). */
+function filterEntries(entries: SftpEntry[], filter: string): SftpEntry[] {
+  if (!filter.trim()) return entries;
+  const f = nameFilter(filter);
+  return entries.filter((e) => f.match(e.name));
+}
+
+interface RowHandlers {
+  mouseDown: (side: Side, name: string, e: React.MouseEvent) => void;
+  click: (side: Side, name: string, e: React.MouseEvent) => void;
+  open: (side: Side, name: string) => void;
+  rename: (side: Side, from: string, to: string | null) => void;
+}
+
+/** The rows of one side. Memoized: transfer progress, drags and the other side do not re-render
+ * it; a selection change re-renders only the rows whose state changed. */
+const FileList = memo(function FileList(props: {
+  side: Side;
+  list: SftpEntry[];
+  sel: string[];
+  /** Keyboard position (only on the focused side). */
+  cursor: string | null;
+  renaming: string | null;
+  h: RowHandlers;
+}) {
+  const selected = useMemo(() => new Set(props.sel), [props.sel]);
+  return (
+    <>
+      {props.list.map((en) => (
+        <FileRow
+          key={en.name}
+          side={props.side}
+          en={en}
+          selected={selected.has(en.name)}
+          cursor={props.cursor === en.name}
+          renaming={props.renaming === en.name}
+          h={props.h}
+        />
+      ))}
+    </>
+  );
+});
+
+const FileRow = memo(function FileRow(props: { side: Side; en: SftpEntry; selected: boolean; cursor: boolean; renaming: boolean; h: RowHandlers }) {
+  const { side, en, h } = props;
+  return (
+    <div
+      className={`sftp-row${props.selected ? " selected" : ""}${props.cursor ? " cursor" : ""}`}
+      data-name={en.name}
+      data-dir={en.is_dir ? en.name : undefined}
+      onMouseDown={(e) => h.mouseDown(side, en.name, e)}
+      onClick={(e) => h.click(side, en.name, e)}
+      onDoubleClick={() => en.is_dir && h.open(side, en.name)}
+      title={en.is_link ? "Symbolic link" : undefined}
+    >
+      <span className="sftp-ico">{en.is_dir ? <IconFolder /> : <IconFile />}</span>
+      {props.renaming ? (
+        <InlineName initial={en.name} isDir={en.is_dir} onDone={(v) => h.rename(side, en.name, v)} />
+      ) : (
+        <span className={`sftp-name${en.is_link ? " link" : ""}`}>{en.name}</span>
+      )}
+      <span className="sftp-size">{en.is_dir ? "" : formatSize(en.size)}</span>
+      <span className="sftp-date">{en.mtime ? DATE_FMT.format(en.mtime * 1000) : ""}</span>
+    </div>
+  );
+});
 
 /** One transfer in the list: what, where, progress or result, and ×. */
 function TransferRow(props: { t: Transfer; onX: () => void }) {

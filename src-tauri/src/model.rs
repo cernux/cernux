@@ -350,6 +350,20 @@ pub struct ProviderInstance {
     pub remember_master_password: bool,
 }
 
+impl ProviderInstance {
+    /// Stored credentials (API key, remembered master password, KeePassXC pairing) belong to this
+    /// exact server / executable / CA / socket: any change must not carry them over (a different
+    /// server or program would receive them).
+    pub fn same_secret_scope(&self, o: &ProviderInstance) -> bool {
+        self.kind == o.kind
+            && self.endpoint == o.endpoint
+            && self.server_url == o.server_url
+            && self.cli_path == o.cli_path
+            && self.ca_cert_path == o.ca_cert_path
+            && self.use_system_ca == o.use_system_ca
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -379,13 +393,27 @@ impl ProviderInstance {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KeePassAssociation {
     /// Name the user typed in KeePassXC's association dialog.
     pub id: String,
-    /// Our identification public key (base64). The matching secret key is never needed.
+    /// Our identification public key (base64). KeePassXC grants access to whoever presents
+    /// {id, idKey}, so it is treated as a secret: redacted in Debug, wiped on drop.
     pub id_key: String,
     pub db_hash: String,
+}
+
+impl std::fmt::Debug for KeePassAssociation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeePassAssociation").field("id", &self.id).field("id_key", &"***").field("db_hash", &self.db_hash).finish()
+    }
+}
+
+impl Drop for KeePassAssociation {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.id_key.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -473,6 +501,30 @@ pub struct Profile {
     /// "Don't ask again" was chosen when offered to save a typed password.
     #[serde(default)]
     pub save_offer_declined: bool,
+}
+
+impl ProfileAuth {
+    /// Auth types that may use a password saved in Cernux (D34): the login password, or the
+    /// password asked after a key ("key + password" servers).
+    pub fn uses_saved_password(&self) -> bool {
+        matches!(self, ProfileAuth::SavedPassword | ProfileAuth::KeyFile { .. } | ProfileAuth::Agent { .. })
+    }
+
+    /// Password-manager references this auth uses (login entry, key passphrase entry).
+    pub fn provider_refs(&self) -> Vec<&CredentialRef> {
+        match self {
+            ProfileAuth::KeyFile { passphrase_ref, entry, .. } => passphrase_ref.iter().chain(entry.iter()).collect(),
+            ProfileAuth::Agent { entry, .. } => entry.iter().collect(),
+            _ => vec![],
+        }
+    }
+}
+
+impl Profile {
+    /// A saved password belongs to one server account: address, port and username.
+    pub fn same_account(&self, o: &Profile) -> bool {
+        self.address == o.address && self.port == o.port && self.username == o.username
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

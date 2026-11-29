@@ -52,33 +52,54 @@ fn file_stamp(meta: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// Read a regular file within the size limit.
+/// Read a regular file within the size limit. The file is opened once and checked through the
+/// open handle (a path swapped for a FIFO, /dev/zero or a growing file between a size check and
+/// the read cannot make the read unbounded).
 pub fn read_file(path: &str, limit: usize) -> Result<FileRead, String> {
-    let meta = std::fs::metadata(path).map_err(|e| match e.kind() {
+    use std::io::Read;
+    let io_err = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => "file not found".to_string(),
         std::io::ErrorKind::PermissionDenied => "permission denied".to_string(),
         _ => "cannot read the file".to_string(),
-    })?;
+    };
+    // Refuse anything but a regular file before opening (opening a FIFO would block).
+    let pre = std::fs::metadata(path).map_err(io_err)?;
+    if !pre.is_file() {
+        return Err("not a regular file".into());
+    }
+    let f = std::fs::File::open(path).map_err(io_err)?;
+    let meta = f.metadata().map_err(io_err)?;
     if !meta.is_file() {
         return Err("not a regular file".into());
     }
-    if meta.len() as usize > limit {
-        return Err(format!("larger than the import limit ({} MiB)", limit / 1024 / 1024));
+    let too_big = || format!("larger than the import limit ({} MiB)", limit / 1024 / 1024);
+    if meta.len() > limit as u64 {
+        return Err(too_big());
     }
-    let bytes = std::fs::read(path).map_err(|_| "cannot read the file".to_string())?;
-    Ok(FileRead { mtime: file_stamp(&meta), size: meta.len(), bytes })
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    f.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|_| "cannot read the file".to_string())?;
+    if bytes.len() > limit {
+        return Err(too_big());
+    }
+    Ok(FileRead { mtime: file_stamp(&meta), size: bytes.len() as u64, bytes })
 }
 
 /// Add addresses to an inventory (dedup per context). Returns (added, already_present).
 pub fn add_hosts(s: &mut State, context_id: &str, inventory_id: &str, addrs: &[String]) -> (usize, usize) {
     let default_port = s.settings.default_port;
     let (mut added, mut present) = (0, 0);
+    // Index the context's hosts by address once (a file may list 10 000 addresses).
+    let mut by_addr: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for (i, h) in s.hosts.iter().enumerate().filter(|(_, h)| h.context_id == context_id) {
+        by_addr.entry(h.address.clone()).or_default().push(i);
+    }
     for addr in addrs {
-        let existing = s
-            .hosts
+        let candidates = by_addr.get(addr.as_str()).map(Vec::as_slice).unwrap_or_default();
+        let existing = candidates
             .iter()
-            .position(|h| h.context_id == context_id && h.address == *addr && h.inventory_ids.iter().any(|i| i == inventory_id))
-            .or_else(|| s.hosts.iter().position(|h| h.context_id == context_id && h.address == *addr && h.port == default_port));
+            .copied()
+            .find(|&i| s.hosts[i].inventory_ids.iter().any(|x| x == inventory_id))
+            .or_else(|| candidates.iter().copied().find(|&i| s.hosts[i].port == default_port));
         match existing {
             Some(i) => {
                 let h = &mut s.hosts[i];
@@ -104,6 +125,7 @@ pub fn add_hosts(s: &mut State, context_id: &str, inventory_id: &str, addrs: &[S
                     entry_title: None,
                     missing: false,
                 });
+                by_addr.entry(addr.clone()).or_default().push(s.hosts.len() - 1);
                 added += 1;
             }
         }
@@ -202,9 +224,18 @@ pub async fn sync_source(app: &AppState, inventory_id: &str, source_id: &str) ->
     .await
 }
 
+/// A file whose last sync failed is retried when it changes, or at most this often (transient
+/// errors such as a share that was offline), instead of on every poll.
+const ERROR_RETRY: Duration = Duration::from_secs(300);
+/// A stat on a hung network share must not stall the watcher forever.
+const STAT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Poll source files while unlocked; sync changed ones and notify the main window.
 pub fn spawn_watcher(app: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
+        // Per source id: (stamp, size) seen at the last failed attempt and when it was made.
+        let mut failed: std::collections::HashMap<String, (Option<(u64, u64)>, std::time::Instant)> = std::collections::HashMap::new();
+        let stat_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
             if !app.is_unlocked() {
@@ -214,28 +245,71 @@ pub fn spawn_watcher(app: Arc<AppState>) {
                 .read(|s| {
                     s.inventories
                         .iter()
-                        .flat_map(|i| i.source_files.iter().map(move |f| (i.id.clone(), f.id.clone(), f.path.clone(), f.mtime, f.size, f.error.is_some())))
+                        .flat_map(|i| i.source_files.iter().map(move |f| (i.id.clone(), f.id.clone(), f.path.clone(), f.mtime, f.size, f.error.clone())))
                         .collect::<Vec<_>>()
                 })
                 .await
             else {
                 continue;
             };
+            // All stats in one blocking task (never on the async workers); skip the tick while a
+            // previous stat is still stuck on an unreachable share.
+            if stat_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                continue;
+            }
+            let paths: Vec<String> = list.iter().map(|l| l.2.clone()).collect();
+            let busy = stat_busy.clone();
+            let stats = tokio::time::timeout(
+                STAT_TIMEOUT,
+                tokio::task::spawn_blocking(move || {
+                    let r: Vec<Option<(u64, u64)>> =
+                        paths.iter().map(|p| std::fs::metadata(p).ok().map(|m| (file_stamp(&m), m.len()))).collect();
+                    busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                    r
+                }),
+            )
+            .await;
+            let Ok(Ok(stats)) = stats else { continue };
             let mut reports = Vec::new();
-            for (inv, src, path, mtime, size, had_error) in list {
-                let changed = match std::fs::metadata(&path) {
-                    Ok(m) => file_stamp(&m) != mtime || m.len() != size || had_error,
-                    Err(_) => !had_error, // newly missing: record the error once
+            failed.retain(|id, _| list.iter().any(|l| &l.1 == id));
+            for ((inv, src, _path, mtime, size, prev_error), stat) in list.into_iter().zip(stats) {
+                let changed = match (&prev_error, stat) {
+                    (None, Some((m, len))) => m != mtime || len != size,
+                    (None, None) => true, // newly missing: record the error once
+                    (Some(_), stat) => match failed.get(&src) {
+                        Some((seen, at)) => *seen != stat || at.elapsed() >= ERROR_RETRY,
+                        None => stat.is_some(), // error from a previous run: retry once if readable
+                    },
                 };
-                if changed {
-                    if let Ok(r) = sync_source(&app, &inv, &src).await {
-                        reports.push(r);
+                if !changed {
+                    continue;
+                }
+                if let Ok(r) = sync_source(&app, &inv, &src).await {
+                    match &r.error {
+                        Some(e) => {
+                            failed.insert(src, (stat, std::time::Instant::now()));
+                            // Same error as before: don't notify again.
+                            if prev_error.as_deref() == Some(e.as_str()) {
+                                continue;
+                            }
+                        }
+                        None => {
+                            failed.remove(&src);
+                        }
                     }
+                    reports.push(r);
                 }
             }
             if !reports.is_empty() {
+                {
+                    let mut pending = app.sync_reports.lock().unwrap_or_else(|e| e.into_inner());
+                    pending.extend(reports);
+                    let excess = pending.len().saturating_sub(200);
+                    pending.drain(..excess);
+                }
                 if let Some(h) = app.app.get() {
-                    let _ = h.emit_to("main", "sources-synced", reports);
+                    // No payload: the main window fetches the reports (sources_reports_take).
+                    let _ = h.emit_to("main", "sources-synced", ());
                 }
             }
         }

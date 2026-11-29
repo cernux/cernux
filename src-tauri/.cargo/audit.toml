@@ -1,0 +1,32 @@
+# cargo-audit configuration (read from ./.cargo/audit.toml, i.e. when `cargo audit` runs in
+# src-tauri/, as the CI audit job does). Vulnerabilities always fail; the informational
+# warnings below (unmaintained / unsound) are accepted because they cannot be fixed from this
+# project: they come from Tauri's Linux stack or are never compiled. Every other warning fails
+# too, so each new one gets a decision. Review this list whenever Tauri, its plugins or russh
+# are upgraded and remove the entries that no longer appear.
+# Verified with cargo-audit 0.23.0 and the RustSec database of 2026-11-29. The gtk-rs GTK3
+# advisories (RUSTSEC-2024-0411..0420) were withdrawn by RustSec on 2026-08-14 and need no entry.
+
+[advisories]
+ignore = [
+  # glib 0.18 (unsound VariantStrIter iterators; fixed in glib >= 0.20). Linux only: Tauri's
+  # GTK3/WebKitGTK backend (tao, wry, muda, tray-icon, gtk 0.18) pins glib 0.18 and there is no
+  # GTK3 binding on glib >= 0.20. Cernux never iterates GVariant string arrays.
+  "RUSTSEC-2024-0429",
+  # proc-macro-error 1.0 (unmaintained). Build-time only (proc macro) of glib-macros 0.18, same
+  # GTK3 chain as above.
+  "RUSTSEC-2024-0370",
+  # zvariant / zbus_names / zvariant_derive 5.x (unmaintained: merged into zbus 6). Linux only,
+  # through zbus 5 in tauri-plugin-single-instance; goes away when the plugin moves to zbus 6.
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
+  # chrono (unmaintained). Only in Cargo.lock through russh-util's wasm32-only dependency: never
+  # compiled for Linux, Windows or macOS (cargo-audit checks the whole lockfile, not per target).
+  "RUSTSEC-2026-0543",
+]
+
+[output]
+# Fail on unmaintained, unsound and yanked crates that are not listed above.
+deny = ["warnings"]
+quiet = false # required by cargo-audit 0.23 whenever [output] is present

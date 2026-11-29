@@ -1,0 +1,16 @@
+{
+  "format": "ssh-client-backup",
+  "version": 1,
+  "created_at": 1795952916,
+  "includes_secrets": true,
+  "kdf": "argon2id-v19",
+  "kdf_params": {
+    "m_kib": 19456,
+    "t": 2,
+    "p": 1
+  },
+  "salt": "VAod5S6OBWseHkX3K4mqIw==",
+  "aead": "xchacha20poly1305",
+  "nonce": "gJGPnq1PZ2YKCH4BE58238oFaRnhcxH8",
+  "ciphertext": "uEsrKZt+Cvf59eMFI4+n9Waz+qTl3b9OY+EPBf8UX0TUNseBoQmVkq4fBUOf3SocheNcnV+RpSdlmhMVP7d7NOgJViuFJJc/ciWpMcWaPV/V5WIe/zl6OB8YLRNsvDGH6FJiKdODn3ww0Up5eHOZUbQZ3AyzeJoBqqOEQ9Ozsvyvuj6J0YJ6lADx/s68J1day2oDBXxt6DAopclOr+HEX7+lTdwZH/jdaFIRJ0eZEc1UVeSmKTqSOU0j99aH+D2HTEXiUHKeF0XJC7c7Xne64SFH/FUukrYGopVdwymBKpdbDEfvyd79+gtKaJj9cbOzfkd/QZkEByOpnXgYhaTVM7xd4xE8aaWIC/KWG+aNOk7pcR4vxPUbGzU1Er9bE1fmbci/nnegoLSFbgrOnTrEZGOt0gw1Ef11k/EHh8/jv/I9F9+qcuBeeKY54/M9FlwC00mna0rmu5ZdjeZWMfo+SdvxaZKwsYscZk+iVNK9PYCAGU7pbT0Y6CdjtyBmtRJ9hhNA5pewVariwpTx3waadIN82doeVdMIPb6t8c3KYgIMjrB7l5bRbfjrglyTXNUAm7IU+Qzhh8G2gNyLec5huBP64OeOw2ODbq1SIgrzSkuXeGYumcEq6SvbJSfdm39wqzo67G4npz1DizVhuYj0HPxHm6EOjZJsM3/5oQAW4bI7NvUCguc60xRX5YjxCieIAlwDbZ3rziMx4IK+K3n7Tqr0cUuUtOS6yoDIu5skRXD73lltYxASaJ/pcCqMyBeHRBAnR0T7F+FtC+WwmQSL8ksjKYOuEPU="
+}

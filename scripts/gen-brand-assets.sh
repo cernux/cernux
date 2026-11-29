@@ -13,15 +13,21 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OWNER="$(stat -c %u "$ROOT"):$(stat -c %g "$ROOT")"
 mkdir -p "$ROOT/.cache/home" "$ROOT/.cache/cargo" "$ROOT/src-tauri/installer"
+# --network host: this host has no bridge network. .git and scripts/ are read-only inside the
+# containers (the generators write only icons, installer bitmaps, brand/ and .cache/).
+RO_MOUNTS=(-v "$ROOT/scripts:/work/scripts:ro")
+if [ -e "$ROOT/.git" ]; then RO_MOUNTS+=(-v "$ROOT/.git:/work/.git:ro"); fi
 
 echo "== bundle icons (resvg)"
-docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" -w /work/src-tauri \
+docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" "${RO_MOUNTS[@]}" -w /work/src-tauri \
   -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo -e BRAND_OUT=/work/src-tauri/icons \
-  ssh-client-build:local cargo test --quiet --lib brand_assets::generate_bundle_icons -- --ignored
+  ssh-client-build:local cargo test --locked --quiet --lib brand_assets::generate_bundle_icons -- --ignored
 
 echo "== installer bitmaps and social preview (librsvg + Liberation Sans)"
 mkdir -p "$ROOT/.cache/brand-preview"
-docker run --rm --network host -v "$ROOT:/work" -e OWNER="$OWNER" debian:bookworm-slim bash -c '
+# Same pinned Debian image as tests/e2e and tests/sshd.
+docker run --rm --network host -v "$ROOT:/work" "${RO_MOUNTS[@]}" -e OWNER="$OWNER" \
+  debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e bash -c '
   apt-get update -qq >/dev/null &&
   apt-get install -y -qq --no-install-recommends librsvg2-bin fonts-liberation2 imagemagick >/dev/null &&
   bash /work/scripts/brand-compose.sh'

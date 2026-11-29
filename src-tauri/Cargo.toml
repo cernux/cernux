@@ -1,6 +1,6 @@
 [package]
 name = "cernux"
-version = "0.1.38"
+version = "0.1.40"
 description = "Cernux - where hosts meet credentials. Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
 authors = ["Cernux contributors"]
 license = "Apache-2.0"
@@ -17,32 +17,39 @@ crate-type = ["rlib"]
 tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
-tauri = { version = "2.12", features = ["tray-icon"] }
+# Default features minus "dynamic-acl" (capabilities are static, see capabilities/*.json).
+tauri = { version = "2.12", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus", "tray-icon"] }
 tauri-plugin-dialog = "2.8"
 tauri-plugin-clipboard-manager = "2.5"
 tauri-plugin-single-instance = "2"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["full"] }
+# Only what the code uses (no signal/io-std/parking_lot from "full").
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "fs", "process"] }
 async-trait = "0.1"
 thiserror = "2"
-uuid = { version = "1", features = ["v4", "serde"] }
-base64 = "0.22"
-rand = "0.8"
+uuid = { version = "1", features = ["v4"] }
+# Same major versions as the rest of the dependency tree (no second copy compiled).
+base64 = "0.23"
+# OS random numbers (vault keys and nonces, KeePassXC keys, sudo tags).
+getrandom = "0.4"
 hex = "0.4"
 
 # Cryptography: maintained RustCrypto implementations only (no hand-written primitives).
-argon2 = { version = "0.5", features = ["zeroize"] }
-chacha20poly1305 = "0.10"
-hkdf = "0.12"
-sha2 = "0.10"
+# Versions aligned with russh/ssh-key (one RustCrypto generation; the vault format is pinned by
+# tests/fixtures, written by v0.1.38).
+argon2 = { version = "0.6", features = ["zeroize"] }
+chacha20poly1305 = "0.11"
+hkdf = "0.13"
+sha2 = "0.11"
 zeroize = { version = "1.8", features = ["derive"] }
 crypto_box = { version = "0.9", features = ["salsa20"] }
 # Legacy OpenSSL PEM key decryption (DEK-Info: AES-*-CBC / DES-EDE3-CBC, EVP_BytesToKey-MD5).
-aes = "0.8"
-des = "0.8"
-cbc = { version = "0.1", features = ["alloc"] }
+aes = "0.9"
+des = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+# digest 0.10 generation: still in the tree through wry (sha2 0.10).
 md-5 = "0.10"
 # Read legacy encrypted PKCS#8 keys (PBKDF2-HMAC-SHA1, DES-EDE3-CBC) - decryption of existing
 # keys only. Cargo feature unification enables this in the PKCS#8 path used by russh.
@@ -51,7 +58,8 @@ pkcs5 = { version = "0.8", features = ["3des", "sha1-insecure"] }
 ssh-cipher = { version = "0.3", features = ["tdes"] }
 
 # SSH: pure-Rust client, ring backend (portable cross-compilation, no cmake/nasm).
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
+# No "flate2": russh prefers no compression and we never change that, so zlib was dead code.
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 # SFTP client over an SSH channel (same author ecosystem; Apache-2.0).
 russh-sftp = "4"
 # SFTP window: Delete moves local files to the Recycle Bin / Trash (MIT).
@@ -67,7 +75,9 @@ libc = "0.2"
 # are already in the dependency tree through Tauri.
 # Also the title bar / taskbar icons at the window's DPI (brand.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# Also: the KeePassXC named pipe's server must run as this user (keepass.rs); rename without
+# replacing (sftp.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # macOS Dock icon in the theme's colours (brand.rs); already in the dependency tree through Tauri.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -76,9 +86,13 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gdk = "0.18"
+# GDK is used through gtk::gdk (windrag.rs).
 # Window icon list in the theme's colours (brand.rs); already in the tree through Tauri.
 gtk = "0.18"
+
+# pkcs5/ssh-cipher are listed only to enable legacy-key features in russh's copies (no `use`).
+[package.metadata.cargo-machete]
+ignored = ["pkcs5", "ssh-cipher"]
 
 [dev-dependencies]
 tempfile = "3"
@@ -95,5 +109,7 @@ debug = false
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
+# Unwind (not abort): a panic in one task (e.g. one SSH session or a malformed file) must not kill
+# every session, and Zeroize destructors must still run on the unwinding path.
+panic = "unwind"
 strip = true

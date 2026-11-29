@@ -85,9 +85,14 @@ command, "Recent", terminal search (Ctrl+Shift+F), numbered tabs and Ctrl+PageUp
 size, in-app confirmation on remove (Cancel keeps it), lock/unlock. Elements are found by
 selectors and text, not screen coordinates. Requires the release binary
 (`scripts/build-in-docker.sh linux`, or `npx tauri build --no-bundle`) and `tauri-driver`
-(`cargo install tauri-driver --locked` in the build container). CI runs the same tests (job
+(`cargo install tauri-driver --locked --version 2.1.0` in the build container). CI runs the same tests (job
 `gui-e2e`). Native file dialogs (import picker, backup save/open) and dropping files from the
 system cannot be driven by WebDriver and remain manual checks.
+
+## Third-party notices
+`scripts/gen-third-party-notices.sh` writes `public/licenses/THIRD-PARTY.txt` (licences of every
+crate and npm package compiled into the app, shown in Settings → About). Re-run it after any
+dependency change; CI and the release build fail when it is stale. Never edit the file by hand.
 
 ## Manual GUI smoke test (Linux)
 Performed for v0.1.0 in a clean `debian:bookworm-slim` container with Xvfb and `xdotool`:

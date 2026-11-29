@@ -1,7 +1,8 @@
 # Windows cross-compile environment (NSIS installer, x86_64-pc-windows-msvc).
 # Debian 13 is used because Tauri's NSIS template needs NSIS >= 3.09 (Win\RestartManager.nsh);
 # the resulting .exe does not depend on this image's glibc. Linux bundles use ./Dockerfile (Debian 12).
-FROM rust:1-trixie
+# Base image pinned by digest; the tag is for readability (Dependabot proposes updates).
+FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254
 
 ENV DEBIAN_FRONTEND=noninteractive
 # libayatana-appindicator3-dev: tauri-cli checks for it on the (Linux) host when the tray is used,
@@ -11,15 +12,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libayatana-appindicator3-dev \
     && rm -rf /var/lib/apt/lists/* && makensis -VERSION
 
+# Node.js LTS, same version and pinned SHA-256 as ./Dockerfile (see the comment there).
 ARG NODE_VERSION=24.22.3
+ARG NODE_SHA256=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
 RUN set -eux; cd /tmp; \
     curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"; \
-    grep " node-v${NODE_VERSION}-linux-x64.tar.xz\$" SHASUMS256.txt | sha256sum -c -; \
+    echo "${NODE_SHA256}  node-v${NODE_VERSION}-linux-x64.tar.xz" | sha256sum -c -; \
     tar -xJf "node-v${NODE_VERSION}-linux-x64.tar.xz" -C /usr/local --strip-components=1; \
-    rm -f node-v* SHASUMS256.txt
+    rm -f node-v*
 
+ARG CARGO_XWIN_VERSION=0.24.2
 RUN rustup target add x86_64-pc-windows-msvc \
- && cargo install --locked cargo-xwin \
+ && cargo install --locked --version "${CARGO_XWIN_VERSION}" cargo-xwin \
  && rm -rf /usr/local/cargo/registry && chmod -R a+rwX /usr/local/cargo /usr/local/rustup
 WORKDIR /work

@@ -17,8 +17,6 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use crypto_box::aead::AeadInPlace;
 use crypto_box::{Nonce, PublicKey, SalsaBox, SecretKey};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
@@ -47,6 +45,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 #[derive(Debug)]
 enum KpError {
     Offline,
+    /// The app is locking (`close`): no new connection.
+    Closed,
     Timeout,
     Code(i64, String),
     Protocol(&'static str),
@@ -71,6 +71,17 @@ pub struct KeePassProvider {
     flavor: ProviderKind,
     endpoint: Option<String>,
     inner: Mutex<Inner>,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+/// Windows: an endpoint override must be a local named pipe. A UNC path (\\host\pipe\x) would
+/// make Windows authenticate to that host over SMB (NTLM).
+fn endpoint_allowed(p: &str) -> bool {
+    if cfg!(windows) {
+        p.len() > 9 && p.get(..9).is_some_and(|x| x.eq_ignore_ascii_case(r"\\.\pipe\"))
+    } else {
+        true
+    }
 }
 
 pub fn increment_nonce(n: &mut [u8; 24]) {
@@ -84,9 +95,7 @@ pub fn increment_nonce(n: &mut [u8; 24]) {
 }
 
 fn random<const N: usize>() -> [u8; N] {
-    let mut b = [0u8; N];
-    OsRng.fill_bytes(&mut b);
-    b
+    crate::vault::rand_bytes::<N>()
 }
 
 /// libsodium crypto_box_easy layout: MAC(16) || ciphertext.
@@ -149,7 +158,7 @@ pub fn url_variants(address: &str, port: u16) -> Vec<String> {
 /// Candidate socket/pipe locations, most specific first.
 fn endpoints(flavor: ProviderKind, override_path: &Option<String>) -> Vec<String> {
     if let Some(p) = override_path.as_ref().filter(|p| !p.trim().is_empty()) {
-        return vec![p.trim().to_string()];
+        return if endpoint_allowed(p.trim()) { vec![p.trim().to_string()] } else { vec![] };
     }
     let mut v = Vec::new();
     #[cfg(windows)]
@@ -213,23 +222,86 @@ fn darwin_user_temp_dir() -> String {
 }
 
 async fn open_endpoint(path: &str) -> std::io::Result<Box<dyn Stream>> {
+    let untrusted = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "untrusted endpoint");
     #[cfg(unix)]
     {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
         let meta = std::fs::metadata(path)?;
-        // Refuse sockets owned by another user (e.g. a fake socket planted in /tmp).
+        // Refuse sockets owned by another user (e.g. a fake socket planted in /tmp)...
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() };
         if !meta.file_type().is_socket() || meta.uid() != uid {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "untrusted socket"));
+            return Err(untrusted());
         }
         let s = tokio::net::UnixStream::connect(path).await?;
+        // ...and check the process actually listening (the path could have been swapped between
+        // the check above and connect): it must run as this user.
+        if s.peer_cred()?.uid() != uid {
+            return Err(untrusted());
+        }
         Ok(Box::new(s))
     }
     #[cfg(windows)]
     {
+        if !endpoint_allowed(path) {
+            return Err(untrusted());
+        }
         let s = tokio::net::windows::named_pipe::ClientOptions::new().open(path)?;
+        // Pipe names are machine-wide: another user (shared/RDS computer) could create this name
+        // before KeePassXC starts. The server process must run as this user.
+        use std::os::windows::io::AsRawHandle;
+        if !win_owner::pipe_server_is_current_user(s.as_raw_handle()) {
+            return Err(untrusted());
+        }
         Ok(Box::new(s))
+    }
+}
+
+#[cfg(windows)]
+mod win_owner {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    /// TOKEN_USER of a process, in a u64 buffer (pointer-aligned).
+    unsafe fn token_user(process: HANDLE) -> Option<Vec<u64>> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut len);
+        CloseHandle(token);
+        (ok != 0).then_some(buf)
+    }
+
+    pub fn pipe_server_is_current_user(pipe: std::os::windows::io::RawHandle) -> bool {
+        // SAFETY: plain Win32 calls on handles we own or that the OS gives us; every handle opened
+        // here is closed; the TOKEN_USER buffers outlive the SID pointers read from them.
+        unsafe {
+            let mut pid = 0u32;
+            if GetNamedPipeServerProcessId(pipe as HANDLE, &mut pid) == 0 {
+                return false;
+            }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let other = token_user(process);
+            CloseHandle(process);
+            let me = token_user(GetCurrentProcess());
+            match (other, me) {
+                (Some(a), Some(b)) => {
+                    let a = &*(a.as_ptr() as *const TOKEN_USER);
+                    let b = &*(b.as_ptr() as *const TOKEN_USER);
+                    EqualSid(a.User.Sid, b.User.Sid) != 0
+                }
+                _ => false,
+            }
+        }
     }
 }
 
@@ -318,7 +390,11 @@ impl Conn {
         let host = self.host_public.clone().ok_or(KpError::Protocol("no session"))?;
         let nonce = random::<24>();
         payload.insert("action".into(), json!(action));
-        let pt = Zeroizing::new(serde_json::to_vec(&Value::Object(payload)).map_err(|_| KpError::Protocol("serialize"))?);
+        // The payload may hold a password (set-login): wipe the JSON and its serialized copy.
+        let mut v = Value::Object(payload);
+        let pt = crate::vault::to_json_zeroizing(&v, 0).map_err(|_| KpError::Protocol("serialize"));
+        scrub_json(&mut v);
+        let pt = pt?;
         let ct = box_seal(&host, &self.secret, &nonce, &pt);
         let mut outer = json!({
             "action": action,
@@ -363,6 +439,7 @@ impl KeePassProvider {
             flavor: inst.kind,
             endpoint: inst.endpoint.clone(),
             inner: Mutex::new(Inner { conn: None, associations }),
+            closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -374,6 +451,9 @@ impl KeePassProvider {
     }
 
     async fn connect(&self) -> Result<Conn, KpError> {
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(KpError::Closed);
+        }
         for ep in endpoints(self.flavor, &self.endpoint) {
             if let Ok(stream) = open_endpoint(&ep).await {
                 let secret = SecretKey::from(random::<32>());
@@ -395,6 +475,10 @@ impl KeePassProvider {
     }
 
     async fn ensure_conn<'a>(&self, inner: &'a mut Inner) -> Result<&'a mut Conn, KpError> {
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            inner.conn = None;
+            return Err(KpError::Closed);
+        }
         if inner.conn.is_none() {
             inner.conn = Some(self.connect().await?);
         }
@@ -494,6 +578,7 @@ impl KeePassProvider {
                 Some(ProviderAction::OpenExternalApp),
             ),
             KpError::Timeout => (ProviderState::Error, format!("{app} did not answer in time."), Some(ProviderAction::Retry)),
+            KpError::Closed => (ProviderState::Locked, "Cernux is locked.".into(), None),
             KpError::Code(E_DATABASE_NOT_OPENED, _) => (
                 ProviderState::Locked,
                 format!("The database is locked. Unlock it in {app} (never here), then retry."),
@@ -524,9 +609,12 @@ impl CredentialProvider for KeePassProvider {
     }
 
     fn validate_config(&self) -> Result<(), String> {
-        if let Some(p) = &self.endpoint {
+        if let Some(p) = self.endpoint.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
             if p.len() > 512 || p.chars().any(|c| c.is_control()) {
                 return Err("Invalid endpoint path.".into());
+            }
+            if !endpoint_allowed(p) {
+                return Err(r"The endpoint must be a local named pipe (\\.\pipe\...).".into());
             }
         }
         Ok(())
@@ -676,10 +764,15 @@ impl CredentialProvider for KeePassProvider {
         })?;
         let found = entries.iter_mut().find(|e| entry_str(e, "uuid").as_deref() == Some(credential_ref));
         let res = match found {
-            Some(e) => {
-                let password = Zeroizing::new(e.get("password").and_then(|p| p.as_str()).unwrap_or("").to_string());
-                Ok(Resolved { username: entry_str(e, "login"), password, title: entry_str(e, "name") })
-            }
+            Some(e) => match e.get("password").and_then(|p| p.as_str()).filter(|p| !p.is_empty()) {
+                Some(p) => Ok(Resolved { username: entry_str(e, "login"), password: Zeroizing::new(p.to_string()), title: entry_str(e, "name") }),
+                // Never send an empty password (Ctrl+Shift+P would type a bare Enter).
+                None => Err(ResolveError::Unavailable {
+                    state: ProviderState::Error,
+                    message: format!("This {} entry has no password.", self.app_name()),
+                    action: None,
+                }),
+            },
             // Not returned for this host: moved, deleted or access denied - cannot tell apart,
             // so never mark it stale here.
             None => Err(ResolveError::NotMatching),
@@ -688,8 +781,13 @@ impl CredentialProvider for KeePassProvider {
         res
     }
 
+    fn close(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     async fn lock(&self) {
         // Only drop our own session; KeePass itself is never locked by us.
+        self.close();
         self.inner.lock().await.conn = None;
     }
 }

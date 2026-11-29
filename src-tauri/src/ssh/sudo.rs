@@ -17,7 +17,6 @@
 //! * A malicious/compromised server can still capture the password (spec §6.3); host-key
 //!   verification does not make a server trustworthy.
 
-use rand::RngCore;
 
 pub struct SudoPlan {
     pub command: String,
@@ -26,9 +25,7 @@ pub struct SudoPlan {
 }
 
 pub fn plan() -> SudoPlan {
-    let mut b = [0u8; 8];
-    rand::rngs::OsRng.fill_bytes(&mut b);
-    let tag = hex::encode(b);
+    let tag = hex::encode(crate::vault::rand_bytes::<8>());
     SudoPlan {
         // Leading space: keeps it out of shell history where HISTCONTROL=ignorespace.
         command: format!(" sudo -p 'SSHC%%{tag}%%: ' true && printf 'SSHC_%s_OK\\n' {tag} && sudo -i\r"),

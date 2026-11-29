@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import type { AgentIdentityView, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig } from "../types";
 import { Field, Modal, StateBadge, SecretInput } from "./ui";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
+
+/** Ways of logging in that use a password saved in Cernux (alone, or after the key). */
+const usesSavedPassword = (a: ProfileAuth["type"]) => a === "saved_password" || a === "key_file" || a === "agent";
 
 function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => void; allowSame: boolean }) {
   const v = props.value;
@@ -182,11 +185,17 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
   // Password saved in Cernux (D34): typed here, sent once after saving the connection.
   const [newPw, setNewPw] = useState("");
   const [hasPw, setHasPw] = useState(!!p?.has_saved_password);
+  // A new connection already created by an earlier Save whose password could not be saved: the
+  // next Save updates it (no second connection).
+  const createdId = useRef<string | null>(null);
+  // The backend forgets the saved password when the address, port or user changes.
+  const serverChanged = !!p && (address !== p.address || Number(port) !== p.port || username !== p.username);
 
   const save = async () => {
+    let id: string;
     try {
-      const id = await api.profileSave({
-        id: p?.id ?? null,
+      id = await api.profileSave({
+        id: p?.id ?? createdId.current,
         name: name || address,
         context_id: contextId || null,
         address,
@@ -198,12 +207,20 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         list_id: listId && listId !== "__new" ? listId : null,
         new_list_name: listId === "__new" ? newList.trim() || null : null,
       });
-      if (newPw) await api.profileSetPassword(id, newPw);
-      setNewPw("");
-      props.onClose();
     } catch (e) {
-      props.toast("error", errorMessage(e));
+      return props.toast("error", errorMessage(e));
     }
+    if (!p) createdId.current = id;
+    // Only sent when the chosen way of logging in uses it (the backend refuses it otherwise).
+    if (newPw && usesSavedPassword(auth.type)) {
+      try {
+        await api.profileSetPassword(id, newPw);
+      } catch (e) {
+        return props.toast("error", `The connection was saved, but not its password: ${errorMessage(e)}`);
+      }
+    }
+    setNewPw("");
+    props.onClose();
   };
 
   const loadAgent = async () => {
@@ -272,11 +289,19 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
           />
         </Field>
       </div>
+      {p && hasPw && (
+        <p className={serverChanged ? "warn-text small" : "muted small"}>Changing the address, port or user forgets the saved password.</p>
+      )}
+      {p && hasPw && !usesSavedPassword(auth.type) && (
+        <p className="warn-text small">The saved password is forgotten when you save: this way of logging in does not use it.</p>
+      )}
       <Field label="Authentication">
         <select
           value={auth.type}
           onChange={(e) => {
             const v = e.target.value;
+            // The password field is hidden for the other ways: what was typed there is dropped.
+            if (!usesSavedPassword(v as ProfileAuth["type"])) setNewPw("");
             setAuth(
               v === "key_file"
                 ? { type: "key_file", path: "", passphrase_ref: null }
@@ -353,8 +378,12 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
               <button
                 className="link"
                 onClick={async () => {
-                  if (p) await api.profileSetPassword(p.id, null).catch((e) => props.toast("error", errorMessage(e)));
-                  setHasPw(false);
+                  try {
+                    if (p) await api.profileSetPassword(p.id, null);
+                    setHasPw(false);
+                  } catch (e) {
+                    props.toast("error", errorMessage(e));
+                  }
                 }}
               >
                 Forget it

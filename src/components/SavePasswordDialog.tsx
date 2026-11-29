@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, errorMessage } from "../api";
+import { api, errorKind, errorMessage } from "../api";
 import type { SaveOffer } from "../types";
 import { Modal } from "./ui";
 
@@ -27,8 +27,10 @@ export default function SavePasswordDialog(props: { offer: SaveOffer; onDone: ()
         props.toast("ok", `Password saved${providerId ? ` in ${name(providerId)}` : ""}${providerId && app ? " and" : ""}${app ? " in Cernux" : ""}.`);
       props.onDone();
     } catch (e) {
-      // e.g. the password manager is locked: the choice stays open to try again.
       props.toast("error", errorMessage(e));
+      // The offer expired (or is unknown): nothing left to answer, the dialog closes.
+      if (errorKind(e) === "not_found") return props.onDone();
+      // e.g. the password manager is locked: the choice stays open to try again.
       setBusy(false);
     }
   };

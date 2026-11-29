@@ -48,11 +48,7 @@ const en = {
 
 export type MsgKey = keyof typeof en;
 const locales: Record<string, Partial<Record<MsgKey, string>>> = { en };
-let current = "en";
-
-export function setLocale(l: string) {
-  if (locales[l]) current = l;
-}
+const current = "en";
 
 export function t(key: MsgKey): string {
   return locales[current]?.[key] ?? en[key];

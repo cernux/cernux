@@ -78,7 +78,23 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// No core dumps of this process: they would contain decrypted vault data and session keys.
+/// (Linux: also keeps other processes of the same user from attaching a debugger.)
+fn harden_process() {
+    #[cfg(unix)]
+    {
+        let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: plain syscalls with valid arguments; failure is harmless (best effort).
+        unsafe {
+            libc::setrlimit(libc::RLIMIT_CORE, &zero);
+            #[cfg(target_os = "linux")]
+            libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+        }
+    }
+}
+
 pub fn run() {
+    harden_process();
     tauri::Builder::default()
         // A second instance would race on the vault file: focus the first one instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -204,6 +220,9 @@ pub fn run() {
             commands::connect_cancel,
             commands::session_attach,
             commands::session_input,
+            commands::session_ack,
+            commands::dialog_take_paths,
+            commands::sources_reports_take,
             commands::session_resize,
             commands::session_close,
             commands::session_list,
@@ -258,9 +277,14 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 let st = app.state::<Arc<state::AppState>>().inner().clone();
                 st.winstate.flush();
+                // Bounded: a stalled server or CLI must never keep the process alive (the
+                // single-instance plugin would then focus a hung instance forever).
                 tauri::async_runtime::block_on(async move {
-                    st.lock("exit").await;
-                    st.sessions.close_all().await;
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                        st.lock("exit").await;
+                        st.sessions.close_all().await;
+                    })
+                    .await;
                 });
             }
         });

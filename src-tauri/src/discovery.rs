@@ -148,7 +148,8 @@ pub fn extract_strings(bytes: &[u8]) -> String {
     }
     for start in 0..2 {
         run.clear();
-        for pair in bytes[start..].chunks_exact(2) {
+        // `get`: an empty file has no byte at offset 1 (slicing would panic).
+        for pair in bytes.get(start..).unwrap_or_default().chunks_exact(2) {
             if printable(pair[0]) && pair[1] == 0 {
                 run.push(pair[0] as char);
             } else {
@@ -287,7 +288,10 @@ fn scan(s: &str) -> Vec<Found> {
             let mut k = end;
             if b.get(k) == Some(&b'%') {
                 k += 1;
-                while k < b.len() && (is_alnum(b[k]) || b[k] == b'_' || b[k] == b'-') {
+                // Interface names are short (IFNAMSIZ 16 on Linux); a longer run is not a zone id
+                // and would otherwise be copied into the "special" entry shown in the UI.
+                let zone_start = k;
+                while k < b.len() && k - zone_start < 64 && (is_alnum(b[k]) || b[k] == b'_' || b[k] == b'-') {
                     k += 1;
                 }
             }
@@ -576,4 +580,19 @@ mod tests {
         assert!(!text_mentions_host("mydb.example.test", "db.example.test"));
         assert!(!text_mentions_host("db.example.testing", "db.example.test"));
     }
+
+    #[test]
+    fn strings_of_tiny_files_do_not_panic() {
+        assert_eq!(extract_strings(b""), "");
+        assert_eq!(extract_strings(b"a"), "");
+        assert!(crate::sources::extract_bytes("empty.tlp", b"").unwrap().hosts.is_empty());
+    }
+
+    #[test]
+    fn ipv6_zone_id_is_bounded() {
+        let long = format!("fe80::1%{} ", "a".repeat(100_000));
+        let ex = extract(&long, 100);
+        assert!(ex.special.iter().all(|s| s.text.len() < 200), "zone id copied in full");
+    }
+
 }

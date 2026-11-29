@@ -23,12 +23,25 @@ use crate::error::{AppError, AppResult};
 
 /// In-memory scrollback per session (never written to disk).
 const SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
+/// Flow control: reading from the server pauses while the view has more than this many bytes
+/// it has not processed yet (acknowledged with `session_ack`), and resumes below `ACK_LOW`.
+const ACK_HIGH: usize = 1024 * 1024;
+const ACK_LOW: usize = 256 * 1024;
+/// A view that stops acknowledging (window reloaded, bug) never stalls a session for longer.
+const ACK_STALL: std::time::Duration = std::time::Duration::from_secs(30);
+/// Input to a server that stopped reading (no SSH window space) fails instead of hanging.
+const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TermEvent {
-    /// Terminal output (UTF-8 decoded incrementally on the backend).
-    Data { data: String },
+    /// Live terminal output (UTF-8 decoded incrementally on the backend). `n`: bytes to
+    /// acknowledge with `session_ack` once the view has processed it (flow control).
+    Data { data: String, n: u32 },
+    /// Scrollback replayed on attach. The view must not answer terminal queries found in it
+    /// (they were answered when they happened) and does not acknowledge it.
+    Replay { data: String },
     Closed { reason: String },
     /// The app was locked: the view must hide the terminal and detach.
     Locked,
@@ -71,30 +84,35 @@ pub struct Utf8Stream {
 impl Utf8Stream {
     pub fn push(&mut self, data: &[u8]) -> String {
         self.pending.extend_from_slice(data);
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.pending.len());
+        // Walk with an index and drain once at the end (draining per invalid sequence was
+        // quadratic on binary output).
+        let mut start = 0;
         loop {
-            match std::str::from_utf8(&self.pending) {
+            match std::str::from_utf8(&self.pending[start..]) {
                 Ok(s) => {
                     out.push_str(s);
-                    self.pending.clear();
+                    start = self.pending.len();
                     break;
                 }
                 Err(e) => {
                     let valid = e.valid_up_to();
-                    out.push_str(std::str::from_utf8(&self.pending[..valid]).unwrap_or_default());
+                    out.push_str(std::str::from_utf8(&self.pending[start..start + valid]).unwrap_or_default());
                     match e.error_len() {
+                        // Incomplete character at the end: keep it for the next chunk.
                         None => {
-                            self.pending.drain(..valid);
+                            start += valid;
                             break;
                         }
                         Some(len) => {
                             out.push('\u{fffd}');
-                            self.pending.drain(..valid + len);
+                            start += valid + len;
                         }
                     }
                 }
             }
         }
+        self.pending.drain(..start);
         out
     }
 }
@@ -121,15 +139,20 @@ impl SudoWatch {
     /// Scan output (handles markers split across chunks).
     pub fn feed(&mut self, data: &[u8]) {
         let mut window = std::mem::take(&mut self.tail);
+        let old = window.len();
         window.extend_from_slice(data);
-        let count = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).filter(|w| *w == needle).count();
+        // Only matches that end in the new data count: a marker entirely inside the kept tail
+        // was already reported by the previous call.
+        let count = |hay: &[u8], needle: &[u8]| {
+            hay.windows(needle.len()).enumerate().filter(|(i, w)| *w == needle && i + needle.len() > old).count()
+        };
         for _ in 0..count(&window, &self.prompt_marker) {
             let _ = self.tx.send(SudoSignal::PromptSeen);
         }
         if count(&window, &self.ok_marker) > 0 {
             let _ = self.tx.send(SudoSignal::Confirmed);
         }
-        // Keep a tail shorter than the markers so a match is never reported twice.
+        // Keep enough to find a marker split across chunks.
         let keep = self.prompt_marker.len().max(self.ok_marker.len()).saturating_sub(1);
         self.tail = window[window.len().saturating_sub(keep)..].to_vec();
     }
@@ -145,6 +168,45 @@ struct Shared {
     decoder: Utf8Stream,
     closed: Option<String>,
     sudo: Option<SudoWatch>,
+    /// Bytes sent to the view and not acknowledged yet (flow control).
+    unacked: usize,
+    /// The scrollback lost its beginning (a replay then starts at a line boundary).
+    trimmed: bool,
+    /// A sudo flow is waiting for its prompt: user input is held back (it would answer the
+    /// prompt or end sudo while the password is being fetched); Ctrl+C / Ctrl+D go through and
+    /// cancel the automatic answer.
+    sudo_input: Option<SudoInput>,
+}
+
+impl Shared {
+    fn prompt_pending(&self, marker: &[u8]) -> bool {
+        let Some(held) = self.hold.as_ref() else { return false };
+        let last_line = held.rsplit(|&b| b == b'\n' || b == b'\r').find(|l| !l.iter().all(u8::is_ascii_whitespace)).unwrap_or(&[]);
+        last_line.windows(marker.len()).any(|w| w == marker)
+    }
+
+    fn filter_input(&mut self, data: &[u8]) -> InputGate {
+        match self.sudo_input.as_mut() {
+            None => InputGate::Send,
+            Some(g) if data.iter().any(|&b| b == 0x03 || b == 0x04) => {
+                g.aborted = true;
+                InputGate::Send
+            }
+            Some(_) => InputGate::Dropped,
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct SudoInput {
+    pub aborted: bool,
+}
+
+/// What `Session::filter_input` decided.
+pub enum InputGate {
+    Send,
+    /// Held back during the sudo flow.
+    Dropped,
 }
 
 /// What a session needs for user-requested password sending (Ctrl+Shift+P). No secrets.
@@ -216,6 +278,8 @@ pub struct Session {
     writer: AsyncMutex<ChannelWriteHalf<Msg>>,
     handle: AsyncMutex<Option<Handle<connect::ClientHandler>>>,
     shared: std::sync::Mutex<Shared>,
+    /// Woken when the view acknowledges output (flow control).
+    acked: tokio::sync::Notify,
 }
 
 impl Session {
@@ -244,16 +308,73 @@ impl Session {
         let excess = sh.scrollback.len().saturating_sub(SCROLLBACK_BYTES);
         if excess > 0 {
             sh.scrollback.drain(..excess);
+            sh.trimmed = true;
         }
         if unlocked && sh.attached.is_some() {
             let text = sh.decoder.push(data);
             if !text.is_empty() {
-                let failed = sh.attached.as_ref().map(|(ch, _)| ch.send(TermEvent::Data { data: text }).is_err()).unwrap_or(false);
+                let n = data.len().min(u32::MAX as usize) as u32;
+                let failed = sh.attached.as_ref().map(|(ch, _)| ch.send(TermEvent::Data { data: text, n }).is_err()).unwrap_or(false);
                 if failed {
                     sh.attached = None;
+                    sh.unacked = 0;
+                } else {
+                    sh.unacked += n as usize;
                 }
             }
         }
+    }
+
+    /// The view processed `n` bytes of output.
+    pub fn ack(&self, n: u32) {
+        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        sh.unacked = sh.unacked.saturating_sub(n as usize);
+        if sh.unacked <= ACK_LOW {
+            self.acked.notify_one();
+        }
+    }
+
+    /// Wait while the attached view is too far behind (pauses reading from the server, so the
+    /// SSH/TCP flow control slows the sender down instead of memory filling up).
+    async fn wait_for_view(&self) {
+        loop {
+            {
+                let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                if sh.attached.is_none() || sh.unacked <= ACK_HIGH {
+                    return;
+                }
+            }
+            if tokio::time::timeout(ACK_STALL, self.acked.notified()).await.is_err() {
+                self.shared.lock().unwrap_or_else(|e| e.into_inner()).unacked = 0;
+                return;
+            }
+        }
+    }
+
+    /// Start holding user input back for a sudo flow (see `Shared::sudo_input`).
+    pub fn sudo_input_start(&self) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo_input = Some(SudoInput::default());
+    }
+
+    /// End of the sudo flow; returns whether the user cancelled with Ctrl+C / Ctrl+D meanwhile.
+    pub fn sudo_input_end(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo_input.take().is_some_and(|g| g.aborted)
+    }
+
+    /// The user cancelled the sudo flow (Ctrl+C / Ctrl+D) while it was waiting.
+    pub fn sudo_aborted(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo_input.is_some_and(|g| g.aborted)
+    }
+
+    /// The last line of the retained (hidden) output still shows `marker`: the sudo prompt is
+    /// still waiting for an answer (not cancelled, timed out or replaced by a shell prompt).
+    pub fn prompt_pending(&self, marker: &[u8]) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).prompt_pending(marker)
+    }
+
+    /// Decide what to do with user input (sudo flow gate).
+    pub fn filter_input(&self, data: &[u8]) -> InputGate {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).filter_input(data)
     }
 
     fn mark_closed(&self, reason: String) {
@@ -323,7 +444,12 @@ impl Session {
     pub async fn open_channel(&self) -> AppResult<russh::Channel<Msg>> {
         let g = self.handle.lock().await;
         let h = g.as_ref().ok_or_else(|| AppError::invalid("The session is closed."))?;
-        h.channel_open_session().await.map_err(|_| AppError::Other("Could not open a channel on this connection.".into()))
+        // A server that never answers the channel request must not block the session (closing
+        // it waits for this lock).
+        tokio::time::timeout(std::time::Duration::from_secs(20), h.channel_open_session())
+            .await
+            .map_err(|_| AppError::Other("The server did not answer the channel request.".into()))?
+            .map_err(|_| AppError::Other("Could not open a channel on this connection.".into()))
     }
 
     pub fn summary(&self) -> ConnSummary {
@@ -338,12 +464,11 @@ impl Session {
         if self.is_closed() {
             return Err(AppError::invalid("The session is closed."));
         }
-        self.writer
-            .lock()
-            .await
-            .data_bytes(data.to_vec())
-            .await
-            .map_err(|_| AppError::Other("The SSH channel is closed.".into()))
+        let send = async { self.writer.lock().await.data_bytes(data.to_vec()).await };
+        match tokio::time::timeout(SEND_TIMEOUT, send).await {
+            Ok(r) => r.map_err(|_| AppError::Other("The SSH channel is closed.".into())),
+            Err(_) => Err(AppError::Other("The server is not reading input (the input was not sent).".into())),
+        }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -362,10 +487,13 @@ impl Session {
         }
     }
 
+    /// Close the connection. Never waits on the input writer (it may be stuck behind a server
+    /// that stopped reading) and never longer than a few seconds.
     async fn disconnect(&self) {
-        let _ = self.writer.lock().await.eof().await;
-        if let Some(h) = self.handle.lock().await.take() {
-            let _ = h.disconnect(Disconnect::ByApplication, "", "en").await;
+        if let Ok(mut g) = tokio::time::timeout(CLOSE_TIMEOUT, self.handle.lock()).await {
+            if let Some(h) = g.take() {
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, h.disconnect(Disconnect::ByApplication, "", "en")).await;
+            }
         }
         self.mark_closed("Disconnected.".into());
     }
@@ -414,7 +542,11 @@ impl SessionManager {
                 decoder: Utf8Stream::default(),
                 closed: None,
                 sudo: None,
+                unacked: 0,
+                trimmed: false,
+                sudo_input: None,
             }),
+            acked: tokio::sync::Notify::new(),
         });
         self.map().insert(s.id.clone(), s.clone());
         let unlocked = self.unlocked.clone();
@@ -423,6 +555,7 @@ impl SessionManager {
             let mut read = read;
             let mut exit: Option<u32> = None;
             loop {
+                sess.wait_for_view().await;
                 match read.wait().await {
                     Some(ChannelMsg::Data { data }) => sess.on_output(&data, unlocked.load(Ordering::SeqCst)),
                     Some(ChannelMsg::ExtendedData { data, .. }) => sess.on_output(&data, unlocked.load(Ordering::SeqCst)),
@@ -452,11 +585,16 @@ impl SessionManager {
         let mut replay = Vec::with_capacity(a.len() + b.len());
         replay.extend_from_slice(a);
         replay.extend_from_slice(b);
+        // A trimmed scrollback starts anywhere (mid-character or escape sequence): start at the
+        // first line instead.
+        let from = if sh.trimmed { replay.iter().position(|&b| b == b'\n').map(|i| i + 1).unwrap_or(0) } else { 0 };
         sh.decoder = Utf8Stream::default();
-        let text = String::from_utf8_lossy(&replay).to_string();
+        let text = String::from_utf8_lossy(&replay[from..]).to_string();
         if !text.is_empty() {
-            let _ = ch.send(TermEvent::Data { data: text });
+            let _ = ch.send(TermEvent::Replay { data: text });
         }
+        sh.unacked = 0;
+        s.acked.notify_one();
         if let Some(reason) = &sh.closed {
             let _ = ch.send(TermEvent::Closed { reason: reason.clone() });
         }
@@ -473,6 +611,8 @@ impl SessionManager {
             let mut sh = s.shared.lock().unwrap_or_else(|e| e.into_inner());
             if sh.attached.as_ref().is_some_and(|(_, w)| w == window) {
                 sh.attached = None;
+                sh.unacked = 0;
+                s.acked.notify_one();
             }
         }
     }
@@ -485,7 +625,7 @@ impl SessionManager {
         let s = self.get(id)?;
         let cols = cols.clamp(2, 1000);
         let rows = rows.clamp(2, 500);
-        let _ = s.writer.lock().await.window_change(cols, rows, 0, 0).await;
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, async { s.writer.lock().await.window_change(cols, rows, 0, 0).await }).await;
         Ok(())
     }
 
@@ -506,24 +646,34 @@ impl SessionManager {
             if let Some((ch, _)) = sh.attached.take() {
                 let _ = ch.send(TermEvent::Locked);
             }
+            sh.unacked = 0;
+            s.acked.notify_one();
             sh.sudo = None;
+            sh.sudo_input = None;
             // An interrupted sudo flow must not keep output hidden (goes to scrollback).
             if let Some(held) = sh.hold.take() {
                 Session::display(&mut sh, &held, false);
             }
         }
         if disconnect {
-            for s in all {
-                self.close(&s.id).await.ok();
+            self.close_many(all.iter().map(|s| s.id.clone()).collect()).await;
+        }
+    }
+
+    /// Close several sessions in parallel (each is bounded by CLOSE_TIMEOUT).
+    async fn close_many(&self, ids: Vec<String>) {
+        let mut set = tokio::task::JoinSet::new();
+        for id in ids {
+            if let Some(s) = self.map().remove(&id) {
+                set.spawn(async move { s.disconnect().await });
             }
         }
+        while set.join_next().await.is_some() {}
     }
 
     pub async fn close_all(&self) {
         let ids: Vec<String> = self.map().keys().cloned().collect();
-        for id in ids {
-            let _ = self.close(&id).await;
-        }
+        self.close_many(ids).await;
     }
 }
 
@@ -542,6 +692,9 @@ mod tests {
             decoder: Utf8Stream::default(),
             closed: None,
             sudo: None,
+            unacked: 0,
+            trimmed: false,
+            sudo_input: None,
         };
         // emulate: user prompt shown, then held exchange, then release on success
         Session::display(&mut sh, b"user@h:~$ ", true);
@@ -602,4 +755,60 @@ mod tests {
         w.feed(b"\r\nSSHC_abc_OK\r\n");
         assert_eq!(rx.try_recv().unwrap(), SudoSignal::Confirmed);
     }
+
+    #[test]
+    fn utf8_stream_is_linear_on_binary_output() {
+        let mut d = Utf8Stream::default();
+        // 1 MiB of invalid bytes: one replacement character each, quickly.
+        let junk = vec![0xffu8; 1024 * 1024];
+        let t = std::time::Instant::now();
+        let out = d.push(&junk);
+        assert_eq!(out.chars().count(), junk.len());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "decoder is not linear");
+        // Incomplete trailing character is kept for the next chunk.
+        assert_eq!(d.push(b"a\xe2\x98"), "a");
+        assert_eq!(d.push(b"\x95"), "☕");
+    }
+
+    #[test]
+    fn sudo_watch_never_reports_a_marker_twice() {
+        // Real marker shape: prompt 23 bytes, ok marker 24 bytes.
+        let plan = super::sudo::plan();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut w = SudoWatch::new(plan.prompt_marker.clone(), plan.ok_marker.clone(), tx);
+        // Chunk ends exactly at the end of the prompt marker (before the space).
+        w.feed(&plan.prompt_marker);
+        w.feed(b" ");
+        w.feed(b"x");
+        assert_eq!(rx.try_recv().unwrap(), SudoSignal::PromptSeen);
+        assert!(rx.try_recv().is_err(), "prompt reported twice");
+    }
+
+    #[test]
+    fn sudo_prompt_pending_and_input_gate() {
+        let mut sh = Shared {
+            hold: Some(b" sudo -p 'SSHC%%t%%: ' true\r\n[sudo: SSHC%t%: ] Password: ".to_vec()),
+            last_output: std::time::Instant::now(),
+            summary: ConnSummary::default(),
+            scrollback: VecDeque::new(),
+            attached: None,
+            decoder: Utf8Stream::default(),
+            closed: None,
+            sudo: None,
+            unacked: 0,
+            trimmed: false,
+            sudo_input: Some(SudoInput::default()),
+        };
+        assert!(sh.prompt_pending(b"SSHC%t%:"));
+        assert!(matches!(sh.filter_input(b"typed"), InputGate::Dropped));
+        assert!(!sh.sudo_input.unwrap().aborted);
+        assert!(matches!(sh.filter_input(b"\x03"), InputGate::Send));
+        assert!(sh.sudo_input.unwrap().aborted);
+        // Ctrl+C: sudo prints ^C and the shell prompt comes back: no longer pending.
+        sh.hold.as_mut().unwrap().extend_from_slice(b"^C\r\nuser@host:~$ ");
+        assert!(!sh.prompt_pending(b"SSHC%t%:"));
+        sh.sudo_input = None;
+        assert!(matches!(sh.filter_input(b"ls"), InputGate::Send));
+    }
+
 }
