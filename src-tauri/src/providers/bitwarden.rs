@@ -54,11 +54,16 @@ pub struct BitwardenProvider {
     client_secret: Option<Sensitive>,
     runtime_dir: PathBuf,
     inner: Mutex<Inner>,
+    /// Set when the app locks (`close`): no new login/unlock may start any more, even from a task
+    /// that obtained this provider before the lock.
+    closed: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug)]
 enum BwErr {
     NotInstalled,
+    /// `bw unlock` refused the master password (the only case where a remembered one is dropped).
+    BadPassword,
     /// The server's TLS certificate is not trusted by the CLI (self-signed / private CA).
     Tls,
     Timeout,
@@ -193,7 +198,31 @@ fn is_loopback_http(u: &str) -> bool {
     } else {
         authority.split(':').next().unwrap_or("")
     };
-    host.eq_ignore_ascii_case("localhost") || host == "::1" || host.starts_with("127.")
+    // A real loopback IP (127.0.0.0/8, ::1) or exactly "localhost" - not "127.attacker.example".
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// "v22.11.0" -> (22, 11, 0) for sorting nvm's folders by version (not as text).
+fn node_version_key(p: &std::path::Path) -> (u32, u32, u32) {
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut it = name.trim_start_matches('v').split('.').map(|x| x.parse::<u32>().unwrap_or(0));
+    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+}
+
+/// End a process and its children (Windows: bw.cmd -> cmd.exe -> node).
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::var_os("SystemRoot")
+        .map(|r| std::path::PathBuf::from(r).join("System32").join("taskkill.exe"))
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\taskkill.exe"));
+    let _ = std::process::Command::new(exe)
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status();
 }
 
 pub fn valid_server_url(u: &str) -> bool {
@@ -269,6 +298,7 @@ impl BitwardenProvider {
             runtime_dir,
             inner: Mutex::new(Inner { session: None, last_sync: None, stored_master: None }),
             remember_master: inst.remember_master_password,
+            closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -294,7 +324,7 @@ impl BitwardenProvider {
             // nvm: newest installed Node version first.
             if let Ok(rd) = std::fs::read_dir(h.join(".nvm/versions/node")) {
                 let mut vers: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-                vers.sort();
+                vers.sort_by_key(|p| node_version_key(p)); // numeric: v22 after v9
                 dirs.extend(vers.into_iter().rev().map(|p| p.join("bin")));
             }
         }
@@ -342,9 +372,15 @@ impl BitwardenProvider {
 
     /// Login (API key) + unlock with the given master password; stores the session in memory.
     async fn unlock_with(&self, inner: &mut Inner, pw: &str) -> Result<(), BwErr> {
+        if self.is_closed() {
+            return Err(BwErr::Locked);
+        }
         self.ensure_logged_in().await?;
         let out = self.run(&["unlock", "--passwordenv", PW_ENV, "--raw"], &[(PW_ENV, pw)], None).await?;
         if !out.ok {
+            if out.stderr.to_ascii_lowercase().contains("invalid master password") {
+                return Err(BwErr::BadPassword);
+            }
             return Err(Self::failure(&out));
         }
         let text = Zeroizing::new(String::from_utf8_lossy(&out.stdout).trim().to_string());
@@ -364,6 +400,9 @@ impl BitwardenProvider {
 
     /// Current session, unlocking on demand with the remembered master password (opt-in).
     async fn ensure_session(&self, inner: &mut Inner) -> Result<Zeroizing<String>, (ProviderState, String, Option<ProviderAction>)> {
+        if self.is_closed() {
+            return Err(Self::not_ready(BwErr::Locked));
+        }
         if let Some(s) = inner.session.clone() {
             return Ok(s);
         }
@@ -372,7 +411,7 @@ impl BitwardenProvider {
         };
         match self.unlock_with(inner, master.expose()).await {
             Ok(()) => Ok(inner.session.clone().unwrap_or_default()),
-            Err(BwErr::Failed(_)) => {
+            Err(BwErr::BadPassword) => {
                 // Probably changed in Vaultwarden: forget it for this session and ask.
                 inner.stored_master = None;
                 Err((
@@ -396,14 +435,17 @@ impl BitwardenProvider {
     /// `input`: written to the CLI's standard input (secrets never go on the command line).
     async fn run_input(&self, args: &[&str], env: &[(&str, &str)], session: Option<&str>, input: Option<&[u8]>) -> Result<BwOut, BwErr> {
         // Also catches configurations saved by older versions (e.g. a certificate in the CLI path).
-        self.validate_config().map_err(BwErr::Failed)?;
+        self.check_paths().map_err(BwErr::Failed)?;
         self.ensure_runtime_dir()?;
-        // Node reads NODE_EXTRA_CA_CERTS as PEM: write a PEM copy inside the isolated dir.
+        // Node reads NODE_EXTRA_CA_CERTS as PEM: write a PEM copy inside the isolated dir (the CA
+        // file is read once per call).
         let ca_pem_path = match &self.ca_cert_path {
             Some(p) => {
                 let pem = read_ca_as_pem(p).map_err(BwErr::Failed)?;
                 let dest = self.runtime_dir.join("extra-ca.pem");
-                std::fs::write(&dest, pem).map_err(|_| BwErr::Failed("cannot prepare the CA file".into()))?;
+                if std::fs::read_to_string(&dest).ok().as_deref() != Some(pem.as_str()) {
+                    std::fs::write(&dest, pem).map_err(|_| BwErr::Failed("cannot prepare the CA file".into()))?;
+                }
                 Some(dest)
             }
             None => None,
@@ -417,6 +459,9 @@ impl BitwardenProvider {
                 .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                // Never the user's current folder: on Windows bw.cmd starts `node`, and cmd.exe
+                // looks for it in the current directory first.
+                .current_dir(&self.runtime_dir)
                 .kill_on_drop(true);
             for k in PASSTHROUGH_ENV {
                 if let Some(v) = std::env::var_os(k) {
@@ -453,7 +498,11 @@ impl BitwardenProvider {
                 cmd.env("BW_SESSION", s);
             }
             #[cfg(windows)]
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            {
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                // cmd.exe: don't search the current directory for programs either.
+                cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+            }
             let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -464,10 +513,20 @@ impl BitwardenProvider {
                 stdin.write_all(data).await.map_err(|_| BwErr::Failed("Bitwarden CLI failed".into()))?;
                 drop(stdin);
             }
-            let out = tokio::time::timeout(CMD_TIMEOUT, child.wait_with_output())
-                .await
-                .map_err(|_| BwErr::Timeout)?
-                .map_err(|_| BwErr::Failed("Bitwarden CLI failed".into()))?;
+            #[cfg(windows)]
+            let pid = child.id();
+            let out = match tokio::time::timeout(CMD_TIMEOUT, child.wait_with_output()).await {
+                Ok(r) => r.map_err(|_| BwErr::Failed("Bitwarden CLI failed".into()))?,
+                Err(_) => {
+                    // kill_on_drop only stops cmd.exe for bw.cmd: end node (which has the session
+                    // and secrets in its environment) too.
+                    #[cfg(windows)]
+                    if let Some(pid) = pid {
+                        kill_tree(pid);
+                    }
+                    return Err(BwErr::Timeout);
+                }
+            };
             let stdout = Zeroizing::new(out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr).to_string();
             return Ok(BwOut { stdout, stderr, ok: out.status.success() });
@@ -539,8 +598,30 @@ impl BitwardenProvider {
         Ok(())
     }
 
+    fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Static checks without reading the CA file (`validate_config` also parses it).
+    fn check_paths(&self) -> Result<(), String> {
+        if let Some(u) = &self.server_url {
+            if !valid_server_url(u) {
+                return Err("Invalid server URL: use https://... (plain http:// only for a server on this computer).".into());
+            }
+        }
+        if let Some(p) = &self.cli_path {
+            check_cli_path(p)?;
+        }
+        Ok(())
+    }
+
     fn not_ready(e: BwErr) -> (ProviderState, String, Option<ProviderAction>) {
         match e {
+            BwErr::BadPassword => (
+                ProviderState::AuthRequired,
+                "Invalid master password.".into(),
+                Some(ProviderAction::EnterMasterPassword),
+            ),
             BwErr::NotInstalled => (
                 ProviderState::NotConfigured,
                 "The Bitwarden CLI (bw) was not found in PATH or the usual install folders. Install it (bitwarden.com/help/cli) or set the path to the bw executable in Settings > Password managers > Edit.".into(),
@@ -581,14 +662,7 @@ impl CredentialProvider for BitwardenProvider {
     }
 
     fn validate_config(&self) -> Result<(), String> {
-        if let Some(u) = &self.server_url {
-            if !valid_server_url(u) {
-                return Err("Invalid server URL: use https://... (plain http:// only for a server on this computer).".into());
-            }
-        }
-        if let Some(p) = &self.cli_path {
-            check_cli_path(p)?;
-        }
+        self.check_paths()?;
         if let Some(p) = &self.ca_cert_path {
             read_ca_as_pem(p)?;
         }
@@ -730,15 +804,20 @@ impl CredentialProvider for BitwardenProvider {
         let mut inner = self.inner.lock().await;
         let session = self.ensure_session(&mut inner).await.map_err(|(_, m, _)| m)?;
         let uri = if login.address.contains(':') { format!("ssh://[{}]", login.address) } else { format!("ssh://{}", login.address) };
-        let item = serde_json::json!({
+        let mut item = serde_json::json!({
             "type": 1,
             "name": login.title,
             "notes": null,
             "favorite": false,
             "login": { "username": login.username, "password": login.password, "uris": [{ "match": null, "uri": uri }] },
         });
-        // `bw create item` reads the base64-encoded JSON from standard input.
-        let encoded = Zeroizing::new(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, serde_json::to_vec(&item).unwrap_or_default()).into_bytes());
+        // `bw create item` reads the base64-encoded JSON from standard input. Every copy of the
+        // password (JSON value, serialized bytes, base64) is wiped after use.
+        let json = crate::vault::to_json_zeroizing(&item, 0).map_err(|e| e.to_string());
+        scrub_json(&mut item);
+        let json = json?;
+        let encoded = Zeroizing::new(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, json.as_slice()).into_bytes());
+        drop(json);
         let out = self.run_input(&["create", "item"], &[], Some(&session), Some(&encoded)).await.map_err(|e| Self::not_ready(e).1)?;
         if !out.ok {
             return Err(Self::not_ready(Self::classify_failure(&out)).1);
@@ -749,8 +828,14 @@ impl CredentialProvider for BitwardenProvider {
         id.ok_or_else(|| "The Bitwarden CLI gave an unexpected answer.".to_string())
     }
 
+    fn close(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     async fn lock(&self) {
+        self.close();
         let mut inner = self.inner.lock().await;
+        inner.stored_master = None;
         if let Some(s) = inner.session.take() {
             let _ = self.run(&["lock"], &[], Some(&s)).await;
         }
@@ -1017,5 +1102,15 @@ esac
         assert!(!valid_server_url("http://vault.example.test"));
         assert!(!valid_server_url("http://localhost.evil.test"));
         assert!(!valid_server_url("http://127.0.0.1@evil.test"));
+        assert!(!valid_server_url("http://127.attacker.example/"));
+        assert!(!valid_server_url("http://127.0.0.1.nip.io.evil.test"));
+        assert!(valid_server_url("http://127.0.0.2:8080"));
+    }
+
+    #[test]
+    fn nvm_versions_sort_numerically() {
+        let mut v: Vec<std::path::PathBuf> = ["v9.11.2", "v22.11.0", "v18.20.4"].iter().map(std::path::PathBuf::from).collect();
+        v.sort_by_key(|p| node_version_key(p));
+        assert_eq!(v.last().unwrap(), std::path::Path::new("v22.11.0"));
     }
 }

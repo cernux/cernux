@@ -268,6 +268,22 @@ impl client::Handler for ClientHandler {
     }
 }
 
+/// Host-key algorithms with the pinned key's type first (as OpenSSH does with known_hosts): a
+/// server that later adds a newer key type keeps presenting the pinned one instead of looking
+/// "changed" (which would teach users to delete pins).
+fn host_key_preference(known: Option<&KnownHostKey>) -> russh::Preferred {
+    let mut pref = russh::Preferred::DEFAULT.clone();
+    if let Some(k) = known {
+        let family = |a: &russh::keys::Algorithm| match a {
+            russh::keys::Algorithm::Rsa { .. } => k.algorithm == "ssh-rsa" || k.algorithm.starts_with("rsa-sha2"),
+            other => other.to_string() == k.algorithm,
+        };
+        let (first, rest): (Vec<_>, Vec<_>) = pref.key.iter().cloned().partition(|a| family(a));
+        pref.key = std::borrow::Cow::Owned(first.into_iter().chain(rest).collect());
+    }
+    pref
+}
+
 /// Everything needed to connect, snapshotted from the encrypted state.
 struct Plan {
     scope: String,
@@ -344,8 +360,14 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
                 Err(AppError::invalid("This password manager is not allowed for this context (or was removed)."))
             }
         };
-        if let CredentialChoice::ProviderRef { provider_id, .. } = &credential {
-            check_provider(provider_id)?;
+        match &credential {
+            CredentialChoice::ProviderRef { provider_id, .. } => check_provider(provider_id)?,
+            // The entry of a key/agent login is also sent (password after the key, sudo): the
+            // context's restriction applies to it too. (Passphrase entries are filtered later.)
+            CredentialChoice::KeyFile { entry: Some(r), .. } | CredentialChoice::Agent { entry: Some(r), .. } => {
+                check_provider(&r.provider_id)?
+            }
+            _ => {}
         }
         if let Some(SudoSource::ProviderRef { provider_id, .. }) = &req.sudo {
             check_provider(provider_id)?;
@@ -469,6 +491,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         keepalive_interval: (plan.keepalive > 0).then(|| Duration::from_secs(plan.keepalive as u64)),
         keepalive_max: 3,
         inactivity_timeout: None,
+        preferred: host_key_preference(plan.known.as_ref()),
         ..Default::default()
     });
     let outcome = Arc::new(std::sync::Mutex::new(HostKeyOutcome::Pending));
@@ -511,8 +534,17 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     };
     if let HostKeyOutcome::Accepted(k) = accepted {
         app.mutate(|s| {
-            s.known_hosts.retain(|x| !(x.scope == k.scope && x.host == k.host && x.port == k.port));
-            s.known_hosts.push(k);
+            // Another connection to the same new host may have saved a key meanwhile: a
+            // different one is a conflict (never silently replaced as a "first connection").
+            match s.known_host(&k.scope, &k.host, k.port) {
+                Some(x) if x.fingerprint == k.fingerprint => {}
+                Some(_) => {
+                    return Err(AppError::invalid(
+                        "Another key was saved for this server while you were confirming this one. Connect again and compare.",
+                    ))
+                }
+                None => s.known_hosts.push(k),
+            }
             Ok(())
         })
         .await
@@ -856,10 +888,32 @@ enum KeyDecodeError {
     Unsupported(String),
 }
 
+/// Highest bcrypt cost accepted for OpenSSH keys (ssh-keygen uses 16 by default, -a 100 is
+/// common): a crafted key with millions of rounds would keep a thread busy for hours.
+const MAX_BCRYPT_ROUNDS: u32 = 10_000;
+
+/// `decode_key` on the blocking pool (bcrypt/PBKDF2 take up to seconds per attempt and must not
+/// stall the async workers). The copies are wiped.
+async fn decode_key_blocking(content: &str, pass: &str) -> Result<russh::keys::PrivateKey, KeyDecodeError> {
+    let (c, p) = (Zeroizing::new(content.to_string()), Zeroizing::new(pass.to_string()));
+    tokio::task::spawn_blocking(move || decode_key(&c, &p))
+        .await
+        .unwrap_or_else(|_| Err(KeyDecodeError::Unsupported("internal error".into())))
+}
+
 /// Decrypt a private key with `pass` (local operation, nothing is sent anywhere).
 fn decode_key(content: &str, pass: &str) -> Result<russh::keys::PrivateKey, KeyDecodeError> {
     use russh::keys::ssh_key;
     let openssh = content.contains("-----BEGIN OPENSSH PRIVATE KEY-----");
+    if openssh {
+        if let Ok(k) = ssh_key::PrivateKey::from_openssh(content) {
+            if let ssh_key::Kdf::Bcrypt { rounds, .. } = k.kdf() {
+                if *rounds > MAX_BCRYPT_ROUNDS {
+                    return Err(KeyDecodeError::Unsupported(format!("bcrypt cost {rounds} rounds is above {MAX_BCRYPT_ROUNDS}")));
+                }
+            }
+        }
+    }
     let mut unsupported: Option<String> = None;
     // UTF-8 first, then Windows code pages for non-ASCII passphrases (see ssh::passphrase).
     for (i, bytes) in super::passphrase::variants(pass).iter().enumerate() {
@@ -965,7 +1019,7 @@ async fn passphrase_from_vaults(
     let try_ref = |r: CredentialRef| async move {
         let p = ctx.app.provider(&r.provider_id).await.ok()?;
         let secret = p.resolve(&r.credential_ref, query).await.ok()?;
-        decode_key(content, &secret.password).ok().map(|k| (k, r))
+        decode_key_blocking(content, &secret.password).await.ok().map(|k| (k, r))
     };
     for r in remembered.into_iter().cloned().chain(plan.known_refs.iter().cloned()) {
         if tried.len() >= MAX_TRIES || tried.contains(&r) || !plan.allowed.contains(&r.provider_id) {
@@ -1030,7 +1084,7 @@ async fn load_key(
     let mut label = "Passphrase for the private key (not found in your unlocked password managers)".to_string();
     for attempt in 1..=3 {
         let pass = ctx.ask_input(InputKind::KeyPassphrase, label.clone()).await.map_err(fail)?;
-        match decode_key(&content, &pass) {
+        match decode_key_blocking(&content, &pass).await {
             Ok(k) => return Ok((k, None)),
             Err(KeyDecodeError::Unsupported(why)) => {
                 return Err((format!("Cannot use this key: {why}. Convert it with: ssh-keygen -p -f <key> (keeps the passphrase, rewrites it in OpenSSH format)."), None))
@@ -1345,9 +1399,13 @@ async fn run_sudo(
     // The exchange (typed command, sudo prompt, confirmation marker) is retained and, on success,
     // removed from the display; on failure it is shown unchanged.
     session.start_hold();
+    // While the exchange is hidden, the user's keys are held back (Ctrl+C / Ctrl+D still go
+    // through and cancel the automatic answer).
+    session.sudo_input_start();
     let unlocked = || ctx.app.sessions.unlocked();
     if session.send(p.command.as_bytes()).await.is_err() {
         session.set_sudo_watch(None);
+        session.sudo_input_end();
         session.release_hold(None, b"", unlocked());
         emit(SudoStatus::Failed, "Could not send the sudo command.");
         return;
@@ -1389,7 +1447,9 @@ async fn run_sudo(
                 break;
             }
             Ok(Some(SudoSignal::PromptSeen)) => {
-                let secret: Result<Zeroizing<String>, (SudoStatus, String)> = match src {
+                // Fetching the password may take a while (dialog, KeePassXC confirmation, bw):
+                // never longer than sudo itself waits by default (5 minutes).
+                let resolve = async { match src {
                     SudoSource::SamePassword => same_password
                         .take()
                         .ok_or((SudoStatus::Failed, "No SSH password available for sudo (key/agent login). Type it in the terminal.".into())),
@@ -1401,7 +1461,30 @@ async fn run_sudo(
                         Ok(p) => p.resolve(credential_ref, query).await.map(|r| r.password).map_err(|e| (SudoStatus::Failed, e.to_string())),
                         Err(e) => Err((SudoStatus::Failed, e.to_string())),
                     },
+                } };
+                let secret: Result<Zeroizing<String>, (SudoStatus, String)> = tokio::time::timeout(Duration::from_secs(280), resolve)
+                    .await
+                    .unwrap_or_else(|_| Err((SudoStatus::NotConfirmed, "The sudo password was not available in time. Type it in the terminal.".into())));
+                // Only answer the prompt if it is still the one waiting: not after Ctrl+C, a sudo
+                // timeout or a re-prompt that already went by (the password would otherwise be
+                // typed into the shell, echoed and saved in its history).
+                let mut extra_prompts = 0;
+                let mut confirmed = false;
+                while let Ok(sig) = rx.try_recv() {
+                    match sig {
+                        SudoSignal::PromptSeen => extra_prompts += 1,
+                        SudoSignal::Confirmed => confirmed = true,
+                    }
+                }
+                let still_waiting = !session.sudo_aborted() && !confirmed && session.prompt_pending(&p.prompt_marker);
+                let secret = match secret {
+                    Ok(_) if !still_waiting => Err((
+                        SudoStatus::Cancelled,
+                        "The sudo prompt is no longer waiting (cancelled or timed out): nothing was sent.".to_string(),
+                    )),
+                    other => other,
                 };
+                let _ = extra_prompts; // a re-prompt still showing is answered once, like the first
                 match secret {
                     Ok(pw) => {
                         let mut line = Zeroizing::new(Vec::with_capacity(pw.len() + 1));
@@ -1413,6 +1496,8 @@ async fn run_sudo(
                             break;
                         }
                         sent = true;
+                        // Answered: the user's keys go to the (root) shell again.
+                        session.sudo_input_end();
                         emit(SudoStatus::PasswordSent, "sudo password sent once.");
                     }
                     Err((st, m)) => {
@@ -1425,6 +1510,7 @@ async fn run_sudo(
         }
     }
     session.set_sudo_watch(None);
+    session.sudo_input_end();
     session.release_hold(None, b"", unlocked());
     drop(same_password);
 }

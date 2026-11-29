@@ -1,4 +1,22 @@
-import { autoPick, compareAddress, decodeOsc52, nameFilter, sanitizePaste, filterHosts, hostBadge, passwordStrength, rememberedCredential } from "./logic";
+import {
+  autoPick,
+  clipboardPreview,
+  compareAddress,
+  countChars,
+  decodeOsc52,
+  INPUT_CHUNK_BYTES,
+  nameFilter,
+  PASTE_END,
+  PASTE_START,
+  sanitizePaste,
+  filterHosts,
+  hostBadge,
+  passwordStrength,
+  rememberedCredential,
+  sortByAddress,
+  splitInput,
+  splitUtf8,
+} from "./logic";
 import type { Host, ProviderResult } from "./types";
 
 const host = (over: Partial<Host>): Host => ({
@@ -64,6 +82,94 @@ describe("filterHosts", () => {
 describe("compareAddress", () => {
   it("sorts IPv4 numerically", () => {
     expect(["10.0.0.10", "10.0.0.2", "9.1.1.1"].sort(compareAddress)).toEqual(["9.1.1.1", "10.0.0.2", "10.0.0.10"]);
+  });
+  it("sorts IPv6 numerically (\"::\" expanded), after IPv4 and before names", () => {
+    const list = ["web10", "2001:db8::10", "::1", "fe80::1%eth0", "10.0.0.1", "2001:db8::2", "web2", "::ffff:10.0.0.1", "2001:db8:0:0:0:0:0:3", "Web1"];
+    expect([...list].sort(compareAddress)).toEqual([
+      "10.0.0.1",
+      "::1",
+      "::ffff:10.0.0.1",
+      "2001:db8::2",
+      "2001:db8:0:0:0:0:0:3",
+      "2001:db8::10",
+      "fe80::1%eth0",
+      "Web1",
+      "web2",
+      "web10",
+    ]);
+  });
+  it("is a consistent total order (antisymmetric, transitive, never NaN)", () => {
+    const xs = ["::", "::1", "1::", "a::b", "1:2:3:4:5:6:7:8", "1::8", "::ffff:1.2.3.4", "1.2.3.4", "10.0.0.1", "300.1.1.1", ":::", "1:::2", "host", "Host", "a.b", "[::2]", "", "fe80::1%1"];
+    for (const a of xs)
+      for (const b of xs) {
+        const d = compareAddress(a, b);
+        expect(Number.isNaN(d)).toBe(false);
+        expect(Math.sign(d)).toBe(-Math.sign(compareAddress(b, a)) || 0);
+        if (a !== b) expect(d).not.toBe(0);
+        for (const c of xs) if (d < 0 && compareAddress(b, c) < 0) expect(compareAddress(a, c)).toBeLessThan(0);
+      }
+  });
+  it("sortByAddress sorts a copy by the address of each item", () => {
+    const items = [{ a: "10.0.0.10" }, { a: "::2" }, { a: "10.0.0.9" }];
+    const sorted = sortByAddress(items, (x) => x.a);
+    expect(sorted.map((x) => x.a)).toEqual(["10.0.0.9", "10.0.0.10", "::2"]);
+    expect(items[0].a).toBe("10.0.0.10");
+  });
+});
+
+describe("splitInput (pastes larger than the backend accepts at once)", () => {
+  const utf8 = (s: string) => new TextEncoder().encode(s).length;
+  it("leaves normal input alone", () => {
+    expect(splitInput("ls -la\r")).toEqual(["ls -la\r"]);
+    const big = "x".repeat(INPUT_CHUNK_BYTES);
+    expect(splitInput(big)).toEqual([big]);
+  });
+  it("splits by UTF-8 size, never inside a surrogate pair, without losing anything", () => {
+    const text = "a😀é€".repeat(100_000);
+    const parts = splitInput(text);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.join("")).toBe(text);
+    for (const p of parts) {
+      expect(utf8(p)).toBeLessThanOrEqual(INPUT_CHUNK_BYTES);
+      const first = p.charCodeAt(0);
+      const last = p.charCodeAt(p.length - 1);
+      expect(first >= 0xdc00 && first <= 0xdfff).toBe(false);
+      expect(last >= 0xd800 && last <= 0xdbff).toBe(false);
+    }
+    expect(splitUtf8("😀😀😀", 4)).toEqual(["😀", "😀", "😀"]);
+    expect(splitUtf8("😀", 2)).toEqual(["😀"]);
+    expect(splitUtf8("", 10)).toEqual([]);
+  });
+  it("keeps a bracketed paste's start marker in the first piece and its end marker in the last", () => {
+    const body = "echo hi\r".repeat(100_000);
+    const parts = splitInput(PASTE_START + body + PASTE_END);
+    expect(parts.length).toBeGreaterThan(2);
+    expect(parts[0].startsWith(PASTE_START)).toBe(true);
+    expect(parts[parts.length - 1].endsWith(PASTE_END)).toBe(true);
+    expect(parts.slice(1).some((p) => p.includes(PASTE_START))).toBe(false);
+    expect(parts.slice(0, -1).some((p) => p.includes(PASTE_END))).toBe(false);
+    expect(parts.join("")).toBe(PASTE_START + body + PASTE_END);
+    for (const p of parts) expect(utf8(p)).toBeLessThanOrEqual(INPUT_CHUNK_BYTES);
+  });
+});
+
+describe("clipboardPreview (OSC 52)", () => {
+  it("shows invisible and direction-changing characters", () => {
+    const p = clipboardPreview("ls\u202E txt.exe\u200B \uFEFFx\u2066y\u2069 \u{E0041}");
+    expect(p.text).toBe("ls⟨U+202E⟩ txt.exe⟨U+200B⟩ ⟨U+FEFF⟩x⟨U+2066⟩y⟨U+2069⟩ ⟨U+E0041⟩");
+    expect(p.hidden).toBe(6);
+    expect(p.truncated).toBe(false);
+  });
+  it("leaves ordinary text, emoji and accents alone", () => {
+    const t = "olá — ✓ ❤️ 日本\tend\n";
+    expect(clipboardPreview(t)).toEqual({ text: t, chars: countChars(t), truncated: false, hidden: 0 });
+  });
+  it("says when it is truncated and counts characters, not UTF-16 units", () => {
+    const p = clipboardPreview("😀".repeat(500), 400);
+    expect(p.chars).toBe(500);
+    expect(p.truncated).toBe(true);
+    expect(countChars(p.text)).toBe(400);
+    expect(countChars("a😀b")).toBe(3);
   });
 });
 

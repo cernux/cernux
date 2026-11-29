@@ -1,0 +1,17 @@
+{
+  "format": "ssh-client-vault",
+  "version": 1,
+  "vault_id": "9e61775c-9c8d-4dee-9e09-a3902602bc4a",
+  "kdf": "argon2id-v19",
+  "kdf_params": {
+    "m_kib": 19456,
+    "t": 2,
+    "p": 1
+  },
+  "salt": "2BWXnevAmqzWTViJBrh5+w==",
+  "aead": "xchacha20poly1305",
+  "dek_nonce": "3EznvvuCqNScapStJPhaUQltSvepVoGu",
+  "dek_ciphertext": "KOWL2DqqTfX/jq9ml5vjzHLSOfC+yYyr0ssXoFgA6jpYILmFTlhbo4VQIYwGXhjt",
+  "state_nonce": "LFsGMSXtnl/M4Z95oImBwqDIxCkE9+Sd",
+  "state_ciphertext": "7VIyEFuhIchGNi0Cscujt1Xy55OmJzgFQPXrYeEzNKJf2xYJrACkzygkr294r0/QhELIhWgwvOxhBO6iJshQC3UVdTku9Aj1NrFVwOkhpNb8CtOWi/If29WjxjDDLlfapXAFAS5CaI6vw00kMjiDC7G/cVI+0haVoKO30H9bSn0VsEnKd+Odbxw6Ty6FBFjt1vAM5SjYzAOs9RqO/cXKbgfZo1CbeOVY5xTm6pgePxCZ4wM7Q2MtAdCU3DcdXQR1JVsYVRh6iTzSe+whltBcbxwTh3H2CIhPhxIXlDb5a6YeTkhG5IKfXO0xmIXHV3Tym8q69nM8OCxwpoFSZ28KqTKB1tUytvcJvxpxDKiNZsLtGZAns11QVCfxzXPlV4NeEuFw1QQDmmhqh+vtluTJsQHDtZfrrm12RY5RqwPcB/3MT1G7V9baMlyQTH9Un1aCXvj7TrduiR8c2K03ax5QkB8ipaPpaLTEdRSw5aIYyiMEOjZmiqKo1JaBRea+DWE5GsqKk1geEd2oFkQl3hx6QNqSjRIE474uKeLheHb4NfoKy/Vw0mLB/Na5qgPuv5PE9FmiJuktTg7MuT8j1XqIWk2FC7QFQgFMhyUbn1UYVd9U2Yct3jWmwkxg/j9ybuJDnNTeST8kPiDeso1epDhNzDQSk7T76qOJH/r+iKwTfXJ7D0mtoP6uUZrFlHLzhBNFfRYk1NkFJLwoOWL7gtjkWLb6rnGlywHzfP8Pikszl9bRp8NdFaL3HzKWhyJnv/A57+7Ir7dw37flEzAs7HXAIlaM+DeVUfE="
+}

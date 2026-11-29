@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { listen } from "@tauri-apps/api/event";
-import { api } from "../api";
+import { api, errorMessage } from "../api";
 import { useActivityPing } from "../activity";
-import TerminalView from "./TerminalView";
+import TerminalView from "./LazyTerminal";
 import { IconFolder, IconReattach } from "./icons";
 
 /**
@@ -121,7 +121,7 @@ export default function DetachedApp() {
           aria-label="SFTP"
           onClick={() => {
             setErr2(null);
-            api.sftpFromSession(sid).catch((e) => setErr2(String(e?.message ?? e)));
+            api.sftpFromSession(sid).catch((e) => setErr2(errorMessage(e)));
           }}
         >
           <IconFolder />
@@ -140,7 +140,8 @@ export default function DetachedApp() {
               suppressClick.current = false;
               return;
             }
-            api.windowReattach();
+            // Only this kind of window re-attaches (the backend refuses it from the main window).
+            api.windowReattach().catch((e) => setErr2(errorMessage(e)));
           }}
         >
           <IconReattach />
@@ -152,7 +153,9 @@ export default function DetachedApp() {
           {err2}
         </div>
       )}
-      <TerminalView sessionId={sid} visible onLocked={() => api.windowCloseSelf().catch(() => {})} />
+      <Suspense fallback={null}>
+        <TerminalView sessionId={sid} visible onError={setErr2} onLocked={() => api.windowCloseSelf().catch(() => {})} />
+      </Suspense>
     </div>
   );
 }

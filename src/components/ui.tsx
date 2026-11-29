@@ -1,31 +1,59 @@
-import { createContext, ReactNode, useContext, useEffect, useRef } from "react";
+import { createContext, ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** True inside a dialog window (Settings, Import, editors): the top-level Modal is the whole
  * window instead of an overlay; Modals nested in it are overlays again. */
 export const InWindow = createContext(false);
 
+/**
+ * Open modals of this window. Esc closes only the topmost one (the last in document order: a
+ * nested modal comes after the one it is shown over, and the confirmation dialogs after the app).
+ * A topmost modal without onClose ignores Esc (the ones under it stay open).
+ */
+interface OpenModal {
+  el: { current: HTMLElement | null };
+  close: (() => void) | undefined;
+}
+const openModals = new Set<OpenModal>();
+
+function onEscape(e: KeyboardEvent) {
+  if (e.key !== "Escape") return;
+  let top: HTMLElement | null = null;
+  let close: (() => void) | undefined;
+  for (const m of openModals) {
+    const el = m.el.current;
+    if (!el?.isConnected) continue;
+    if (!top || top.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) {
+      top = el;
+      close = m.close;
+    }
+  }
+  close?.();
+}
+
 export function Modal(props: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean }) {
   const inWindow = useContext(InWindow);
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !props.onClose) return;
-      // A dialog window closes with Esc, but not while a confirmation is shown over it.
-      if (inWindow && document.querySelector(".modal-backdrop")) return;
-      props.onClose();
+  const elRef = useRef<HTMLDivElement>(null);
+  const entry = useRef<OpenModal>({ el: elRef, close: undefined });
+  entry.current.close = props.onClose;
+  useLayoutEffect(() => {
+    const m = entry.current;
+    if (!openModals.size) window.addEventListener("keydown", onEscape);
+    openModals.add(m);
+    return () => {
+      openModals.delete(m);
+      if (!openModals.size) window.removeEventListener("keydown", onEscape);
     };
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [props.onClose, inWindow]);
+  }, []);
   if (inWindow)
     return (
       <InWindow.Provider value={false}>
-        <div className="window-page" role="main" aria-label={props.title}>
+        <div className="window-page" role="main" aria-label={props.title} ref={elRef}>
           <div className="modal-body">{props.children}</div>
         </div>
       </InWindow.Provider>
     );
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={props.title}>
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={props.title} ref={elRef}>
       <div className={props.wide ? "modal wide" : "modal"}>
         <div className="modal-head">
           <h2>{props.title}</h2>
@@ -41,7 +69,12 @@ export function Modal(props: { title: string; onClose?: () => void; children: Re
   );
 }
 
-/** Password field that is cleared by the parent right after use; never logged. */
+/**
+ * Password field that is cleared by the parent right after use; never logged. Uncontrolled inside:
+ * React would copy a controlled value into the `value` attribute (visible in the DOM); here only
+ * the element's `.value` property is set, when the parent changes the value (e.g. clears it).
+ * `echo`: a visible text field (keyboard-interactive questions that are not secret).
+ */
 export function SecretInput(props: {
   value: string;
   onChange: (v: string) => void;
@@ -49,24 +82,42 @@ export function SecretInput(props: {
   autoFocus?: boolean;
   onEnter?: () => void;
   label?: string;
+  echo?: boolean;
+  disabled?: boolean;
+  inputRef?: (el: HTMLInputElement | null) => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && el.value !== props.value) el.value = props.value;
+  }, [props.value]);
   useEffect(() => {
     if (props.autoFocus) ref.current?.focus();
   }, [props.autoFocus]);
+  const { inputRef } = props;
+  const setRef = useCallback(
+    (el: HTMLInputElement | null) => {
+      ref.current = el;
+      inputRef?.(el);
+    },
+    [inputRef],
+  );
   return (
     <label className="field">
       {props.label && <span>{props.label}</span>}
       <input
-        ref={ref}
-        type="password"
+        ref={setRef}
+        type={props.echo ? "text" : "password"}
         autoComplete="off"
         spellCheck={false}
-        value={props.value}
+        disabled={props.disabled}
         placeholder={props.placeholder}
         onChange={(e) => props.onChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && props.onEnter) props.onEnter();
+          if (e.key === "Enter" && props.onEnter) {
+            e.preventDefault();
+            props.onEnter();
+          }
         }}
       />
     </label>
@@ -84,6 +135,30 @@ export function Field(props: { label: string; children: ReactNode; hint?: string
 }
 
 export type Toast = { id: number; kind: "info" | "error" | "ok"; text: string };
+
+/** Toast list of a window: the last 5, each removed after 5 s (errors 9 s) or when clicked. */
+export function useToasts() {
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const timers = useRef(new Set<number>());
+  useEffect(() => {
+    const t = timers.current;
+    return () => {
+      for (const id of t) window.clearTimeout(id);
+      t.clear();
+    };
+  }, []);
+  const toast = useCallback((kind: Toast["kind"], text: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((x) => [...x.slice(-4), { id, kind, text }]);
+    const timer = window.setTimeout(() => {
+      timers.current.delete(timer);
+      setToasts((x) => x.filter((y) => y.id !== id));
+    }, kind === "error" ? 9000 : 5000);
+    timers.current.add(timer);
+  }, []);
+  const dismiss = useCallback((id: number) => setToasts((x) => x.filter((y) => y.id !== id)), []);
+  return { toasts, toast, dismiss };
+}
 
 export function Toasts(props: { toasts: Toast[]; dismiss: (id: number) => void }) {
   return (

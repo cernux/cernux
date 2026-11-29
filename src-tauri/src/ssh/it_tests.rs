@@ -316,6 +316,7 @@ impl crate::providers::CredentialProvider for TestVault {
         };
         Ok(crate::providers::Resolved { username: Some(user.into()), password: zeroize::Zeroizing::new(pw.into()), title: Some(r.into()) })
     }
+    fn close(&self) {}
     async fn lock(&self) {}
 }
 

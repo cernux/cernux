@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errorMessage } from "../api";
 import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import { t } from "../i18n";
-import { compareAddress, filterHosts, hostBadge } from "../logic";
+import { filterHosts, hostBadge, sortByAddress, type HostBadge } from "../logic";
 import type { Host, Profile, SessionInfo, StateView, SyncReport, SaveOffer } from "../types";
 import ConnectFlow, { FlowSpec } from "./ConnectFlow";
 import SavePasswordDialog from "./SavePasswordDialog";
-import TerminalView from "./TerminalView";
-import { Modal, Toast, Toasts } from "./ui";
+import TerminalView from "./LazyTerminal";
+import { Modal, Toasts, useToasts } from "./ui";
 import { IconClose, IconDetach, IconFolder, IconGrid, IconImport, IconInfo, IconLock, IconPlus, IconSettings, IconWindows } from "./icons";
 import { CernuxMark } from "./Brand";
 import { clearLegacyCollapsed, getSidebarWidth, getZoom, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN, takeLegacyCollapsed } from "../prefs";
@@ -58,7 +58,7 @@ export default function MainView() {
     setCollapsedState(n);
     api.uiSetCollapsed(Object.keys(n).filter((k) => n[k])).catch((e) => toast("error", errorMessage(e)));
   };
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const { toasts, toast, dismiss } = useToasts();
   const [dragging, setDragging] = useState(false);
   const [info, setInfo] = useState<SessionInfo | null>(null);
   const [sideWidth, setSideWidth] = useState(getSidebarWidth());
@@ -70,12 +70,6 @@ export default function MainView() {
   // A detached window's tab handle is over this window: where its tab would go (index), or null.
   // Only changes of the index re-render.
   const [dropIndex, setDropIndex] = useState<number | null>(null);
-
-  const toast = useCallback((kind: Toast["kind"], text: string) => {
-    const id = Date.now() + Math.random();
-    setToasts((x) => [...x.slice(-4), { id, kind, text }]);
-    setTimeout(() => setToasts((x) => x.filter((y) => y.id !== id)), kind === "error" ? 9000 : 5000);
-  }, []);
 
   const reload = useCallback(() => {
     api
@@ -184,9 +178,10 @@ export default function MainView() {
     // Data changed (here or in a dialog window).
     const unState = listen("state-changed", () => reload());
     // Source files changed on disk and were synced in the background.
-    const unSync = listen<SyncReport[]>("sources-synced", (e) => {
+    const unSync = listen("sources-synced", async () => {
       reload();
-      for (const r of e.payload) {
+      const reports: SyncReport[] = await api.sourcesReportsTake().catch(() => []);
+      for (const r of reports) {
         if (r.error) toast("error", `${r.file_name}: ${r.error}`);
         else if (r.added || r.missing)
           toast("info", `${r.inventory_name}: ${r.added} new host(s)${r.missing ? `, ${r.missing} no longer in ${r.file_name} (review in Settings)` : ""}.`);
@@ -485,66 +480,61 @@ export default function MainView() {
     window.addEventListener("pointercancel", end);
   };
 
+  // Host list data, recomputed only when the state, the search or the open sessions change (not on
+  // every render: splitter drags, toasts, tab switches...). Hosts are sorted once (keys computed
+  // once per host), then grouped by list in that order.
   const filtered = useMemo(() => (st ? filterHosts(st.hosts, st.inventories, query) : []), [st, query]);
-  const connectedTitles = new Set<string | undefined>([...tabs.filter((t) => !t.closed).map((t) => t.hostKey), ...liveKeys]);
-  const profilesShown = (st?.profiles ?? []).filter(
-    (p) => !query || `${p.name} ${p.address} ${p.username}`.toLowerCase().includes(query.toLowerCase()),
-  );
-  const renderProfile = (p: Profile, key = p.id) => (
-    <div
-      key={key}
-      className="host"
-      onClick={() => connectProfile(p)}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        setMenu({ x: e.clientX, y: e.clientY, profile: p });
-      }}
-      title={`${p.username ? `${p.username}@` : ""}${p.address}:${p.port}`}
-    >
-      <span className={`dot ${connectedTitles.has(`p:${p.id}`) ? "connected" : "never"}`} />
-      <span className="host-text">
-        <span className="host-name">{p.name}</span>
-        <span className="host-sub mono">
-          {p.address}
-          {p.port !== 22 ? `:${p.port}` : ""}
-        </span>
-      </span>
-    </div>
-  );
-
-  const renderHost = (h: Host, key = h.id) => {
-    const badge = hostBadge(h, connectedTitles.has(h.id));
-    const name = h.label ?? h.entry_title ?? h.hostname;
-    const addr = `${h.address}${h.port !== 22 ? `:${h.port}` : ""}`;
-    return (
-      <div
-        key={key}
-        className="host"
-        onClick={() => connectHost(h)}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setMenu({ x: e.clientX, y: e.clientY, host: h });
-        }}
-        title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in the source file (review in Settings > Source files)" : ""}`}
-      >
-        <span className={`dot ${badge}`} />
-        {name ? (
-          <span className="host-text">
-            <span className="host-name">{name}</span>
-            <span className="host-sub mono">{addr}</span>
-          </span>
-        ) : (
-          <span className="mono">{addr}</span>
-        )}
-      </div>
-    );
-  };
-
+  const hostsByList = useMemo(() => {
+    const m = new Map<string, Host[]>();
+    for (const h of sortByAddress(filtered, (x) => x.address))
+      for (const id of h.inventory_ids) {
+        const l = m.get(id);
+        if (l) l.push(h);
+        else m.set(id, [h]);
+      }
+    return m;
+  }, [filtered]);
+  // Manual connections by list ("" = Manual connections: no list, or a list that no longer exists).
+  const profilesByList = useMemo(() => {
+    const q = query.toLowerCase();
+    const lists = new Set(st?.inventories.map((i) => i.id));
+    const m = new Map<string, Profile[]>();
+    for (const p of st?.profiles ?? []) {
+      if (q && !`${p.name} ${p.address} ${p.username}`.toLowerCase().includes(q)) continue;
+      const k = p.list_id && lists.has(p.list_id) ? p.list_id : "";
+      const l = m.get(k);
+      if (l) l.push(p);
+      else m.set(k, [p]);
+    }
+    return m;
+  }, [st, query]);
   // Recently connected (no search active), most recent first.
-  const recentItems = (st?.recent ?? [])
-    .slice(0, 5)
-    .map((r) => (r.startsWith("p:") ? st?.profiles.find((p) => `p:${p.id}` === r) : st?.hosts.find((h) => h.id === r)))
-    .filter((x): x is Host | Profile => !!x);
+  const recentItems = useMemo(() => {
+    if (!st) return [];
+    const hosts = new Map(st.hosts.map((h) => [h.id, h]));
+    const profiles = new Map(st.profiles.map((p) => [`p:${p.id}`, p]));
+    return st.recent
+      .slice(0, 5)
+      .map((r) => (r.startsWith("p:") ? profiles.get(r) : hosts.get(r)))
+      .filter((x): x is Host | Profile => !!x);
+  }, [st]);
+  // Hosts / manual connections with an open session (tabs here, or windows): only a change of the
+  // set itself re-renders the list (not reordering tabs).
+  const connectedKey = [...new Set([...tabs.filter((t) => !t.closed && t.hostKey).map((t) => t.hostKey!), ...liveKeys])].sort().join("\n");
+  const connected = useMemo(() => new Set(connectedKey ? connectedKey.split("\n") : []), [connectedKey]);
+  // Stable handlers for the (memoized) list rows: they call the latest functions.
+  const rowActions = useRef({ connectHost, connectProfile, toggleGroup });
+  rowActions.current = { connectHost, connectProfile, toggleGroup };
+  const onHostClick = useCallback((h: Host) => rowActions.current.connectHost(h), []);
+  const onProfileClick = useCallback((p: Profile) => rowActions.current.connectProfile(p), []);
+  const onToggleGroup = useCallback((id: string) => rowActions.current.toggleGroup(id), []);
+  const onRowMenu = useCallback((e: React.MouseEvent, target: { host?: Host; profile?: Profile }) => {
+    e.preventDefault();
+    setMenu({ x: e.clientX, y: e.clientY, ...target });
+  }, []);
+  // Terminals: Ctrl+PageUp/PageDown are kept from the server only when they switch tabs here.
+  const tabKeys = useCallback(() => tabsRef.current.length > 1 && !document.querySelector(".modal-backdrop"), []);
+  const termError = useCallback((m: string) => toast("error", m), [toast]);
 
   // Same host open twice: "web01 (1)", "web01 (2)"... Each tab keeps its number: with 1 2 3 4
   // open, closing 3 leaves 1 2 4 (the next one opened gets 3).
@@ -568,45 +558,19 @@ export default function MainView() {
     <div className={"layout" + (dragging ? " dragging" : "") + (windowMode ? " sidebar-only" : "")}>
       <aside className="sidebar" style={windowMode ? undefined : { width: sideWidth }}>
         <input className="search" placeholder={t("main.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
-        <div className="tree">
-          {!query && recentItems.length > 0 && (
-            <div className="group">
-              <div className="group-head" onClick={() => toggleGroup("__recent")}>
-                <span className="caret">{collapsed.__recent ? "▸" : "▾"}</span> <b>{t("main.recent")}</b>
-              </div>
-              {!collapsed.__recent &&
-                recentItems.map((x) => ("inventory_ids" in x ? renderHost(x as Host, `r:${x.id}`) : renderProfile(x as Profile, `r:${x.id}`)))}
-            </div>
-          )}
-          {st.contexts.map((ctx) => {
-            const invs = st.inventories.filter((i) => i.context_id === ctx.id);
-            if (!invs.length) return null;
-            return invs.map((inv) => {
-              const hosts = filtered.filter((h) => h.inventory_ids.includes(inv.id)).sort((a, b) => compareAddress(a.address, b.address));
-              const listProfiles = profilesShown.filter((p) => p.list_id === inv.id);
-              if (query && !hosts.length && !listProfiles.length) return null;
-              const c = collapsed[inv.id];
-              return (
-                <div key={inv.id} className="group">
-                  <div className="group-head" onClick={() => toggleGroup(inv.id)} title={inv.sources.join(", ")}>
-                    <span className="caret">{c ? "▸" : "▾"}</span> <b>{inv.name}</b>
-                    {st.contexts.length > 1 && <span className="muted small"> · {ctx.name}</span>}
-                  </div>
-                  {!c && hosts.map((h) => renderHost(h))}
-                  {!c && listProfiles.map((p) => renderProfile(p))}
-                </div>
-              );
-            });
-          })}
-          <div className="group">
-            <div className="group-head" onClick={() => toggleGroup("__manual")}>
-              <span className="caret">{collapsed.__manual ? "▸" : "▾"}</span> <b>{t("main.manual")}</b>
-            </div>
-            {!collapsed.__manual &&
-              profilesShown.filter((p) => !p.list_id || !st.inventories.some((i) => i.id === p.list_id)).map((p) => renderProfile(p))}
-          </div>
-          {!st.hosts.length && !st.profiles.length && <p className="muted small pad">{t("main.empty")}</p>}
-        </div>
+        <HostTree
+          st={st}
+          query={query}
+          hostsByList={hostsByList}
+          profilesByList={profilesByList}
+          recentItems={recentItems}
+          collapsed={collapsed}
+          connected={connected}
+          onToggle={onToggleGroup}
+          onHost={onHostClick}
+          onProfile={onProfileClick}
+          onMenu={onRowMenu}
+        />
         <div className="side-actions">
           <button className="icon-btn" title="Add a manual connection" aria-label={t("main.add")} onClick={() => openDialog("profile", "new")}>
             <IconPlus />
@@ -724,14 +688,18 @@ export default function MainView() {
               <div className="muted">{t("main.noTabs")}</div>
             </div>
           )}
-          {tabs.map((tab) => (
-            <TerminalView
-              key={tab.sessionId}
-              sessionId={tab.sessionId}
-              visible={tab.sessionId === active}
-              onClosed={() => setTabs((ts) => ts.map((x) => (x.sessionId === tab.sessionId ? { ...x, closed: true } : x)))}
-            />
-          ))}
+          <Suspense fallback={null}>
+            {tabs.map((tab) => (
+              <TerminalView
+                key={tab.sessionId}
+                sessionId={tab.sessionId}
+                visible={tab.sessionId === active}
+                tabKeys={tabKeys}
+                onError={termError}
+                onClosed={() => setTabs((ts) => ts.map((x) => (x.sessionId === tab.sessionId ? { ...x, closed: true } : x)))}
+              />
+            ))}
+          </Suspense>
         </div>
       </main>
       )}
@@ -871,8 +839,118 @@ export default function MainView() {
           }}
         />
       )}
-      <Toasts toasts={toasts} dismiss={(id) => setToasts((x) => x.filter((y) => y.id !== id))} />
+      <Toasts toasts={toasts} dismiss={dismiss} />
       {dragging && <div className="drop-hint">Drop text files to import hosts</div>}
     </div>
   );
 }
+
+const NO_HOSTS: Host[] = [];
+const NO_PROFILES: Profile[] = [];
+type RowMenu = (e: React.MouseEvent, target: { host?: Host; profile?: Profile }) => void;
+
+/** The sidebar list (memoized: it re-renders only when its data changes). */
+const HostTree = memo(function HostTree(props: {
+  st: StateView;
+  query: string;
+  hostsByList: Map<string, Host[]>;
+  profilesByList: Map<string, Profile[]>;
+  recentItems: (Host | Profile)[];
+  collapsed: Record<string, boolean>;
+  connected: Set<string>;
+  onToggle: (id: string) => void;
+  onHost: (h: Host) => void;
+  onProfile: (p: Profile) => void;
+  onMenu: RowMenu;
+}) {
+  const { st, query, collapsed, connected } = props;
+  const hostRow = (h: Host, key = h.id) => <HostRow key={key} h={h} badge={hostBadge(h, connected.has(h.id))} onClick={props.onHost} onMenu={props.onMenu} />;
+  const profileRow = (p: Profile, key = p.id) => (
+    <ProfileRow key={key} p={p} connected={connected.has(`p:${p.id}`)} onClick={props.onProfile} onMenu={props.onMenu} />
+  );
+  return (
+    <div className="tree">
+      {!query && props.recentItems.length > 0 && (
+        <div className="group">
+          <div className="group-head" onClick={() => props.onToggle("__recent")}>
+            <span className="caret">{collapsed.__recent ? "▸" : "▾"}</span> <b>{t("main.recent")}</b>
+          </div>
+          {!collapsed.__recent &&
+            props.recentItems.map((x) => ("inventory_ids" in x ? hostRow(x as Host, `r:${x.id}`) : profileRow(x as Profile, `r:${x.id}`)))}
+        </div>
+      )}
+      {st.contexts.map((ctx) =>
+        st.inventories
+          .filter((i) => i.context_id === ctx.id)
+          .map((inv) => {
+            const hosts = props.hostsByList.get(inv.id) ?? NO_HOSTS;
+            const listProfiles = props.profilesByList.get(inv.id) ?? NO_PROFILES;
+            if (query && !hosts.length && !listProfiles.length) return null;
+            const c = collapsed[inv.id];
+            return (
+              <div key={inv.id} className="group">
+                <div className="group-head" onClick={() => props.onToggle(inv.id)} title={inv.sources.join(", ")}>
+                  <span className="caret">{c ? "▸" : "▾"}</span> <b>{inv.name}</b>
+                  {st.contexts.length > 1 && <span className="muted small"> · {ctx.name}</span>}
+                </div>
+                {!c && hosts.map((h) => hostRow(h))}
+                {!c && listProfiles.map((p) => profileRow(p))}
+              </div>
+            );
+          }),
+      )}
+      <div className="group">
+        <div className="group-head" onClick={() => props.onToggle("__manual")}>
+          <span className="caret">{collapsed.__manual ? "▸" : "▾"}</span> <b>{t("main.manual")}</b>
+        </div>
+        {!collapsed.__manual && (props.profilesByList.get("") ?? NO_PROFILES).map((p) => profileRow(p))}
+      </div>
+      {!st.hosts.length && !st.profiles.length && <p className="muted small pad">{t("main.empty")}</p>}
+    </div>
+  );
+});
+
+const HostRow = memo(function HostRow(props: { h: Host; badge: HostBadge; onClick: (h: Host) => void; onMenu: RowMenu }) {
+  const { h } = props;
+  const name = h.label ?? h.entry_title ?? h.hostname;
+  const addr = `${h.address}${h.port !== 22 ? `:${h.port}` : ""}`;
+  return (
+    <div
+      className="host"
+      onClick={() => props.onClick(h)}
+      onContextMenu={(e) => props.onMenu(e, { host: h })}
+      title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in the source file (review in Settings > Source files)" : ""}`}
+    >
+      <span className={`dot ${props.badge}`} />
+      {name ? (
+        <span className="host-text">
+          <span className="host-name">{name}</span>
+          <span className="host-sub mono">{addr}</span>
+        </span>
+      ) : (
+        <span className="mono">{addr}</span>
+      )}
+    </div>
+  );
+});
+
+const ProfileRow = memo(function ProfileRow(props: { p: Profile; connected: boolean; onClick: (p: Profile) => void; onMenu: RowMenu }) {
+  const { p } = props;
+  return (
+    <div
+      className="host"
+      onClick={() => props.onClick(p)}
+      onContextMenu={(e) => props.onMenu(e, { profile: p })}
+      title={`${p.username ? `${p.username}@` : ""}${p.address}:${p.port}`}
+    >
+      <span className={`dot ${props.connected ? "connected" : "never"}`} />
+      <span className="host-text">
+        <span className="host-name">{p.name}</span>
+        <span className="host-sub mono">
+          {p.address}
+          {p.port !== 22 ? `:${p.port}` : ""}
+        </span>
+      </span>
+    </div>
+  );
+});

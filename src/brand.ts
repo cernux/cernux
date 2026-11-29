@@ -79,7 +79,7 @@ function rgb(hex: string): [number, number, number] {
 }
 
 /** Hue in degrees (0-360). */
-export function hue(hex: string): number {
+function hue(hex: string): number {
   const [r, g, b] = rgb(hex).map((v) => v / 255);
   const max = Math.max(r, g, b);
   const d = max - Math.min(r, g, b);
@@ -125,7 +125,7 @@ export function logoPalette(c: ThemeColors): LogoPalette {
 
 /** Thinnest stroke, in CSS pixels, when the mark is drawn small (same rule as the native icons,
  * brand.rs MIN_STROKE_PX): only stroke weights grow, never the geometry. */
-export const MIN_STROKE_PX = 1.25;
+const MIN_STROKE_PX = 1.25;
 
 /** Stroke width (in canvas units) for a mark whose `canvas`-unit canvas is drawn `px` wide. */
 export function opticalStroke(official: number, canvas: number, px: number): number {

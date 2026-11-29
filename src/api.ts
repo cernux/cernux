@@ -34,8 +34,9 @@ export function errorMessage(e: unknown): string {
   return String(e);
 }
 
-export function isLockedError(e: unknown): boolean {
-  return !!e && typeof e === "object" && (e as AppErrorT).kind === "locked";
+/** The backend's error kind ("invalid", "not_found", "locked"...), or null. */
+export function errorKind(e: unknown): string | null {
+  return e && typeof e === "object" && typeof (e as AppErrorT).kind === "string" ? (e as AppErrorT).kind : null;
 }
 
 export const api = {
@@ -174,6 +175,10 @@ export const api = {
     return invoke<void>("session_attach", { sessionId, onEvent: ch });
   },
   sessionInput: (sessionId: string, data: string) => invoke<void>("session_input", { sessionId, data }),
+  dialogTakePaths: () => invoke<string[]>("dialog_take_paths"),
+  sourcesReportsTake: () => invoke<SyncReport[]>("sources_reports_take"),
+  /** Flow control: `bytes` of live output (the `n` of data events) were processed by the terminal. */
+  sessionAck: (sessionId: string, bytes: number) => invoke<void>("session_ack", { sessionId, bytes }),
   sessionResize: (sessionId: string, cols: number, rows: number) => invoke<void>("session_resize", { sessionId, cols, rows }),
   sessionClose: (sessionId: string) => invoke<void>("session_close", { sessionId }),
   sessionList: () => invoke<SessionInfo[]>("session_list"),

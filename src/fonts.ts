@@ -100,7 +100,7 @@ export const TERM_FONTS: TermFontDef[] = [
 
 const SYSTEM_STACK = '"DejaVu Sans Mono", Menlo, Consolas, "Liberation Mono", monospace';
 
-export function termFontDef(id: string): TermFontDef {
+function termFontDef(id: string): TermFontDef {
   return TERM_FONTS.find((f) => f.id === id) ?? TERM_FONTS[0];
 }
 
@@ -112,7 +112,9 @@ export function termFontStack(id: string): string {
 }
 
 let registered = false;
-function register() {
+/** Make the bundled fonts known to this window (nothing is downloaded until a font is used:
+ * terminals, the .mono text, the font preview in Settings). */
+export function registerTermFonts() {
   if (registered || typeof FontFace === "undefined") return;
   registered = true;
   for (const f of FACES) {
@@ -130,7 +132,7 @@ const SAMPLE = "aÃç─│╭█⠋";
  * cells once, with whatever font is available at that moment. Never rejects.
  */
 export async function loadTermFont(id: string): Promise<void> {
-  register();
+  registerTermFonts();
   const f = termFontDef(id);
   if (!f.family) return;
   const families = f.family === "Cascadia Mono" ? [f.family] : [f.family, "Cascadia Mono"];

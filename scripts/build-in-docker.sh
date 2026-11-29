@@ -26,15 +26,26 @@ if [ "${NO_BUMP:-0}" != 1 ]; then
 fi
 OWNER="$(stat -c %u "$ROOT"):$(stat -c %g "$ROOT")"
 mkdir -p "$ROOT/.cache/home" "$ROOT/.cache/cargo"
+# npm ci --ignore-scripts: no dependency needs an install script on Linux (only fsevents, macOS,
+# has one). `-- -- --locked`: npm consumes the first `--`, tauri passes what follows the second
+# one to cargo build, which then refuses to change Cargo.lock.
 case "$TARGET" in
-  linux)   IMAGE=ssh-client-build:local; CMD="npm ci && npm run tauri build" ;;
-  windows) IMAGE=ssh-client-build-win:local; CMD="npm ci && npm run tauri build -- --runner cargo-xwin --target x86_64-pc-windows-msvc" ;;
+  linux)   IMAGE=ssh-client-build:local; CMD="npm ci --ignore-scripts && npm run tauri build -- -- --locked" ;;
+  windows) IMAGE=ssh-client-build-win:local; CMD="npm ci --ignore-scripts && npm run tauri build -- --runner cargo-xwin --target x86_64-pc-windows-msvc -- --locked" ;;
   *) echo "usage: $0 linux|windows" >&2; exit 2 ;;
 esac
-docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" -w /work \
+# --network host: this host has no bridge network (npm and cargo download into .cache/).
+# The repository is mounted read-write for the build outputs, but .git and scripts/ are
+# re-mounted read-only on top, so a malicious build.rs or npm script cannot plant git hooks or
+# rewrite the scripts that run on the host (bump-version.sh runs on the host, before this).
+# The project's cargo bin directory comes LAST in PATH: a binary dropped there by a build cannot
+# shadow cargo, rustc, node or cargo-xwin.
+RO_MOUNTS=(-v "$ROOT/scripts:/work/scripts:ro")
+if [ -e "$ROOT/.git" ]; then RO_MOUNTS+=(-v "$ROOT/.git:/work/.git:ro"); fi
+docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" "${RO_MOUNTS[@]}" -w /work \
   -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo -e npm_config_cache=/work/.cache/npm \
   -e XWIN_CACHE_DIR=/work/.cache/xwin -e APPIMAGE_EXTRACT_AND_RUN=1 \
-  -e PATH=/work/.cache/cargo/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  -e PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/work/.cache/cargo/bin \
   "$IMAGE" bash -c "$CMD"
 # Drop stale copies of this crate and packages of older versions (dependencies are kept).
 [ -n "${NO_PRUNE:-}" ] || "$ROOT/scripts/prune-build-cache.sh" || true

@@ -7,16 +7,18 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# Versions are only ever plain X.Y.Z (digits and dots): they are interpolated into sed scripts.
+is_version() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 CUR="$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' src-tauri/Cargo.toml | head -1)"
-[ -n "$CUR" ] || { echo "cannot read current version" >&2; exit 1; }
+is_version "$CUR" || { echo "cannot read current version" >&2; exit 1; }
 IFS=. read -r MA MI PA <<<"$CUR"
 case "${1:-patch}" in
-  patch) NEW="$MA.$MI.$((PA + 1))" ;;
-  minor) NEW="$MA.$((MI + 1)).0" ;;
-  major) NEW="$((MA + 1)).0.0" ;;
-  [0-9]*.[0-9]*.[0-9]*) NEW="$1" ;;
-  *) echo "usage: $0 [patch|minor|major|X.Y.Z]" >&2; exit 2 ;;
+  patch) NEW="$MA.$MI.$((10#$PA + 1))" ;;
+  minor) NEW="$MA.$((10#$MI + 1)).0" ;;
+  major) NEW="$((10#$MA + 1)).0.0" ;;
+  *) NEW="$1" ;;
 esac
+is_version "$NEW" || { echo "usage: $0 [patch|minor|major|X.Y.Z]" >&2; exit 2; }
 # Cargo.toml: first `version =` line ([package]).
 sed -i "0,/^version = \"$CUR\"\$/s//version = \"$NEW\"/" src-tauri/Cargo.toml
 # Cargo.lock: the entry of this package.

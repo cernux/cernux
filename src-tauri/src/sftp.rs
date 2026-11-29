@@ -114,6 +114,13 @@ impl SftpManager {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
+        // Give them a moment to stop and remove their partial copy (needs the session).
+        for _ in 0..40 {
+            if !self.transfers().values().any(|(s, _)| s == id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let c = self.map().remove(id);
         if let Some(c) = c {
             let _ = c.sftp.close().await;
@@ -170,8 +177,12 @@ pub fn safe_local_name(name: &str) -> bool {
             return false;
         }
         let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-        let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
-            || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+        // COM0-9 / LPT0-9, also with superscript digits (Windows treats COM¹ as COM1).
+        let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|r| {
+            let mut c = r.chars();
+            matches!((c.next(), c.next()), (Some(d), None) if d.is_ascii_digit() || matches!(d, '¹' | '²' | '³'))
+        });
+        let reserved = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) || port;
         if reserved {
             return false;
         }
@@ -275,7 +286,11 @@ struct Progress<'a> {
     done: u64,
     files: usize,
     last: Instant,
+    /// Skipped items (only the first SKIP_SHOWN are reported one by one).
+    skipped: usize,
 }
+
+const SKIP_SHOWN: usize = 50;
 
 impl Progress<'_> {
     fn cancelled(&self) -> bool {
@@ -287,6 +302,14 @@ impl Progress<'_> {
             Err(AppError::Other(CANCELLED.into()))
         } else {
             Ok(())
+        }
+    }
+
+    /// Report a skipped item (a folder with thousands of unsafe names must not flood the window).
+    fn skip(&mut self, name: String, reason: &str) {
+        self.skipped += 1;
+        if self.skipped <= SKIP_SHOWN {
+            let _ = self.ch.send(TransferEvent::Skipped { name, reason: reason.into() });
         }
     }
 
@@ -304,6 +327,60 @@ const CHUNK: usize = 128 * 1024;
 /// Local folders reached through a symbolic link are not followed (avoids cycles).
 fn is_linked_dir(p: &Path) -> bool {
     std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false) && p.is_dir()
+}
+
+/// Temporary name next to the destination: the destination is only replaced once the copy is
+/// complete (a cancelled or failed transfer never destroys an existing file).
+fn part_name(name: &str) -> String {
+    format!(".{name}.cernux-part-{}", hex::encode(crate::vault::rand_bytes::<4>()))
+}
+
+/// Rename that never replaces an existing item (except a case-only rename of the same file on
+/// a case-insensitive file system).
+pub fn rename_no_replace(a: &Path, b: &Path) -> std::io::Result<()> {
+    let exists = std::io::Error::new(std::io::ErrorKind::AlreadyExists, "already exists");
+    if std::fs::symlink_metadata(b).is_ok() {
+        return if same_file(a, b) { std::fs::rename(a, b) } else { Err(exists) };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let (ca, cb) = (std::ffi::CString::new(a.as_os_str().as_bytes())?, std::ffi::CString::new(b.as_os_str().as_bytes())?);
+        // SAFETY: valid NUL-terminated paths; AT_FDCWD resolves them like rename(2).
+        let r = unsafe { libc::renameat2(libc::AT_FDCWD, ca.as_ptr(), libc::AT_FDCWD, cb.as_ptr(), libc::RENAME_NOREPLACE) };
+        if r == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        // File systems without RENAME_NOREPLACE: fall back to the check above.
+        if !matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOSYS)) {
+            return Err(e);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (wa, wb) = (wide(a), wide(b));
+        // SAFETY: NUL-terminated wide strings; flags 0 = fail if the destination exists.
+        return if unsafe { MoveFileExW(wa.as_ptr(), wb.as_ptr(), 0) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    }
+    #[allow(unreachable_code)]
+    std::fs::rename(a, b)
+}
+
+/// Both paths name the same file (e.g. "a.txt" and "A.txt" on a case-insensitive file system).
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)), (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    }
 }
 
 fn local_size(p: &Path) -> u64 {
@@ -326,14 +403,19 @@ pub async fn upload(
     ch: &Channel<TransferEvent>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> AppResult<()> {
-    let total = locals.iter().map(|l| local_size(Path::new(l))).sum();
-    let mut prog = Progress { ch, cancel, total, done: 0, files: 0, last: Instant::now() };
+    // Walking big local trees is blocking file-system work.
+    let l2 = locals.clone();
+    let total = tokio::task::spawn_blocking(move || l2.iter().map(|l| local_size(Path::new(l))).sum()).await.unwrap_or(0);
+    let mut prog = Progress { ch, cancel, total, done: 0, files: 0, last: Instant::now(), skipped: 0 };
     let r = upload_all(c, locals, remote_dir, overwrite, &mut prog).await;
     finish(r, &prog)
 }
 
 /// Last event of a transfer: finished, cancelled or failed (the error is returned too).
 fn finish(r: AppResult<()>, prog: &Progress<'_>) -> AppResult<()> {
+    if prog.skipped > SKIP_SHOWN {
+        let _ = prog.ch.send(TransferEvent::Skipped { name: format!("... and {} more", prog.skipped - SKIP_SHOWN), reason: "skipped".into() });
+    }
     match r {
         Ok(()) => {
             let _ = prog.ch.send(TransferEvent::Finished { files: prog.files, bytes: prog.done });
@@ -372,16 +454,18 @@ fn upload_one<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + 'a>> {
     Box::pin(async move {
         prog.check()?;
-        let meta = std::fs::metadata(src).map_err(|_| AppError::invalid(format!("Cannot read {}", src.display())))?;
-        if meta.is_dir() && is_linked_dir(src) {
-            let _ = prog.ch.send(TransferEvent::Skipped { name: src.display().to_string(), reason: "linked folder (not followed)".into() });
+        let meta = tokio::fs::metadata(src).await.map_err(|_| AppError::invalid(format!("Cannot read {}", src.display())))?;
+        let linked = tokio::fs::symlink_metadata(src).await.map(|m| m.file_type().is_symlink()).unwrap_or(false);
+        if meta.is_dir() && linked {
+            prog.skip(src.display().to_string(), "linked folder (not followed)");
             return Ok(());
         }
         if meta.is_dir() {
             if !c.sftp.try_exists(dst).await.unwrap_or(false) {
                 c.sftp.create_dir(dst).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
             }
-            for e in std::fs::read_dir(src).map_err(|_| AppError::invalid(format!("Cannot open {}", src.display())))?.flatten() {
+            let mut rd = tokio::fs::read_dir(src).await.map_err(|_| AppError::invalid(format!("Cannot open {}", src.display())))?;
+            while let Ok(Some(e)) = rd.next_entry().await {
                 let name = e.file_name().to_string_lossy().to_string();
                 if safe_name(&name) {
                     upload_one(c, &e.path(), &remote_join(dst, &name), overwrite, prog).await?;
@@ -389,29 +473,52 @@ fn upload_one<'a>(
             }
             return Ok(());
         }
-        if !overwrite && c.sftp.try_exists(dst).await.unwrap_or(false) {
-            let _ = prog.ch.send(TransferEvent::Skipped { name: dst.to_string(), reason: "already exists".into() });
+        let existing = c.sftp.symlink_metadata(dst).await.ok();
+        if !overwrite && existing.is_some() {
+            prog.skip(dst.to_string(), "already exists");
             return Ok(());
         }
         let mut f = tokio::fs::File::open(src).await.map_err(|_| AppError::invalid(format!("Cannot read {}", src.display())))?;
-        let mut out = c.sftp.create(dst).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
+        // Upload to a temporary name in the same folder, then rename over the destination.
+        let (dir, name) = dst.rsplit_once('/').unwrap_or(("", dst));
+        let tmp = if dir.is_empty() { part_name(name) } else { format!("{dir}/{}", part_name(name)) };
+        let mut out = c.sftp.create(tmp.as_str()).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
         let mut buf = vec![0u8; CHUNK];
-        loop {
-            if prog.cancelled() {
-                // Never leave a half-copied file behind.
-                let _ = out.shutdown().await;
-                drop(out);
-                let _ = c.sftp.remove_file(dst).await;
-                return Err(AppError::Other(CANCELLED.into()));
+        let copied: AppResult<()> = async {
+            loop {
+                prog.check()?;
+                let n = f.read(&mut buf).await.map_err(|_| AppError::Other(format!("Read error: {}", src.display())))?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n]).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
+                prog.tick(dst, n as u64, false);
             }
-            let n = f.read(&mut buf).await.map_err(|_| AppError::Other(format!("Read error: {}", src.display())))?;
-            if n == 0 {
-                break;
+            out.shutdown().await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
+            // Keep the permissions of the file being replaced (e.g. an executable script).
+            if let Some(perm) = existing.as_ref().filter(|m| !m.file_type().is_symlink()).and_then(|m| m.permissions) {
+                let attrs = russh_sftp::protocol::FileAttributes { permissions: Some(perm), ..Default::default() };
+                let _ = c.sftp.set_metadata(tmp.as_str(), attrs).await;
             }
-            out.write_all(&buf[..n]).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
-            prog.tick(dst, n as u64, false);
+            // Replace: atomic where the server supports posix-rename; otherwise remove + rename
+            // (the old file is only removed once the new one is complete). No overwrite: plain
+            // SFTP rename fails if the name appeared meanwhile.
+            let renamed = if overwrite { c.sftp.posix_rename(tmp.as_str(), dst).await.unwrap_or(false) } else { false };
+            if !renamed {
+                if overwrite && existing.is_some() {
+                    let _ = c.sftp.remove_file(dst).await;
+                }
+                c.sftp.rename(tmp.as_str(), dst).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
+            }
+            Ok(())
         }
-        out.shutdown().await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
+        .await;
+        if let Err(e) = copied {
+            // Cancelled or failed: never leave a half-copied file behind.
+            drop(out);
+            let _ = c.sftp.remove_file(tmp.as_str()).await;
+            return Err(e);
+        }
         prog.files += 1;
         prog.tick(dst, 0, true);
         Ok(())
@@ -427,7 +534,7 @@ pub async fn download(
     ch: &Channel<TransferEvent>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> AppResult<()> {
-    let mut prog = Progress { ch, cancel, total: 0, done: 0, files: 0, last: Instant::now() };
+    let mut prog = Progress { ch, cancel, total: 0, done: 0, files: 0, last: Instant::now(), skipped: 0 };
     let r = download_all(c, remotes, local_dir, overwrite, &mut prog).await;
     finish(r, &prog)
 }
@@ -463,16 +570,26 @@ fn download_one<'a>(
         let ft = meta.file_type();
         if ft.is_symlink() {
             // Never follow remote links (they could point anywhere on the server).
-            let _ = prog.ch.send(TransferEvent::Skipped { name: src.to_string(), reason: "symbolic link (not followed)".into() });
+            prog.skip(src.to_string(), "symbolic link (not followed)");
+            return Ok(());
+        }
+        // Never write through a local link either (it could point outside the chosen folder).
+        let local = tokio::fs::symlink_metadata(dst).await.ok();
+        if local.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+            prog.skip(dst.display().to_string(), "local symbolic link (not followed)");
             return Ok(());
         }
         if ft.is_dir() {
-            std::fs::create_dir_all(dst).map_err(|_| AppError::Other(format!("Cannot create {}", dst.display())))?;
+            match &local {
+                Some(m) if m.is_dir() => {} // merge into the existing folder
+                Some(_) => return Err(AppError::Other(format!("{} exists and is not a folder.", dst.display()))),
+                None => tokio::fs::create_dir(dst).await.map_err(|_| AppError::Other(format!("Cannot create {}", dst.display())))?,
+            }
             let rd = c.sftp.read_dir(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
             for e in rd {
                 let name = e.file_name().to_string();
                 if !safe_local_name(&name) {
-                    let _ = prog.ch.send(TransferEvent::Skipped { name, reason: "unsafe name".into() });
+                    prog.skip(name, "unsafe name");
                     continue;
                 }
                 if !e.file_type().is_dir() {
@@ -482,28 +599,56 @@ fn download_one<'a>(
             }
             return Ok(());
         }
-        if !overwrite && dst.exists() {
-            let _ = prog.ch.send(TransferEvent::Skipped { name: dst.display().to_string(), reason: "already exists".into() });
+        if !overwrite && local.is_some() {
+            prog.skip(dst.display().to_string(), "already exists");
             return Ok(());
         }
-        let mut f = c.sftp.open(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
-        let mut out = tokio::fs::File::create(dst).await.map_err(|_| AppError::Other(format!("Cannot write {}", dst.display())))?;
-        let mut buf = vec![0u8; CHUNK];
-        loop {
-            if prog.cancelled() {
-                // Never leave a half-copied file behind.
-                drop(out);
-                let _ = tokio::fs::remove_file(dst).await;
-                return Err(AppError::Other(CANCELLED.into()));
-            }
-            let n = f.read(&mut buf).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n]).await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
-            prog.tick(src, n as u64, false);
+        if local.as_ref().is_some_and(|m| m.is_dir()) {
+            return Err(AppError::Other(format!("{} is a folder.", dst.display())));
         }
-        out.flush().await.ok();
+        let mut f = c.sftp.open(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
+        // Write to a new temporary file next to the destination (create_new: never opens an
+        // existing file or link), then rename it into place once complete.
+        let name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let tmp = dst.with_file_name(part_name(&name));
+        let mut out = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .await
+            .map_err(|_| AppError::Other(format!("Cannot write {}", dst.display())))?;
+        let mut buf = vec![0u8; CHUNK];
+        let copied: AppResult<()> = async {
+            loop {
+                prog.check()?;
+                let n = f.read(&mut buf).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n]).await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
+                prog.tick(src, n as u64, false);
+            }
+            out.flush().await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
+            out.sync_all().await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
+            Ok(())
+        }
+        .await;
+        drop(out);
+        let placed = match copied {
+            Ok(()) => {
+                let (t, d) = (tmp.clone(), dst.to_path_buf());
+                tokio::task::spawn_blocking(move || if overwrite { std::fs::rename(&t, &d) } else { rename_no_replace(&t, &d) })
+                    .await
+                    .unwrap_or_else(|_| Err(std::io::Error::other("internal error")))
+                    .map_err(|e| AppError::Other(format!("{}: {e}", dst.display())))
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = placed {
+            // Cancelled or failed: the destination is untouched; drop the partial copy.
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e);
+        }
         prog.files += 1;
         prog.tick(src, 0, true);
         Ok(())
@@ -571,7 +716,7 @@ mod tests {
 
     #[test]
     fn local_names_from_server_are_windows_safe() {
-        for bad in ["a:b", "file.txt:stream", ".. ", "x.", "x ", "CON", "nul.txt", "com1", "LPT9.log", "a|b", "q?", "a\nb", "a*"] {
+        for bad in ["a:b", "file.txt:stream", ".. ", "x.", "x ", "CON", "nul.txt", "com1", "LPT9.log", "a|b", "q?", "a\nb", "a*", "COM¹", "lpt³.txt", "CONIN$", "conout$.log"] {
             assert!(!safe_local_name(bad), "{bad:?}");
         }
         for ok in ["report.txt", "COM10", "console.log", ".bashrc", "a b"] {
@@ -607,4 +752,23 @@ mod tests {
         let names: Vec<_> = l.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["zdir", "b.txt"]);
     }
+
+    #[test]
+    fn local_rename_never_replaces_another_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a.txt"), d.path().join("A.txt"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "B").unwrap();
+        let same = same_file(&a, &b); // case-insensitive file system: one file
+        let r = rename_no_replace(&a, &b);
+        if same {
+            assert!(r.is_ok());
+        } else {
+            assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read_to_string(&b).unwrap(), "B", "other file replaced");
+            rename_no_replace(&a, &d.path().join("c.txt")).unwrap();
+            assert!(!a.exists());
+        }
+    }
+
 }

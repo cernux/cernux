@@ -2,6 +2,79 @@
 
 ## Unreleased
 
+## 0.1.40 — 2026-11-29
+* Terminal search no longer copies the match to the clipboard when the terminal was clicked just
+  before opening it (found by the GUI tests of 0.1.39; no 0.1.39 installer was handed out).
+
+## 0.1.39 — 2026-11-29
+Full security, bug and performance audit; everything found was fixed (D36).
+
+**Security and passwords**
+* Restoring a backup *without credentials* no longer deletes the passwords saved in Cernux, and
+  never attaches the current Bitwarden API key / master password to a different server or `bw`
+  program named in the backup.
+* Stored credentials stay with what they belong to: changing a Bitwarden server, CA certificate
+  setting or `bw` executable (or a KeePass socket) forgets the API key, remembered master
+  password or pairing (the editor says so before saving); changing a connection's address, port
+  or user — or switching it to an auth that never sends a password — forgets its saved password.
+  A password typed in the editor is only saved when the chosen auth uses it.
+* A server can no longer keep Cernux unlocked: terminal input does not count as activity (the
+  terminal answers some server queries by itself); real keys and clicks do.
+* sudo: your keys are held back while Cernux answers the sudo prompt (Ctrl+C still cancels), and
+  the password is only sent if that prompt is still waiting — never typed into the shell after a
+  cancel or timeout.
+* Re-attaching a terminal no longer re-sends the terminal's answers to old queries in the
+  scrollback (they could reach the program now running, e.g. vim).
+* Bitwarden: plain `http://` only for real loopback addresses (`127.x.example` was accepted); the
+  remembered master password is only forgotten when Bitwarden rejects it (not when offline);
+  Windows: `bw` runs in its private folder and the whole process tree is ended on timeout.
+* Locking stops password managers at once (no new unlock from work still running), waits for
+  them in parallel and can no longer hang on a stalled server; lock and unlock can no longer
+  interleave.
+* KeePassXC: the process behind the socket / named pipe must run as you; Windows endpoint
+  overrides must be local pipes. Entries without a password are refused.
+* Master-password checks for backups and password changes get the same increasing delay as the
+  unlock screen. Inactivity lock limits from a crafted file are clamped.
+* No core dumps (they would contain decrypted data); fewer plaintext copies left in memory.
+* Reset really overwrites the vault file before deleting it.
+
+**Bugs**
+* An empty Bitvise `.tlp` source file crashed the app (again after every unlock).
+* Terminal search (Ctrl+Shift+F) failed whenever it found something; it now shows "n of m" and
+  no longer overwrites the clipboard.
+* Closing a session, locking or quitting could hang forever on a server that stopped reading.
+* SFTP: a cancelled or failed "Replace" no longer destroys the original file (copies go to a
+  temporary name first); partial files are always removed; downloads never write through local
+  links; local rename never replaces a different file (e.g. `a.txt` → `A.txt`); more Windows
+  device names refused (COM¹, CONIN$...); the overwrite question says what happens to folders.
+* Cancelling while credentials are searched no longer connects anyway.
+* The "Save the password?" question could not be closed after it expired.
+* Host keys: a server that adds a newer key type no longer looks "changed"; two first
+  connections to the same new server can no longer silently replace each other's key.
+* Source files in error were re-read (and an error shown) every 15 s.
+* Many smaller fixes: Esc closes only the top dialog, Enter in keyboard-interactive prompts goes
+  to the next field, queued dialogs keep what you typed, retrying a failed save no longer
+  duplicates a connection, Ctrl+PageUp/PageDown reach programs in detached windows, pastes over
+  1 MiB are sent in parts, IPv6 sorting, window positions for many hosts.
+
+**Performance**
+* Terminal output has flow control (a huge `cat` no longer fills memory and freezes the window);
+  binary output is decoded in linear time.
+* The host list and SFTP lists only recompute what changed; xterm.js loads only in windows with a
+  terminal (smaller, faster dialog and SFTP windows).
+* Interface-only changes (collapsed groups, SFTP folders) are written together a few seconds
+  later instead of re-encrypting the vault on every click; vault writes, key decryption and file
+  walks no longer block other work.
+
+**Dependencies and build**
+* One generation of the RustCrypto crates, `getrandom` instead of `rand`, only the tokio
+  features used, no SSH compression code, Tauri without dynamic capabilities (14 fewer crates).
+  Vault and backup files of 0.1.38 are pinned by tests.
+* Release builds unwind on panic: one failing task no longer closes every session.
+* CI/release hardening (pinned actions, least-privilege release job, no caches in releases,
+  `--locked` builds, Dependabot, weekly audits) and third-party licence notices shipped with the
+  app.
+
 ## 0.1.38 — 2026-11-29
 * The name in the empty terminal area is written in capitals, like the CERNUX wordmark.
 

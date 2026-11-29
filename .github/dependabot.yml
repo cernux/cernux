@@ -1,0 +1,53 @@
+# Dependabot version updates: weekly, minor and patch bumps grouped into one pull request per
+# ecosystem (majors stay separate, one per dependency, for individual review). Security updates
+# are separate and immediate (enable "Dependabot security updates" in the repository settings).
+# cooldown: a new release is only proposed once it is a week old, so that compromised or broken
+# releases are usually caught (and yanked) before they reach this repository.
+# Tauri: keep the Rust crates (tauri*) and the npm packages (@tauri-apps/*) on the same
+# major.minor, the Tauri CLI refuses to build when they disagree.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        update-types: [minor, patch]
+    ignore:
+      # Pinned to a commit of its "stable" branch (the repository has no release tags); refresh by
+      # hand: git ls-remote https://github.com/dtolnay/rust-toolchain refs/heads/stable
+      - dependency-name: dtolnay/rust-toolchain
+
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        update-types: [minor, patch]
+
+  # Base images pinned by digest in the Dockerfiles (build image, e2e runner, test SSH server).
+  - package-ecosystem: docker
+    directories: [/build/docker, /tests/e2e, /tests/sshd]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        update-types: [minor, patch]

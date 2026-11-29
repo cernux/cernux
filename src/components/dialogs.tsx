@@ -7,23 +7,26 @@ import { Modal } from "./ui";
  * (observed on Linux/WebKitGTK: confirm() returned true without any dialog), which must never
  * happen for destructive actions.
  */
-type Req =
+type Req = { id: number } & (
   | { kind: "confirm"; title: string; message: string; ok: string; danger: boolean; resolve: (v: boolean) => void }
-  | { kind: "text"; title: string; value: string; resolve: (v: string | null) => void };
+  | { kind: "text"; title: string; value: string; resolve: (v: string | null) => void }
+);
 
 let push: ((r: Req) => void) | null = null;
+/** Each request's own key: a dialog keeps its state while others are queued behind it. */
+let nextId = 1;
 
 export function ask(message: string, opts: { title?: string; ok?: string; danger?: boolean } = {}): Promise<boolean> {
   return new Promise((resolve) => {
     if (!push) return resolve(false); // no host mounted: never confirm by default
-    push({ kind: "confirm", title: opts.title ?? "Please confirm", message, ok: opts.ok ?? "OK", danger: !!opts.danger, resolve });
+    push({ id: nextId++, kind: "confirm", title: opts.title ?? "Please confirm", message, ok: opts.ok ?? "OK", danger: !!opts.danger, resolve });
   });
 }
 
 export function askText(title: string, value = ""): Promise<string | null> {
   return new Promise((resolve) => {
     if (!push) return resolve(null);
-    push({ kind: "text", title, value, resolve });
+    push({ id: nextId++, kind: "text", title, value, resolve });
   });
 }
 
@@ -38,12 +41,12 @@ export function DialogHost() {
   const cur = queue[0];
   if (!cur) return null;
   const done = (v: boolean | string | null) => {
-    setQueue((q) => q.slice(1));
+    setQueue((q) => q.filter((r) => r.id !== cur.id));
     (cur.resolve as (x: typeof v) => void)(v);
   };
   if (cur.kind === "confirm")
-    return <ConfirmDialog key={queue.length} title={cur.title} message={cur.message} ok={cur.ok} danger={cur.danger} done={(v) => done(v)} />;
-  return <TextDialog key={queue.length} title={cur.title} value={cur.value} done={(v) => done(v)} />;
+    return <ConfirmDialog key={cur.id} title={cur.title} message={cur.message} ok={cur.ok} danger={cur.danger} done={(v) => done(v)} />;
+  return <TextDialog key={cur.id} title={cur.title} value={cur.value} done={(v) => done(v)} />;
 }
 
 /**

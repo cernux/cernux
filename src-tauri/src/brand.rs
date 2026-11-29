@@ -112,8 +112,8 @@ fn recolor(svg: &str, slots: [Option<Rgb>; 5]) -> String {
     let mut out = String::with_capacity(svg.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'#' && i + 7 <= b.len() {
-            let cand = &svg[i + 1..i + 7];
+        // `get`: never slices inside a multi-byte character (the SVGs are ASCII today).
+        if let Some(cand) = svg.get(i + 1..i + 7).filter(|_| b[i] == b'#') {
             if let Some(k) = OFFICIAL_HEX.iter().position(|h| h.eq_ignore_ascii_case(cand)) {
                 match slots[k] {
                     Some(c) => out.push_str(&c.hex()),

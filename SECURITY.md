@@ -43,5 +43,17 @@ secure by itself. A security review is planned before the first public 1.0 relea
   URLs, environment of the app itself or files.
 * Secrets in memory use zeroizing types where possible (best effort in Rust; copies made by
   libraries or the OS cannot always be erased).
-* Run `cargo test`, `npm test` and the SSH integration tests before every release; review
-  `cargo audit` / `npm audit` output in CI.
+* Secrets are serialized into buffers allocated once and wiped; no core dumps; release builds
+  unwind on panic so the wiping still runs.
+* Stored credentials are bound to what they were given for (server, program, CA, socket, SSH
+  account) and forgotten when that changes.
+* Run `cargo test`, `npm test` and the SSH integration tests before every release; `cargo audit`
+  (accepted advisories with reasons in `src-tauri/.cargo/audit.toml`) and `npm audit` run in CI
+  on every push and weekly.
+
+## Verifying a release
+
+Every release lists `SHA256SUMS.txt` and has a build provenance attestation made by the release
+workflow. Check a downloaded file with `sha256sum --check SHA256SUMS.txt --ignore-missing`, and
+its provenance with `gh attestation verify <file> --repo <owner>/<repo>`. Installers are not
+code-signed yet.

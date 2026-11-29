@@ -436,11 +436,9 @@ pub async fn inventory_import(w: WebviewWindow, st: S<'_>, request: Request<'_>)
     if bytes.len() > limit {
         return Err(AppError::invalid(format!("{file_name} is larger than the import limit ({} MiB).", limit / 1024 / 1024)));
     }
-    let bytes = bytes.clone();
-    let name = file_name.clone();
-    let ex = tokio::task::spawn_blocking(move || crate::sources::extract_bytes(&name, &bytes))
-        .await
-        .map_err(|_| AppError::Other("internal error".into()))?
+    // block_in_place (not spawn_blocking): parses the request body in place instead of copying up
+    // to the import limit (200 MiB) first.
+    let ex = tokio::task::block_in_place(|| crate::sources::extract_bytes(&file_name, bytes))
         .map_err(|e| AppError::invalid(format!("{file_name}: {e}")))?;
     let _ = default_port;
     // Pasted text / browser file: no path, so the addresses are "kept" in synced inventories.
@@ -517,9 +515,10 @@ async fn apply_import(
         };
         let (added, present) = crate::sources::add_hosts(s, &context_id, &inventory_id, &ex.hosts);
         let missing = if meta.replace {
+            let listed: std::collections::HashSet<&str> = ex.hosts.iter().map(String::as_str).collect();
             s.hosts
                 .iter()
-                .filter(|h| h.inventory_ids.contains(&inventory_id) && !ex.hosts.contains(&h.address))
+                .filter(|h| h.inventory_ids.contains(&inventory_id) && !listed.contains(h.address.as_str()))
                 .map(|h| MissingHost { host_id: h.id.clone(), address: h.address.clone() })
                 .collect()
         } else {
@@ -548,8 +547,9 @@ async fn apply_import(
                 }
             }
             None => {
+                let mut kept: std::collections::HashSet<String> = inv.kept.iter().cloned().collect();
                 for a in &ex.hosts {
-                    if !inv.kept.contains(a) {
+                    if kept.insert(a.clone()) {
                         inv.kept.push(a.clone());
                     }
                 }
@@ -586,8 +586,9 @@ pub async fn source_remove(w: WebviewWindow, st: S<'_>, inventory_id: String, so
         let inv = s.inventories.iter_mut().find(|i| i.id == inventory_id).ok_or_else(|| AppError::NotFound("inventory".into()))?;
         if let Some(pos) = inv.source_files.iter().position(|f| f.id == source_id) {
             let f = inv.source_files.remove(pos);
+            let mut kept: std::collections::HashSet<String> = inv.kept.iter().cloned().collect();
             for a in f.addresses {
-                if !inv.kept.contains(&a) {
+                if kept.insert(a.clone()) {
                     inv.kept.push(a);
                 }
             }
@@ -1116,7 +1117,7 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
         .map_err(AppError::Invalid)?;
     let client_id = trim(input.client_id).map(Sensitive::new);
     let client_secret = trim(input.client_secret).map(Sensitive::new);
-    let mut server_changed = false;
+    let mut scope_changed = false;
     let id = st
         .mutate(|s| {
             let id = match &input.id {
@@ -1125,7 +1126,9 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
                     if p.kind != inst_tmp.kind {
                         return Err(AppError::invalid("The type of a password manager cannot be changed."));
                     }
-                    server_changed = p.server_url != inst_tmp.server_url;
+                    // Server, bw executable, CA or socket changed: the stored credentials (API key,
+                    // remembered master password, KeePassXC pairing) must not go to the new one.
+                    scope_changed = !p.same_secret_scope(&inst_tmp);
                     *p = ProviderInstance { id: id.clone(), ..inst_tmp.clone() };
                     id.clone()
                 }
@@ -1135,12 +1138,10 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
                     id
                 }
             };
+            if scope_changed {
+                s.provider_secrets.remove(&id);
+            }
             if inst_tmp.kind == ProviderKind::Bitwarden {
-                // A different server never receives the API key / master password stored for the
-                // previous one: they must be entered again.
-                if server_changed {
-                    s.provider_secrets.remove(&id);
-                }
                 let (old_id, old_sec, old_master) = match s.provider_secrets.get(&id) {
                     Some(ProviderSecret::Bitwarden { client_id, client_secret, master_password }) => {
                         (Some(client_id.clone()), Some(client_secret.clone()), master_password.clone())
@@ -1232,6 +1233,11 @@ pub async fn provider_authenticate(w: WebviewWindow, st: S<'_>, id: String, pass
         p.lock().await;
         return Err(AppError::Locked);
     }
+    // The configuration may have changed while waiting (another server, "remember" unticked,
+    // pairing forgotten, deleted): a secret from the old runtime must not be stored for it.
+    if !st.is_current_provider(&id, &p, epoch).await {
+        return Err(AppError::invalid("The password manager settings changed meanwhile. Try again."));
+    }
     if let Some(sec) = out.updated_secret {
         st.mutate(|s| {
             s.provider_secrets.insert(id.clone(), sec);
@@ -1304,6 +1310,7 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
                 return Err(AppError::NotFound("context".into()));
             }
         }
+        let auth_refs = input.auth.provider_refs().into_iter().map(|r| &r.provider_id);
         for pid in [
             match &input.auth {
                 ProfileAuth::ProviderRef { provider_id, .. } => Some(provider_id),
@@ -1316,6 +1323,7 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
         ]
         .into_iter()
         .flatten()
+        .chain(auth_refs)
         {
             if s.provider(pid).is_none() {
                 return Err(AppError::invalid("Unknown password manager."));
@@ -1380,6 +1388,14 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             save_offer_declined: input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).is_some_and(|x| x.save_offer_declined),
         };
         let id = p.id.clone();
+        // A saved password belongs to one server account and to an auth that uses it: another
+        // address/port/user, or an auth that never sends it, forgets it (it would otherwise be
+        // sent to the new server).
+        if let Some(x) = s.profiles.iter().find(|x| x.id == id) {
+            if !p.auth.uses_saved_password() || !x.same_account(&p) {
+                s.profile_secrets.remove(&id);
+            }
+        }
         match s.profiles.iter_mut().find(|x| x.id == id) {
             Some(x) => *x = p,
             None if input.id.is_some() => return Err(AppError::NotFound("connection".into())),
@@ -1424,9 +1440,11 @@ pub async fn profile_set_password(w: WebviewWindow, st: S<'_>, id: String, passw
         return Err(AppError::invalid("Password too long."));
     }
     st.mutate(|s| {
-        s.profile(&id)?;
+        let p = s.profile(&id)?;
         if password.is_empty() {
             s.profile_secrets.remove(&id);
+        } else if !p.auth.uses_saved_password() {
+            return Err(AppError::invalid("This connection does not use a saved password."));
         } else {
             s.profile_secrets.insert(id.clone(), ProfileSecret { password: password.expose().to_string() });
         }
@@ -1442,8 +1460,9 @@ pub async fn profile_set_password(w: WebviewWindow, st: S<'_>, id: String, passw
 pub async fn password_save(w: WebviewWindow, st: S<'_>, token: String, provider_id: Option<String>, app: bool, never: bool) -> AppResult<()> {
     main_only(&w)?;
     st.require_unlocked()?;
+    let epoch = st.epoch();
     let Some(offer) = st.take_save(&token) else {
-        return Err(AppError::invalid("This offer expired: save the password from the connection's Edit window."));
+        return Err(AppError::NotFound("save offer (it expired: save the password from the connection's Edit window)".into()));
     };
     if never {
         return st
@@ -1475,7 +1494,7 @@ pub async fn password_save(w: WebviewWindow, st: S<'_>, token: String, provider_
         match p.save_login(&login).await {
             Ok(r) => new_ref = Some(r),
             Err(e) => {
-                st.restore_save(&token, offer);
+                st.restore_save(&token, offer, epoch);
                 return Err(AppError::Other(e));
             }
         }
@@ -1483,6 +1502,11 @@ pub async fn password_save(w: WebviewWindow, st: S<'_>, token: String, provider_
     st.mutate(move |s| {
         let id = offer.profile_id.clone();
         let p = s.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("connection".into()))?;
+        // The connection may have been edited during the offer: never attach the password to
+        // another server.
+        if p.address != offer.address || p.port != offer.port || (!p.username.is_empty() && p.username != offer.username) {
+            return Err(AppError::invalid("The connection was changed meanwhile: save the password from its Edit window."));
+        }
         if let (Some(pid), Some(r)) = (&provider_id, &new_ref) {
             let cref = CredentialRef { provider_id: pid.clone(), credential_ref: r.clone() };
             match &mut p.auth {
@@ -1527,11 +1551,15 @@ pub async fn connect_start(w: WebviewWindow, st: S<'_>, request: ConnectRequest,
     let ctx = Arc::new(Ctx { app: st.inner().clone(), events: on_event, epoch: st.epoch() });
     let app = st.inner().clone();
     let cid = id.clone();
+    // Registered before the task can finish (its own removal waits for this lock), so a fast
+    // connection never leaves a stale entry behind.
+    let mut connects = st.connects.lock().unwrap_or_else(|e| e.into_inner());
     let h = tokio::spawn(async move {
         connect::run(ctx, request).await;
         app.connects.lock().unwrap_or_else(|e| e.into_inner()).remove(&cid);
     });
-    st.connects.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), h.abort_handle());
+    connects.insert(id.clone(), h.abort_handle());
+    drop(connects);
     Ok(id)
 }
 
@@ -1569,11 +1597,25 @@ pub async fn session_attach(w: WebviewWindow, st: S<'_>, session_id: String, on_
 pub async fn session_input(w: WebviewWindow, st: S<'_>, session_id: String, data: String) -> AppResult<()> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
-    st.touch(); // typing in a terminal is user activity
+    // Not counted as user activity: xterm.js also sends its automatic answers to the server's
+    // queries (DSR, DA) through here, so a server could keep the app unlocked forever. The
+    // windows report real keys and clicks with `activity`.
     if data.len() > 1024 * 1024 {
         return Err(AppError::invalid("Paste too large."));
     }
-    st.sessions.get(&session_id)?.send(data.as_bytes()).await
+    let s = st.sessions.get(&session_id)?;
+    match s.filter_input(data.as_bytes()) {
+        crate::ssh::InputGate::Send => s.send(data.as_bytes()).await,
+        crate::ssh::InputGate::Dropped => Err(AppError::invalid("sudo is waiting for its password: press Ctrl+C to cancel.")),
+    }
+}
+
+/// The view processed `bytes` of terminal output (flow control, see TermEvent::Data).
+#[tauri::command]
+pub async fn session_ack(w: WebviewWindow, st: S<'_>, session_id: String, bytes: u32) -> AppResult<()> {
+    session_window_ok(&st, &w, &session_id)?;
+    st.sessions.get(&session_id)?.ack(bytes);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1688,7 +1730,9 @@ pub async fn main_tabbar_rect(w: WebviewWindow, st: S<'_>, rect: Option<[f64; 4]
 /// (window, taskbar, tray, Dock). Any window may call it (each applies the theme); the colours are
 /// strictly "#rrggbb" and repeated palettes are ignored.
 #[tauri::command]
-pub async fn brand_apply(app: AppHandle, palette: crate::brand::Palette) -> AppResult<()> {
+pub async fn brand_apply(app: AppHandle, w: WebviewWindow, palette: crate::brand::Palette) -> AppResult<()> {
+    // The theme is chosen in the main window or Settings; terminal/SFTP windows only follow it.
+    data_window(&w)?;
     crate::brand::set_palette(&app, palette);
     Ok(())
 }
@@ -1803,6 +1847,11 @@ pub async fn window_tab_drag(app: AppHandle, w: WebviewWindow, st: S<'_>, phase:
 /// Detached window -> back into a main-window tab (session untouched).
 #[tauri::command]
 pub async fn window_reattach(app: AppHandle, w: WebviewWindow, st: S<'_>) -> AppResult<()> {
+    // Only detached terminal windows go back into a tab (from the main window this destroyed the
+    // main window, which exits the app).
+    if !st.detached.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
     reattach_window(&app, &st, &w, None);
     Ok(())
 }
@@ -2080,7 +2129,9 @@ pub async fn dialog_open(
     };
     if let Some(existing) = app.get_webview_window(&label) {
         if !paths.is_empty() {
-            let _ = app.emit_to(label.as_str(), "import-paths", paths);
+            // No payload (other windows could listen to it): the dialog takes them.
+            st.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).entry(label.clone()).or_default().extend(paths);
+            let _ = app.emit_to(label.as_str(), "import-paths", ());
         }
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -2140,6 +2191,24 @@ pub async fn dialog_init(w: WebviewWindow, st: S<'_>) -> AppResult<DialogInit> {
     };
     let paths = st.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).remove(w.label()).unwrap_or_default();
     Ok(DialogInit { kind, id, paths })
+}
+
+/// Files dropped on the main window while this Import dialog was open (see "import-paths").
+#[tauri::command]
+pub async fn dialog_take_paths(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<String>> {
+    st.require_unlocked()?;
+    if !w.label().starts_with(DLG) {
+        return Err(AppError::Forbidden);
+    }
+    Ok(st.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).remove(w.label()).unwrap_or_default())
+}
+
+/// Source files synced in the background since the last call (see "sources-synced").
+#[tauri::command]
+pub async fn sources_reports_take(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<crate::sources::SyncReport>> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    Ok(std::mem::take(&mut *st.sync_reports.lock().unwrap_or_else(|e| e.into_inner())))
 }
 
 // ------------------------------------------------------------------ password on request (Ctrl+Shift+P)
@@ -2570,10 +2639,13 @@ pub async fn sftp_rename_local(w: WebviewWindow, st: S<'_>, dir: String, from: S
     }
     let base = std::path::PathBuf::from(crate::model::clean_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
     let (a, b) = (base.join(&from), base.join(&to));
-    if std::fs::symlink_metadata(&b).is_ok() && !from.eq_ignore_ascii_case(&to) {
-        return Err(AppError::invalid(format!("{to} already exists.")));
+    // Never replaces another item (also not between a check and the rename); a case-only rename
+    // of the same file is allowed.
+    match crate::sftp::rename_no_replace(&a, &b) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(AppError::invalid(format!("{to} already exists."))),
+        Err(e) => Err(AppError::Other(format!("{}: {e}", a.display()))),
     }
-    std::fs::rename(&a, &b).map_err(|e| AppError::Other(format!("{}: {e}", a.display())))
 }
 
 /// Stop a running transfer of this SFTP window (the file being copied is deleted).

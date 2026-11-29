@@ -39,11 +39,15 @@ trap 'docker rm -f sshclient-it-sshd >/dev/null 2>&1 || true' EXIT
 sleep 1
 if command -v cargo >/dev/null 2>&1; then
   export SSHC_IT_ADDR=127.0.0.1:2222 SSHC_IT_KEY="$IT/id_it" SSHC_IT_KEY2="$IT/id_it_pkcs8" SSHC_PEM_DIR="$IT" SSHC_IT_HOME="$IT/home" SSHC_IT_KEY_CP850="$IT/id_it_cp850" SSHC_IT_KEY_3DES="$IT/id_it_3des"
-  cd "$ROOT/src-tauri" && cargo test --lib -- --ignored --test-threads=1 ssh_it openssl_generated_keys
+  cd "$ROOT/src-tauri" && cargo test --locked --lib -- --ignored --test-threads=1 ssh_it openssl_generated_keys
 else
-  # Use the reproducible build container (build/docker/Dockerfile).
-  docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" -w /work/src-tauri \
+  # Use the reproducible build container (build/docker/Dockerfile). --network host: this host has
+  # no bridge network (and the test server listens on the host's 127.0.0.1:2222). .git and
+  # scripts/ are read-only inside, like in build-in-docker.sh.
+  RO_MOUNTS=(-v "$ROOT/scripts:/work/scripts:ro")
+  if [ -e "$ROOT/.git" ]; then RO_MOUNTS+=(-v "$ROOT/.git:/work/.git:ro"); fi
+  docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" "${RO_MOUNTS[@]}" -w /work/src-tauri \
     -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo \
     -e SSHC_IT_ADDR=127.0.0.1:2222 -e SSHC_IT_KEY=/work/.cache/it/id_it -e SSHC_IT_KEY2=/work/.cache/it/id_it_pkcs8 -e SSHC_PEM_DIR=/work/.cache/it -e SSHC_IT_HOME=/work/.cache/it/home -e SSHC_IT_KEY_CP850=/work/.cache/it/id_it_cp850 -e SSHC_IT_KEY_3DES=/work/.cache/it/id_it_3des \
-    ssh-client-build:local cargo test --lib -- --ignored --test-threads=1 ssh_it openssl_generated_keys
+    ssh-client-build:local cargo test --locked --lib -- --ignored --test-threads=1 ssh_it openssl_generated_keys
 fi

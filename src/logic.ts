@@ -1,5 +1,5 @@
 // Pure UI logic (unit-tested in logic.test.ts).
-import type { Association, Host, Inventory, Profile, ProviderResult } from "./types";
+import type { Host, Inventory, Profile, ProviderResult } from "./types";
 
 /**
  * Entry to try directly (no search) when connecting: the host's remembered choice, or the
@@ -62,22 +62,94 @@ export function filterHosts(hosts: Host[], inventories: Inventory[], q: string):
   );
 }
 
-/** Natural sort for IPs (10.0.0.2 before 10.0.0.10). */
+/** Hostnames: natural order ("web2" before "web10"), case-insensitive. */
+const hostCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+/** IPv4 "a.b.c.d" -> 32-bit number, or null. */
+function parseIPv4(s: string): number | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return null;
+  let n = 0;
+  for (let i = 1; i <= 4; i++) {
+    const v = Number(m[i]);
+    if (v > 255) return null;
+    n = n * 256 + v;
+  }
+  return n;
+}
+
+/** IPv6 (with "::", an embedded IPv4 tail, brackets or a %zone) -> 32 hex digits, or null. */
+function ipv6Hex(s: string): string | null {
+  let a = s.startsWith("[") && s.endsWith("]") ? s.slice(1, -1) : s;
+  const zone = a.indexOf("%");
+  if (zone >= 0) a = a.slice(0, zone);
+  if (!a.includes(":")) return null;
+  const lastColon = a.lastIndexOf(":");
+  const last = a.slice(lastColon + 1);
+  if (last.includes(".")) {
+    const v4 = parseIPv4(last);
+    if (v4 === null) return null;
+    a = `${a.slice(0, lastColon + 1)}${Math.floor(v4 / 65536).toString(16)}:${(v4 % 65536).toString(16)}`;
+  }
+  const halves = a.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  let groups: string[];
+  if (halves.length === 1) groups = head;
+  else {
+    const fill = 8 - head.length - tail.length;
+    if (fill < 1) return null;
+    groups = [...head, ...Array<string>(fill).fill("0"), ...tail];
+  }
+  if (groups.length !== 8) return null;
+  let out = "";
+  for (const g of groups) {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return null;
+    out += g.toLowerCase().padStart(4, "0");
+  }
+  return out;
+}
+
+/** Sort key of an address: IPv4 first (numerically), then IPv6 (numerically), then names. */
+interface AddressKey {
+  /** 0 = IPv4, 1 = IPv6, 2 = hostname / anything else. */
+  kind: 0 | 1 | 2;
+  /** Fixed-width hex for IPs (compared as text = numerically); the name otherwise. */
+  key: string;
+  raw: string;
+}
+
+function addressKey(address: string): AddressKey {
+  const a = address.trim();
+  const v4 = parseIPv4(a);
+  if (v4 !== null) return { kind: 0, key: v4.toString(16).padStart(8, "0"), raw: address };
+  const v6 = ipv6Hex(a);
+  if (v6 !== null) return { kind: 1, key: v6, raw: address };
+  return { kind: 2, key: a, raw: address };
+}
+
+const cmpText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Total order on address keys (transitive, never NaN). */
+function compareAddressKeys(a: AddressKey, b: AddressKey): number {
+  if (a.kind !== b.kind) return a.kind - b.kind;
+  const d = a.kind === 2 ? hostCollator.compare(a.key, b.key) : cmpText(a.key, b.key);
+  return d || cmpText(a.raw, b.raw);
+}
+
+/** Natural sort for addresses (10.0.0.2 before 10.0.0.10, IPv6 numerically, then names). For
+ * sorting lists use sortByAddress (keys computed once). */
 export function compareAddress(a: string, b: string): number {
-  const pa = a.split(/[.:]/).map((x) => parseInt(x, 16));
-  const pb = b.split(/[.:]/).map((x) => parseInt(x, 16));
-  const isV4 = (s: string) => s.includes(".") && !s.includes(":");
-  if (isV4(a) && isV4(b)) {
-    const na = a.split(".").map(Number);
-    const nb = b.split(".").map(Number);
-    for (let i = 0; i < 4; i++) if (na[i] !== nb[i]) return na[i] - nb[i];
-    return 0;
-  }
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? -1) - (pb[i] ?? -1);
-    if (d) return d;
-  }
-  return a.localeCompare(b);
+  return compareAddressKeys(addressKey(a), addressKey(b));
+}
+
+/** A sorted copy of `items` by address; each item's key is computed once. */
+export function sortByAddress<T>(items: readonly T[], address: (item: T) => string): T[] {
+  return items
+    .map((item) => ({ item, k: addressKey(address(item)) }))
+    .sort((x, y) => compareAddressKeys(x.k, y.k))
+    .map((x) => x.item);
 }
 
 /**
@@ -91,11 +163,6 @@ export function autoPick(results: ProviderResult[]): { provider_id: string; cred
   if (!c.confirmed) return null; // first association: always ask
   if (results.some((x) => !x.complete)) return null;
   return { provider_id: r.provider_id, credential_ref: c.credential_ref };
-}
-
-export function associationSummary(as: Association[]): string {
-  const n = as.filter((a) => a.status === "confirmed" || a.status === "found").length;
-  return n === 0 ? "" : `${n} known credential${n > 1 ? "s" : ""}`;
 }
 
 /** Text pasted into a terminal or copied by a program on the server (OSC 52): control characters
@@ -124,6 +191,103 @@ export function decodeOsc52(data: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Bracketed paste markers (sent around a paste when the shell asked for bracketed paste). */
+export const PASTE_START = "\u001b[200~";
+export const PASTE_END = "\u001b[201~";
+/** Largest piece of terminal input sent at once (the backend refuses more than 1 MiB). */
+export const INPUT_CHUNK_BYTES = 256 * 1024;
+
+/** Split text into pieces of at most `maxBytes` UTF-8 bytes, never inside a surrogate pair. */
+export function splitUtf8(text: string, maxBytes: number): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let bytes = 0;
+  for (let i = 0; i < text.length; ) {
+    const c = text.charCodeAt(i);
+    let units = 1;
+    let size: number;
+    if (c < 0x80) size = 1;
+    else if (c < 0x800) size = 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      const d = text.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) {
+        size = 4;
+        units = 2;
+      } else size = 3;
+    } else size = 3; // other BMP characters (a lone surrogate is sent as U+FFFD: 3 bytes)
+    if (bytes + size > maxBytes && i > start) {
+      out.push(text.slice(start, i));
+      start = i;
+      bytes = 0;
+    }
+    bytes += size;
+    i += units;
+  }
+  if (start < text.length) out.push(text.slice(start));
+  return out;
+}
+
+/**
+ * Terminal input (keys, or a whole paste as xterm.js sends it) in pieces small enough for the
+ * backend, sent one after the other. A bracketed paste keeps its start marker in the first piece
+ * and its end marker in the last one, so the shell sees one paste.
+ */
+export function splitInput(data: string, maxBytes = INPUT_CHUNK_BYTES): string[] {
+  // Fast path: fits even at 3 bytes per UTF-16 unit (the most UTF-8 needs).
+  if (data.length * 3 <= maxBytes) return [data];
+  const bracketed = data.length >= PASTE_START.length + PASTE_END.length && data.startsWith(PASTE_START) && data.endsWith(PASTE_END);
+  if (!bracketed) return splitUtf8(data, maxBytes);
+  const body = data.slice(PASTE_START.length, data.length - PASTE_END.length);
+  const parts = splitUtf8(body, maxBytes - PASTE_START.length - PASTE_END.length);
+  if (!parts.length) return [data];
+  parts[0] = PASTE_START + parts[0];
+  parts[parts.length - 1] += PASTE_END;
+  return parts;
+}
+
+/** Characters that are invisible or reorder text (bidi controls, zero-width, tags...). The emoji /
+ * text presentation selectors (U+FE0E, U+FE0F) are common and left as they are. */
+// eslint-disable-next-line no-misleading-character-class
+const INVISIBLE =
+  /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0D\uFEFF\uFFA0\uFFF0-\uFFFB]|\uDB40[\uDC00-\uDFFF]|\uD834[\uDD73-\uDD7A]/g;
+
+/** Number of characters (code points) of `text`, and where the first `max` of them end. */
+function codePoints(text: string, max: number): { count: number; cut: number } {
+  let count = 0;
+  let cut = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      const d = text.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) i++;
+    }
+    count++;
+    if (count === max) cut = i + 1;
+  }
+  return { count, cut };
+}
+
+/** Number of characters (code points, not UTF-16 units). */
+export function countChars(text: string): number {
+  return codePoints(text, Infinity).count;
+}
+
+/**
+ * Preview of text a program on the server wants to copy (OSC 52): at most `max` characters, with
+ * invisible and direction-changing characters shown as ⟨U+202E⟩, so the preview shows what would
+ * really be pasted later.
+ */
+export function clipboardPreview(text: string, max = 400): { text: string; chars: number; truncated: boolean; hidden: number } {
+  const { count, cut } = codePoints(text, max);
+  const truncated = count > max;
+  let hidden = 0;
+  const shown = (truncated ? text.slice(0, cut) : text).replace(INVISIBLE, (c) => {
+    hidden++;
+    return `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
+  });
+  return { text: shown, chars: count, truncated, hidden };
 }
 
 export interface NameFilter {

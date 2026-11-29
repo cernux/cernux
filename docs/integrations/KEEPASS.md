@@ -33,7 +33,12 @@ Install the KeePassNatMsg plugin in KeePass 2.x, unlock the database, then add
 * `associate` with our session key and a separate identification public key.
 * `get-logins` with `url = ssh://<ip>` (fallback `https://<ip>`) and `keys` list.
 * Error mapping: 1 → database locked; 8 → pairing required; 6 → denied; 15 → no logins.
-* Never used: `lock-database`, `set-login`, `generate-password`.
+* `set-login`: only when the user chooses to save a typed SSH password in KeePassXC (D34); the
+  password is wiped from memory after the request.
+* Never used: `lock-database`, `generate-password`.
+* The socket (Linux/macOS) must belong to the current user and the process listening on it must
+  run as the current user; on Windows the named pipe's server process must run as the current
+  user, and an endpoint override must be a local `\\.\pipe\` name.
 
 ## Sources consulted (2026-11-27)
 * keepassxc-browser `keepassxc-protocol.md`

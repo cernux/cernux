@@ -3,66 +3,96 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly audit (Mondays 05:17 UTC) of the locked dependencies against new RustSec and npm
+    # advisories; only the audit job runs on this trigger.
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Third-party actions are pinned to full commit SHAs (version in the trailing comment);
+# Dependabot (.github/dependabot.yml) proposes updates. dtolnay/rust-toolchain has no release
+# tags: it is pinned to the head of its "stable" branch and the toolchain is passed explicitly.
+
 jobs:
   test:
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
         platform: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install dependencies (ubuntu only)
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: lts/*
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-14
+        with:
+          toolchain: stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: './src-tauri -> target'
-      - run: npm ci
+      # No dependency needs an install script (only fsevents has one: optional, macOS file watching).
+      - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
       - name: frontend build (needed by tauri::generate_context!)
         run: npx vite build
       - name: backend unit tests
         working-directory: src-tauri
-        run: cargo test --lib
+        run: cargo test --locked --lib
       - name: SSH integration tests (disposable OpenSSH container)
         if: matrix.platform == 'ubuntu-22.04'
         run: bash scripts/test-ssh-integration.sh
+      - name: third-party notices up to date (blocking in release.yml only)
+        if: matrix.platform == 'ubuntu-22.04'
+        continue-on-error: true
+        run: |
+          node scripts/gen-third-party-notices.mjs
+          if [ -n "$(git status --porcelain -- public/licenses/THIRD-PARTY.txt)" ]; then
+            echo "::warning::public/licenses/THIRD-PARTY.txt is out of date: run scripts/gen-third-party-notices.sh and commit it"
+            exit 1
+          fi
 
   gui-e2e:
     # GUI end-to-end tests through tauri-driver + WebKitWebDriver (Linux) against the disposable
     # test SSH server (tests/e2e/run.mjs; locally: scripts/test-e2e.sh).
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils webkit2gtk-driver xvfb dbus-x11 imagemagick x11-utils
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: lts/*
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-14
+        with:
+          toolchain: stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: './src-tauri -> target'
-      - run: cargo install tauri-driver --locked
-      - run: npm ci
+      - run: cargo install tauri-driver --locked --version 2.1.0
+      - run: npm ci --ignore-scripts
       - name: build the app (no installers)
-        run: npx tauri build --no-bundle
+        # npm consumes the first `--`; tauri passes what follows the second one to cargo build.
+        run: npm run tauri build -- --no-bundle -- --locked
       - name: test SSH server
         run: |
           mkdir -p .cache/it/keys
@@ -74,26 +104,37 @@ jobs:
           E2E_OUT: ${{ runner.temp }}
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
-          export HOME="$(mktemp -d)"
+          HOME="$(mktemp -d)"; export HOME
           xvfb-run -a dbus-run-session -- bash -c 'tauri-driver --port 4444 & sleep 2; node tests/e2e/run.mjs'
       - name: failure screenshot
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-failure
           path: ${{ runner.temp }}/e2e-failure.png
           if-no-files-found: ignore
 
   audit:
+    # Also runs weekly (schedule above), so new advisories show up without a push.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install cargo-audit --locked
-      - name: cargo audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch, 2026-11-14
+        with:
+          toolchain: stable
+      - run: cargo install cargo-audit --locked --version 0.23.0
+      - name: cargo audit (accepted advisories and policy in src-tauri/.cargo/audit.toml)
         working-directory: src-tauri
         run: cargo audit
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: lts/*
-      - run: npm ci && npm audit --omit=dev
+          package-manager-cache: false
+      # npm audit only needs package-lock.json: nothing is installed in this job.
+      - name: npm audit (runtime dependencies, shipped in the app)
+        run: npm audit --omit=dev
+      - name: npm audit (all dependencies; vite and the Tauri CLI run during release builds)
+        continue-on-error: true
+        run: npm audit

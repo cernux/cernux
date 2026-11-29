@@ -140,12 +140,14 @@ impl WinState {
         if !g.valid() || prev == Some(g) {
             return;
         }
-        for k in keys {
-            m.insert(k, g);
+        let fresh: Vec<String> = keys.into_iter().collect();
+        for k in &fresh {
+            m.insert(k.clone(), g);
         }
         while m.len() > MAX_ENTRIES {
-            // Over the limit (many hosts): drop the last keys in sort order (per-host terminal keys).
-            let Some(k) = m.keys().rev().next().cloned() else { break };
+            // Over the limit (many hosts): drop the last other key in sort order (per-host terminal
+            // keys), never the one just saved.
+            let Some(k) = m.keys().rev().find(|k| !fresh.contains(k)).cloned() else { break };
             m.remove(&k);
         }
         self.dirty.store(true, Ordering::SeqCst);

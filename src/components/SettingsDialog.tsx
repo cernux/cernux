@@ -193,6 +193,15 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
   const [rememberMaster, setRememberMaster] = useState(existing?.remember_master_password ?? false);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
+  // The backend forgets stored credentials when the server, CA, bw executable or socket changes
+  // (they must never reach a different server or program).
+  const scopeChanged =
+    !!existing &&
+    ((endpoint || null) !== (existing.endpoint ?? null) ||
+      (serverUrl || null) !== (existing.server_url ?? null) ||
+      (cliPath || null) !== (existing.cli_path ?? null) ||
+      (caPath || null) !== (existing.ca_cert_path ?? null) ||
+      systemCa !== (existing.use_system_ca ?? true));
 
   const save = async () => {
     try {
@@ -316,6 +325,13 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
             </p>
           )}
         </>
+      )}
+      {scopeChanged && (
+        <p className="warn-text small">
+          {kind === "bitwarden"
+            ? "Changing the server, the certificate settings or the bw executable forgets the stored API key and master password: enter the API key again above."
+            : "Changing the socket / named pipe forgets the pairing: pair again after saving."}
+        </p>
       )}
       <div className="actions">
         <button className="primary" onClick={save}>
@@ -634,9 +650,10 @@ function Appearance() {
   const [theme, setThemeState] = useState<ThemeName>(getTheme());
   const [zoom, setZoomState] = useState(getZoom());
   useEffect(() => {
-    // Ctrl +/- may change the scale while Settings is open.
-    const t = window.setInterval(() => setZoomState(getZoom()), 500);
-    return () => window.clearInterval(t);
+    // Ctrl +/- may change the scale while Settings is open (here or in another window).
+    const update = () => setZoomState(getZoom());
+    window.addEventListener("ui-zoom", update);
+    return () => window.removeEventListener("ui-zoom", update);
   }, []);
   const z = (v: number) => {
     setZoom(v);
@@ -916,7 +933,35 @@ function About(props: { version: string }) {
         Your passwords stay in your password managers; {BRAND.name} keeps references to their entries, and only the passwords you choose
         to save in it (encrypted with your master password).
       </p>
+      <Licences />
     </div>
+  );
+}
+
+/** Licences and notices of the third-party code and fonts shipped with the app (bundled files). */
+function Licences() {
+  const [text, setText] = useState<string | null>(null);
+  const [err, setErr] = useState("");
+  const show = async (file: string) => {
+    try {
+      const r = await fetch(`licenses/${file}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      setText(await r.text());
+      setErr("");
+    } catch (e) {
+      setErr(`Could not open the licence file (${errorMessage(e)}).`);
+    }
+  };
+  return (
+    <>
+      <div className="actions">
+        <button onClick={() => show("THIRD-PARTY.txt")}>Third-party licences</button>
+        <button onClick={() => show("fonts.txt")}>Font licences</button>
+        {text !== null && <button onClick={() => setText(null)}>Hide</button>}
+      </div>
+      {err && <p className="warn-text small">{err}</p>}
+      {text !== null && <pre className="licences mono small">{text}</pre>}
+    </>
   );
 }
 
@@ -942,12 +987,13 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
     try {
       await api.backupExport(master, b1, withSecrets, path);
       props.toast("ok", "Encrypted backup saved.");
-      setB1("");
-      setB2("");
     } catch (e) {
       props.toast("error", errorMessage(e));
     } finally {
+      // Never kept after an attempt (typed again to retry).
       setMaster("");
+      setB1("");
+      setB2("");
       setBusy(false);
     }
   };
@@ -957,6 +1003,8 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
     if (typeof r === "string") {
       setFile(r);
       setSummary(null);
+      setRMaster("");
+      setRPw("");
     }
   };
 
@@ -981,8 +1029,13 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
         setFile(null);
         setSummary(null);
       }
+      // After a successful check both passwords stay only for "Replace" (it needs them again).
     } catch (e) {
       props.toast("error", errorMessage(e));
+      // Wrong password or file: nothing is kept.
+      setRMaster("");
+      setRPw("");
+      setSummary(null);
     } finally {
       setBusy(false);
     }

@@ -93,11 +93,25 @@ export default function ConnectFlow(props: {
   const titleOf = (results: ProviderResult[] | undefined, pid: string, cref: string) =>
     results?.find((r) => r.provider_id === pid)?.candidates.find((c) => c.credential_ref === cref)?.title ?? null;
   const started = useRef(false);
+  // Closed by the user (cancel, ×, Esc, Close) or unmounted: nothing more may happen afterwards
+  // (no connection started, no dialog closed or opened). Checked after every await.
+  const closedRef = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const over = () => closedRef.current || !mounted.current;
 
   const runSearch = async (sc = scope, skip = skipped) => {
+    if (over()) return;
     setPhase("searching");
+    setUnlockPw({});
     try {
       const r = await api.credentialsSearch(searchTarget, sc, skip);
+      if (over()) return;
       setSearch(r);
       props.reload();
       const pick = spec.mode === "auto" && sc === "associated" && !started.current ? autoPick(r.results) : null;
@@ -110,8 +124,9 @@ export default function ConnectFlow(props: {
         setPhase("picking");
       }
     } catch (e) {
+      if (over()) return;
       props.toast("error", errorMessage(e));
-      props.onDone();
+      close();
     }
   };
 
@@ -130,7 +145,9 @@ export default function ConnectFlow(props: {
   }, []);
 
   const startConnect = (cred: CredentialChoice | null) => {
+    if (over()) return;
     started.current = true;
+    setUnlockPw({});
     chosen.current = cred;
     setPhase("connecting");
     setFailure(null);
@@ -146,14 +163,25 @@ export default function ConnectFlow(props: {
     };
     api
       .connectStart(req, onEvent)
-      .then((id) => (connectId.current = id))
+      .then((id) => {
+        connectId.current = id;
+        // Closed while it was starting: stop it.
+        if (closedRef.current) api.connectCancel(id).catch(() => {});
+      })
       .catch((e) => {
+        if (over()) return;
         setFailure({ message: errorMessage(e), credential_status: null });
         setPhase("failed");
       });
   };
 
   const onEvent = (ev: ConnectEvent) => {
+    if (closedRef.current) {
+      // Cancelled by the user: a session that still opened is closed again (no tab for it).
+      if (ev.type === "connected") api.sessionClose(ev.session_id).catch(() => {});
+      return;
+    }
+    if (!mounted.current) return;
     switch (ev.type) {
       case "stage":
         setStage(ev.stage);
@@ -287,7 +315,11 @@ export default function ConnectFlow(props: {
     api.connectRespond(id, r).catch((e) => props.toast("error", errorMessage(e)));
   };
 
-  const cancel = () => {
+  /** The user closes the dialog (cancel, ×, Esc, Close): a running attempt is stopped. */
+  const close = () => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    setUnlockPw({});
     if (connectId.current) api.connectCancel(connectId.current).catch(() => {});
     props.onDone();
   };
@@ -299,16 +331,19 @@ export default function ConnectFlow(props: {
         const pw = unlockPw[r.provider_id] ?? "";
         setUnlockPw((m) => ({ ...m, [r.provider_id]: "" }));
         const out = await api.providerAuthenticate(r.provider_id, pw);
+        if (over()) return;
         if (out.state !== "READY") props.toast("error", out.message ?? "Unlock failed.");
       } else if (r.action === "pair") {
         props.toast("info", `Approve the pairing request in ${r.provider_name} and give it a name.`);
         const out = await api.providerAuthenticate(r.provider_id, null);
+        if (over()) return;
         props.toast(out.state === "READY" ? "ok" : "error", out.message ?? out.state);
       }
     } catch (e) {
+      if (over()) return;
       props.toast("error", errorMessage(e));
     } finally {
-      setBusyProvider(null);
+      if (!over()) setBusyProvider(null);
     }
     runSearch();
   };
@@ -360,7 +395,7 @@ export default function ConnectFlow(props: {
 
   if (phase === "searching")
     return (
-      <Modal title={`Searching credentials for ${host?.address ?? profile?.address}`} onClose={props.onDone}>
+      <Modal title={`Searching credentials for ${host?.address ?? profile?.address}`} onClose={close}>
         <p className="muted">
           Querying {scope === "associated" ? "the password managers where this host is known" : "all allowed password managers"}…
           Your password manager may ask you to approve access.
@@ -372,7 +407,7 @@ export default function ConnectFlow(props: {
     const total = search.results.reduce((n, r) => n + r.candidates.length, 0);
     const notReady = search.results.filter((r) => !r.complete && !skipped.includes(r.provider_id));
     return (
-      <Modal title={`${isSftp ? "SFTP to" : "Connect to"} ${subjectLabel}`} onClose={props.onDone} wide>
+      <Modal title={`${isSftp ? "SFTP to" : "Connect to"} ${subjectLabel}`} onClose={close} wide>
         <p className="muted small">
           {search.scope_used === "associated"
             ? "Searched only the managers where this host was found before."
@@ -417,6 +452,7 @@ export default function ConnectFlow(props: {
                     className="link"
                     onClick={() => {
                       setSkipped((s) => [...s, r.provider_id]);
+                      setUnlockPw((m) => ({ ...m, [r.provider_id]: "" }));
                     }}
                   >
                     Skip this manager
@@ -523,7 +559,7 @@ export default function ConnectFlow(props: {
           >
             Key file…
           </button>
-          <button className="link" onClick={props.onDone}>
+          <button className="link" onClick={close}>
             Cancel
           </button>
         </div>
@@ -534,7 +570,7 @@ export default function ConnectFlow(props: {
 
   if (phase === "failed" && failure)
     return (
-      <Modal title="Connection failed" onClose={props.onDone}>
+      <Modal title="Connection failed" onClose={close}>
         <p className="error">{failure.message}</p>
         <div className="actions">
           <button
@@ -546,7 +582,7 @@ export default function ConnectFlow(props: {
             Search all allowed managers
           </button>
           {host && <button onClick={() => runSearch()}>Choose credential</button>}
-          <button onClick={props.onDone}>Close</button>
+          <button onClick={close}>Close</button>
         </div>
         {prompts}
       </Modal>
@@ -556,9 +592,9 @@ export default function ConnectFlow(props: {
   return (
     <>
       {!connected && !prompt && (
-        <Modal title={`${isSftp ? "SFTP: connecting" : "Connecting"} to ${host?.label ?? host?.address ?? spec.profile?.name ?? ""}`} onClose={cancel}>
+        <Modal title={`${isSftp ? "SFTP: connecting" : "Connecting"} to ${host?.label ?? host?.address ?? spec.profile?.name ?? ""}`} onClose={close}>
           <p className="muted">{STAGES[stage] ?? stage}</p>
-          <button onClick={cancel}>Cancel</button>
+          <button onClick={close}>Cancel</button>
         </Modal>
       )}
       {prompts}
@@ -629,10 +665,18 @@ function KiPrompt(props: {
 }) {
   const { ev } = props;
   const [vals, setVals] = useState(ev.prompts.map(() => ({ value: "", use_credential: false })));
+  const inputs = useRef<(HTMLInputElement | null)[]>([]);
   const send = () => {
     const a = vals;
     setVals(ev.prompts.map(() => ({ value: "", use_credential: false })));
     props.respond({ type: "keyboard", answers: a });
+  };
+  // Enter goes to the next question still to answer; on the last one it sends the answers.
+  const next = (i: number) => {
+    for (let j = i + 1; j < ev.prompts.length; j++) {
+      if (!vals[j].use_credential && inputs.current[j]) return inputs.current[j]!.focus();
+    }
+    send();
   };
   return (
     <Modal title={ev.name || "Server authentication"} onClose={() => props.respond({ type: "keyboard", answers: null })}>
@@ -640,23 +684,24 @@ function KiPrompt(props: {
       <p className="muted small">These questions come from the server. Answer them yourself.</p>
       {ev.prompts.map((p, i) => (
         <div key={i}>
-          <label className="field">
-            <span>{p.prompt}</span>
-            <input
-              type={p.echo ? "text" : "password"}
-              autoComplete="off"
-              disabled={vals[i].use_credential}
-              value={vals[i].value}
-              onChange={(e) => setVals(vals.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
-              onKeyDown={(e) => e.key === "Enter" && send()}
-            />
-          </label>
+          <SecretInput
+            label={p.prompt}
+            echo={p.echo}
+            autoFocus={i === 0}
+            disabled={vals[i].use_credential}
+            value={vals[i].value}
+            onChange={(v) => setVals((cur) => cur.map((x, j) => (j === i ? { ...x, value: v } : x)))}
+            onEnter={() => next(i)}
+            inputRef={(el) => {
+              inputs.current[i] = el;
+            }}
+          />
           {!p.echo && ev.can_use_credential && (
             <label className="check small">
               <input
                 type="checkbox"
                 checked={vals[i].use_credential}
-                onChange={(e) => setVals(vals.map((x, j) => (j === i ? { value: "", use_credential: e.target.checked } : x)))}
+                onChange={(e) => setVals((cur) => cur.map((x, j) => (j === i ? { value: "", use_credential: e.target.checked } : x)))}
               />
               Answer this prompt with the selected credential's password
             </label>

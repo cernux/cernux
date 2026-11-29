@@ -403,11 +403,30 @@ try {
     await waitFor(() => byText(".sidebar .group", "Recent"), "Recent group");
   });
 
-  await step("Ctrl+Shift+F opens the terminal search", async () => {
+  await step("Ctrl+Shift+F searches the terminal (match found and highlighted; the clipboard is left alone)", async () => {
+    const clipboard = (cmd, args) =>
+      wd("POST", s("/execute/async"), {
+        script: `const done = arguments[arguments.length - 1]; window.__TAURI_INTERNALS__.invoke(arguments[0], arguments[1]).then((v) => done(v ?? true), (e) => done("ERR " + e));`,
+        args: [cmd, args ?? {}],
+      });
+    await clipboard("plugin:clipboard-manager|write_text", { text: "e2e-clipboard-before-search" });
     await click((await find(".xterm-helper-textarea"))[0]).catch(() => {});
     await chord([CTRL, SHIFT], "f");
     const input = await waitFor(async () => (await find(".term-search input"))[0], "search bar");
     await type(input, "E2E-42");
+    // "E2E-42" was printed by the first connection step: found, selected, "n of m" shown (the
+    // highlights are xterm.js decorations: without allowProposedApi, finding a match threw).
+    const state = await waitFor(
+      () =>
+        js(`const b = document.querySelector(".term-search"); if (!b) return null;
+          const count = b.querySelector(".term-search-count")?.textContent ?? "";
+          return b.dataset.found === "true" && /^\\d+ of \\d+$/.test(count) && !b.querySelector("input").classList.contains("not-found") ? { count } : null;`),
+      "search match",
+      5000,
+    );
+    console.log("     search:", state.count);
+    await sleep(500);
+    assert.equal(await clipboard("plugin:clipboard-manager|read_text"), "e2e-clipboard-before-search", "searching must not copy the match");
     await keys(ESC);
     await waitFor(async () => (await find(".term-search")).length === 0, "search bar closed");
   });

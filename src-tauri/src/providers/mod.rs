@@ -152,7 +152,11 @@ pub trait CredentialProvider: Send + Sync {
     async fn search(&self, query: &HostQuery) -> SearchOutcome;
     /// Fetch the current secret for `credential_ref` (never cached: spec A16).
     async fn resolve(&self, credential_ref: &str, query: &HostQuery) -> Result<Resolved, ResolveError>;
-    /// Lock the provider session owned by this app (never external sessions).
+    /// Refuse any further work from now on (the app is locking). Synchronous and immediate, so
+    /// tasks that already hold this provider cannot start a new login/unlock while `lock()` waits
+    /// behind them.
+    fn close(&self);
+    /// Lock the provider session owned by this app (never external sessions). Implies `close`.
     async fn lock(&self);
     /// Create a login entry and return its reference. Only on an explicit choice of the user.
     async fn save_login(&self, _login: &NewLogin<'_>) -> Result<String, String> {

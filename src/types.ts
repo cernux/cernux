@@ -321,7 +321,14 @@ export type ConnectResponse =
   | { type: "agent_identity"; index: number | null }
   | { type: "login_key"; index: number | null };
 
-export type TermEvent = { type: "data"; data: string } | { type: "closed"; reason: string } | { type: "locked" };
+export type TermEvent =
+  /** Scrollback replayed on attach, before any live data: not acknowledged; answers xterm.js
+   * would give to old queries in it are never sent to the server. */
+  | { type: "replay"; data: string }
+  /** Live output; `n` (bytes) is acknowledged with session_ack once the terminal processed it. */
+  | { type: "data"; data: string; n: number }
+  | { type: "closed"; reason: string }
+  | { type: "locked" };
 
 export interface ConnSummary {
   user: string;

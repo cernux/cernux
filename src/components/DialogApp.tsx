@@ -7,7 +7,7 @@ import type { DialogInit, StateView } from "../types";
 import { HostEditor, ProfileEditor } from "./Editors";
 import ImportDialog from "./ImportDialog";
 import SettingsDialog from "./SettingsDialog";
-import { InWindow, Toast, Toasts } from "./ui";
+import { InWindow, Toasts, useToasts } from "./ui";
 
 /**
  * A dialog window (label `dlg-*`): Settings, Import hosts, or the editor of a host / manual
@@ -21,15 +21,10 @@ export default function DialogApp() {
   const [version, setVersion] = useState("");
   const [paths, setPaths] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const { toasts, toast, dismiss } = useToasts();
   const kindRef = useRef<string | null>(null);
   useActivityPing();
 
-  const toast = useCallback((kind: Toast["kind"], text: string) => {
-    const id = Date.now() + Math.random();
-    setToasts((x) => [...x.slice(-4), { id, kind, text }]);
-    setTimeout(() => setToasts((x) => x.filter((y) => y.id !== id)), kind === "error" ? 9000 : 5000);
-  }, []);
   const reload = useCallback(() => {
     api
       .stateGet()
@@ -57,7 +52,12 @@ export default function DialogApp() {
     reload();
     const unState = listen("state-changed", () => reload());
     // Files dropped on the main window while this Import window is open.
-    const unPaths = listen<string[]>("import-paths", (e) => addPaths(e.payload));
+    const unPaths = listen("import-paths", () => {
+      api
+        .dialogTakePaths()
+        .then((p) => p.length && addPaths(p))
+        .catch(() => {});
+    });
     // Files dropped on this window (Import only).
     const unDrop = getCurrentWebview().onDragDropEvent((ev) => {
       if (ev.payload.type === "drop" && kindRef.current === "import" && ev.payload.paths.length) addPaths(ev.payload.paths);
@@ -105,7 +105,7 @@ export default function DialogApp() {
   return (
     <InWindow.Provider value={true}>
       {body}
-      <Toasts toasts={toasts} dismiss={(id) => setToasts((x) => x.filter((y) => y.id !== id))} />
+      <Toasts toasts={toasts} dismiss={dismiss} />
     </InWindow.Provider>
   );
 }

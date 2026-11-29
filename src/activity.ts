@@ -3,7 +3,12 @@ import { api } from "./api";
 
 let last = 0;
 
-/** Report real user activity (keys, clicks) for the backend inactivity lock, throttled. */
+/**
+ * Report real user activity (keys, clicks, pastes) for the backend inactivity lock, throttled.
+ * The backend does not count terminal input as activity (a server could make the terminal answer
+ * queries on its own), so terminal keystrokes are seen here: capture phase, because xterm.js
+ * stops the propagation of the keys it handles.
+ */
 export function useActivityPing() {
   useEffect(() => {
     const ping = () => {
@@ -13,11 +18,10 @@ export function useActivityPing() {
         api.activity().catch(() => {});
       }
     };
-    window.addEventListener("keydown", ping);
-    window.addEventListener("mousedown", ping);
+    const events = ["keydown", "mousedown", "paste"] as const;
+    for (const ev of events) window.addEventListener(ev, ping, true);
     return () => {
-      window.removeEventListener("keydown", ping);
-      window.removeEventListener("mousedown", ping);
+      for (const ev of events) window.removeEventListener(ev, ping, true);
     };
   }, []);
 }

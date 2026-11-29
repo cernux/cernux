@@ -1,15 +1,10 @@
 import "./boot";
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
-import App from "./components/App";
-import { getTermFont, initPrefs } from "./prefs";
-import { loadTermFont } from "./fonts";
-import DetachedApp from "./components/DetachedApp";
-import SftpApp from "./components/SftpApp";
-import DialogApp from "./components/DialogApp";
+import { initPrefs } from "./prefs";
+import { registerTermFonts } from "./fonts";
 import { DialogHost } from "./components/dialogs";
 
 // Never navigate the privileged WebView anywhere (links, drops, window.open).
@@ -44,16 +39,28 @@ window.addEventListener("keydown", (e) => {
 
 // Theme and scale apply to every window, including the lock screen and detached terminals.
 initPrefs();
+// Bundled fonts: registered everywhere (loaded on use); terminals wait for theirs (LazyTerminal).
+registerTermFonts();
 
 const label = getCurrentWebviewWindow().label;
 
-// The terminal font is loaded before anything renders (terminals measure their cells once);
-// never waits more than 1.5 s.
-Promise.race([loadTermFont(getTermFont()), new Promise((r) => setTimeout(r, 1500))]).finally(() => {
-  ReactDOM.createRoot(document.getElementById("root")!).render(
-    <React.StrictMode>
-      {label === "main" ? <App /> : label.startsWith("sftp-") ? <SftpApp /> : label.startsWith("dlg-") ? <DialogApp /> : <DetachedApp />}
-      <DialogHost />
-    </React.StrictMode>,
-  );
-});
+// Each kind of window loads only its own code: dialog and SFTP windows never load the terminal
+// (xterm.js), which itself waits for the terminal font (LazyTerminal).
+const Root = lazy(() =>
+  label === "main"
+    ? import("./components/App")
+    : label.startsWith("sftp-")
+      ? import("./components/SftpApp")
+      : label.startsWith("dlg-")
+        ? import("./components/DialogApp")
+        : import("./components/DetachedApp"),
+);
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <Suspense fallback={null}>
+      <Root />
+    </Suspense>
+    <DialogHost />
+  </React.StrictMode>,
+);

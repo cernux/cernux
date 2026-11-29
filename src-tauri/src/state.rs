@@ -54,8 +54,20 @@ pub struct AppState {
     pub windrag: crate::windrag::WinDrag,
     /// Files to show in an Import dialog window that is being opened (label -> paths).
     pub dialog_paths: std::sync::Mutex<HashMap<String, Vec<String>>>,
+    /// Background sync results waiting for the main window. Events only say "something new":
+    /// any window may listen to any event name, so data goes through main-only commands.
+    pub sync_reports: std::sync::Mutex<Vec<crate::sources::SyncReport>>,
     last_activity: std::sync::Mutex<Instant>,
+    /// Failed master-password checks (unlock and re-authentication): progressive delay.
     failures: std::sync::Mutex<u32>,
+    /// Serializes lock / unlock / create / restore so they can never interleave (an unlock
+    /// finishing in the middle of a lock left `unlocked = true` with no vault).
+    lifecycle: Mutex<()>,
+    /// Master-password checks run one at a time (parallel attempts would skip the delay).
+    password_checks: Mutex<()>,
+    /// Interface-only changes (collapsed groups, SFTP folders) waiting to be written.
+    dirty: AtomicBool,
+    save_scheduled: AtomicBool,
     pub app: OnceLock<AppHandle>,
     /// The data was copied from SSH Client's folder at this start (legacy.rs, D35).
     pub legacy_imported: AtomicBool,
@@ -104,8 +116,13 @@ impl AppState {
             pending_saves: std::sync::Mutex::new(HashMap::new()),
             windrag: crate::windrag::WinDrag::default(),
             dialog_paths: std::sync::Mutex::new(HashMap::new()),
+            sync_reports: std::sync::Mutex::new(Vec::new()),
             last_activity: std::sync::Mutex::new(Instant::now()),
             failures: std::sync::Mutex::new(0),
+            lifecycle: Mutex::new(()),
+            password_checks: Mutex::new(()),
+            dirty: AtomicBool::new(false),
+            save_scheduled: AtomicBool::new(false),
             app: OnceLock::new(),
             legacy_imported: AtomicBool::new(false),
         }
@@ -114,6 +131,10 @@ impl AppState {
     /// Keep a typed password until the user answers the "save it?" question (or 5 minutes).
     #[allow(clippy::too_many_arguments)]
     pub fn offer_save(&self, token: &str, profile_id: &str, username: &str, address: &str, port: u16, title: &str, password: zeroize::Zeroizing<String>) {
+        // A connection task that finishes after a lock must not keep the typed password.
+        if !self.is_unlocked() {
+            return;
+        }
         let mut m = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
         m.retain(|_, p| p.created.elapsed() < SAVE_OFFER_TTL);
         m.insert(
@@ -132,13 +153,23 @@ impl AppState {
 
     /// The offer for this token (removed), if not expired.
     pub fn take_save(&self, token: &str) -> Option<PendingSave> {
-        let p = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).remove(token)?;
-        (p.created.elapsed() < SAVE_OFFER_TTL).then_some(p)
+        let mut m = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|_, p| p.created.elapsed() < SAVE_OFFER_TTL);
+        m.remove(token)
     }
 
-    /// Put an offer back (saving in the password manager failed: the user may retry).
-    pub fn restore_save(&self, token: &str, offer: PendingSave) {
-        self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).insert(token.to_string(), offer);
+    /// Put an offer back (saving in the password manager failed: the user may retry), unless the
+    /// app was locked meanwhile (`epoch` is the one seen when the offer was taken).
+    pub fn restore_save(&self, token: &str, offer: PendingSave, epoch: u64) {
+        let mut m = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_unlocked() && self.epoch() == epoch && offer.created.elapsed() < SAVE_OFFER_TTL {
+            m.insert(token.to_string(), offer);
+        }
+    }
+
+    /// Wipe offers older than SAVE_OFFER_TTL (called periodically: nobody may answer them).
+    fn prune_saves(&self) {
+        self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, p| p.created.elapsed() < SAVE_OFFER_TTL);
     }
 
     pub fn runtime_dir(&self) -> PathBuf {
@@ -159,7 +190,8 @@ impl AppState {
 
     /// Authorization only. It does NOT count as user activity: background tasks (source-file
     /// watcher...) go through here too and must never keep the app unlocked. User activity is
-    /// reported by the `activity` command and terminal input.
+    /// reported by the `activity` command only (keys/clicks seen by the windows); terminal input is
+    /// not counted because xterm.js also answers the server's queries (DSR, DA) by itself.
     pub fn require_unlocked(&self) -> AppResult<()> {
         if self.is_unlocked() {
             Ok(())
@@ -182,10 +214,53 @@ impl AppState {
         self.mutate_inner(f, true).await
     }
 
-    /// Same as `mutate`, without telling the windows to refresh (interface state nobody else
-    /// shows: collapsed groups, SFTP folders).
+    /// Interface state nobody else shows (collapsed groups, SFTP folders): applied in memory now,
+    /// written a few seconds later together with any other such change (each write re-encrypts the
+    /// whole vault and syncs it to disk), without telling the windows to refresh. Pending changes
+    /// are written on lock/exit and by any regular `mutate`.
     pub async fn mutate_quiet<R>(&self, f: impl FnOnce(&mut State) -> AppResult<R>) -> AppResult<R> {
-        self.mutate_inner(f, false).await
+        self.require_unlocked()?;
+        let r = {
+            let mut g = self.vault.lock().await;
+            let u = g.as_mut().ok_or(AppError::Locked)?;
+            let backup = u.state.clone();
+            match f(&mut u.state) {
+                Ok(r) => r,
+                Err(e) => {
+                    u.state = backup;
+                    return Err(e);
+                }
+            }
+        };
+        self.dirty.store(true, Ordering::SeqCst);
+        if !self.save_scheduled.swap(true, Ordering::SeqCst) {
+            if let Some(app) = self.app.get() {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let st = app.state::<Arc<AppState>>();
+                    st.save_scheduled.store(false, Ordering::SeqCst);
+                    st.flush().await;
+                });
+            } else {
+                self.save_scheduled.store(false, Ordering::SeqCst);
+                self.flush().await;
+            }
+        }
+        Ok(r)
+    }
+
+    /// Write pending interface-only changes (best effort: they are not worth failing for).
+    pub async fn flush(&self) {
+        if !self.dirty.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let mut g = self.vault.lock().await;
+        if let Some(u) = g.as_mut() {
+            if blocking(|| u.save()).is_err() {
+                self.dirty.store(true, Ordering::SeqCst);
+            }
+        }
     }
 
     async fn mutate_inner<R>(&self, f: impl FnOnce(&mut State) -> AppResult<R>, notify: bool) -> AppResult<R> {
@@ -200,10 +275,13 @@ impl AppState {
                 return Err(e);
             }
         };
-        if let Err(e) = u.save() {
+        // Serialize + encrypt + fsync: off the async workers (other tasks keep running).
+        if let Err(e) = blocking(|| u.save()) {
             u.state = backup;
             return Err(e);
         }
+        drop(backup);
+        self.dirty.store(false, Ordering::SeqCst);
         self.auto_lock_minutes.store(u.state.settings.auto_lock_minutes, Ordering::SeqCst);
         drop(g);
         // The main window and open dialog windows refresh what they show (no payload).
@@ -213,8 +291,38 @@ impl AppState {
         Ok(r)
     }
 
+    /// Progressive delay before a master-password check after failures (unlock and the
+    /// re-authentication of export/restore/password change share it). One check at a time.
+    async fn checked_password<T>(&self, check: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T>
+    where
+        T: Send + 'static,
+    {
+        let _one = self.password_checks.lock().await;
+        let n = *self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if n > 0 {
+            let secs = (1u64 << (n - 1).min(5)).min(30);
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+        }
+        let res = tokio::task::spawn_blocking(check).await.map_err(|_| AppError::Other("internal error".into()))?;
+        let mut f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        match &res {
+            Ok(_) => *f = 0,
+            Err(AppError::BadPassword) | Err(AppError::Integrity) => *f = f.saturating_add(1),
+            Err(_) => {}
+        }
+        res
+    }
+
+    async fn password_check(&self) -> AppResult<crate::vault::PasswordCheck> {
+        self.require_unlocked()?;
+        let g = self.vault.lock().await;
+        Ok(g.as_ref().ok_or(AppError::Locked)?.password_check())
+    }
+
     async fn finish_unlock(&self, u: Unlocked) {
-        self.auto_lock_minutes.store(u.state.settings.auto_lock_minutes, Ordering::SeqCst);
+        // Never trust a value the settings screen would refuse (a crafted file could disable the
+        // inactivity lock with a huge number).
+        self.auto_lock_minutes.store(u.state.settings.auto_lock_minutes.clamp(1, 1440), Ordering::SeqCst);
         let rt = self.runtime_dir();
         let mut map = HashMap::new();
         for p in &u.state.providers {
@@ -228,6 +336,7 @@ impl AppState {
 
     pub async fn create(&self, password: String) -> AppResult<()> {
         let password = zeroize::Zeroizing::new(password);
+        let _life = self.lifecycle.lock().await;
         if vault::exists(&self.data_dir) {
             return Err(AppError::AlreadyExists);
         }
@@ -241,40 +350,29 @@ impl AppState {
 
     pub async fn unlock(&self, password: String) -> AppResult<()> {
         let password = zeroize::Zeroizing::new(password);
+        let _life = self.lifecycle.lock().await;
         if self.is_unlocked() {
             return Ok(());
         }
         // Progressive local delay after failures (in addition to the Argon2id cost).
-        let n = *self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        if n > 0 {
-            let secs = (1u64 << (n - 1).min(5)).min(30);
-            tokio::time::sleep(Duration::from_secs(secs)).await;
-        }
         let dir = self.data_dir.clone();
-        let res = tokio::task::spawn_blocking(move || Unlocked::unlock(&dir, &password))
-            .await
-            .map_err(|_| AppError::Other("internal error".into()))?;
-        match res {
-            Ok(u) => {
-                *self.failures.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-                self.finish_unlock(u).await;
-                Ok(())
-            }
-            Err(e) => {
-                *self.failures.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-                Err(e)
-            }
-        }
+        let u = self.checked_password(move || Unlocked::unlock(&dir, &password)).await?;
+        self.finish_unlock(u).await;
+        Ok(())
     }
 
     pub async fn change_password(&self, current: String, new: String) -> AppResult<()> {
         let current = zeroize::Zeroizing::new(current);
         let new = zeroize::Zeroizing::new(new);
-        self.require_unlocked()?;
+        crate::vault::check_new_password(&new)?;
+        // Verify first (throttled, without holding the vault), then re-key.
+        let check = self.password_check().await?;
+        let cur = current.clone();
+        self.checked_password(move || check.verify(&cur)).await.map_err(|_| AppError::invalid("The current master password is not correct."))?;
         let mut g = self.vault.lock().await;
         let u = g.as_mut().ok_or(AppError::Locked)?;
         // Argon2 twice (verify + new): run on the blocking pool without holding a runtime thread.
-        tokio::task::block_in_place(|| u.change_password(&current, &new))
+        blocking(|| u.change_password(&current, &new))
     }
 
     /// Encrypted backup of the current data. Requires the master password again (someone at an
@@ -282,50 +380,52 @@ impl AppState {
     pub async fn export_backup(&self, master: String, backup_password: String, include_secrets: bool) -> AppResult<Vec<u8>> {
         let master = zeroize::Zeroizing::new(master);
         let backup_password = zeroize::Zeroizing::new(backup_password);
-        self.require_unlocked()?;
-        let g = self.vault.lock().await;
-        let u = g.as_ref().ok_or(AppError::Locked)?;
-        tokio::task::block_in_place(|| {
-            u.verify_password(&master).map_err(|_| AppError::invalid("The master password is not correct."))?;
-            crate::vault::export_backup(&u.state, &backup_password, include_secrets, crate::vault::KDF_DEFAULT)
-        })
+        crate::vault::check_new_password(&backup_password)?;
+        let check = self.password_check().await?;
+        self.checked_password(move || check.verify(&master)).await.map_err(|_| AppError::invalid("The master password is not correct."))?;
+        // Copy the state and encrypt it without holding the vault (Argon2 for the backup key).
+        let state = self.read(|s| s.clone()).await?;
+        tokio::task::spawn_blocking(move || crate::vault::export_backup(&state, &backup_password, include_secrets, crate::vault::KDF_DEFAULT))
+            .await
+            .map_err(|_| AppError::Other("internal error".into()))?
     }
 
     /// Decrypt a backup (preview or restore). Requires the master password of this vault.
     pub async fn open_backup(&self, master: String, bytes: Vec<u8>, backup_password: String) -> AppResult<(crate::vault::BackupFile, State)> {
         let master = zeroize::Zeroizing::new(master);
         let backup_password = zeroize::Zeroizing::new(backup_password);
-        self.require_unlocked()?;
-        {
-            let g = self.vault.lock().await;
-            let u = g.as_ref().ok_or(AppError::Locked)?;
-            tokio::task::block_in_place(|| u.verify_password(&master)).map_err(|_| AppError::invalid("The master password is not correct."))?;
-        }
-        tokio::task::block_in_place(|| crate::vault::read_backup(&bytes, &backup_password)).map_err(|e| match e {
-            AppError::BadPassword | AppError::Integrity => AppError::invalid("Wrong backup password, or the file is damaged."),
-            e => e,
-        })
+        let check = self.password_check().await?;
+        self.checked_password(move || check.verify(&master)).await.map_err(|_| AppError::invalid("The master password is not correct."))?;
+        tokio::task::spawn_blocking(move || crate::vault::read_backup(&bytes, &backup_password))
+            .await
+            .map_err(|_| AppError::Other("internal error".into()))?
+            .map_err(|e| match e {
+                AppError::BadPassword | AppError::Integrity => AppError::invalid("Wrong backup password, or the file is damaged."),
+                e => e,
+            })
     }
 
     /// Replace all data with a backup's (open sessions keep running). Without secrets in the
-    /// backup, the current credentials of password managers with the same id are kept.
+    /// backup, current credentials are kept only where they still belong to the same thing:
+    /// password managers with the same id AND the same server/program/CA/socket, and saved SSH
+    /// passwords of connections with the same id, server account and an auth that uses them.
     pub async fn restore_state(&self, mut new: State, includes_secrets: bool) -> AppResult<()> {
         self.require_unlocked()?;
+        // A crafted or old backup must not bring settings the app would refuse (e.g. an
+        // auto-lock of 4 billion minutes).
+        new.settings.validate()?;
         let ids: Vec<String> = {
             let mut g = self.vault.lock().await;
             let u = g.as_mut().ok_or(AppError::Locked)?;
             if !includes_secrets {
-                for p in &new.providers {
-                    if let Some(sec) = u.state.provider_secrets.get(&p.id) {
-                        new.provider_secrets.insert(p.id.clone(), sec.clone());
-                    }
-                }
+                merge_kept_secrets(&u.state, &mut new);
             }
             let old = std::mem::replace(&mut u.state, new);
-            if let Err(e) = u.save() {
+            if let Err(e) = blocking(|| u.save()) {
                 u.state = old;
                 return Err(e);
             }
+            self.dirty.store(false, Ordering::SeqCst);
             self.auto_lock_minutes.store(u.state.settings.auto_lock_minutes, Ordering::SeqCst);
             u.state.providers.iter().map(|p| p.id.clone()).collect()
         };
@@ -334,11 +434,15 @@ impl AppState {
         for id in old.iter().chain(ids.iter()) {
             self.rebuild_provider(id).await?;
         }
+        if let Some(app) = self.app.get() {
+            let _ = app.emit("state-changed", ());
+        }
         Ok(())
     }
 
     /// Lock everything (manual, inactivity, suspend, exit).
     pub async fn lock(&self, reason: &str) {
+        let _life = self.lifecycle.lock().await;
         let was_unlocked = self.unlocked.swap(false, Ordering::SeqCst);
         self.epoch.fetch_add(1, Ordering::SeqCst);
         // Cancel pending interactive prompts and in-flight connections/searches.
@@ -346,21 +450,38 @@ impl AppState {
         for (_, h) in self.connects.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             h.abort();
         }
-        let provs: Vec<_> = self.providers.write().await.drain().map(|(_, p)| p).collect();
-        for p in provs {
-            let _ = tokio::time::timeout(Duration::from_secs(15), p.lock()).await;
-        }
-        providers::bitwarden::cleanup_runtime(&self.runtime_dir());
+        self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        // Wipe the keys first (nothing below needs them); pending interface changes are written.
         let disconnect = {
             let mut g = self.vault.lock().await;
+            if self.dirty.swap(false, Ordering::SeqCst) {
+                if let Some(u) = g.as_mut() {
+                    let _ = blocking(|| u.save());
+                }
+            }
             let d = g.as_ref().map(|u| u.state.settings.disconnect_on_lock).unwrap_or(true);
             *g = None; // drops DEK/state key (zeroized)
             d
         };
-        self.sessions.on_lock(disconnect).await;
-        self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        // Password managers: closed at once (a provider refuses any further work even if its
+        // lock below times out behind a slow CLI call), then locked in parallel.
+        let provs: Vec<_> = self.providers.write().await.drain().map(|(_, p)| p).collect();
+        for p in &provs {
+            p.close();
+        }
+        let mut locks = tokio::task::JoinSet::new();
+        for p in provs {
+            locks.spawn(async move { p.lock().await });
+        }
+        // Wait at most 15 s; a lock stuck behind a slow CLI call keeps running in the background
+        // and still logs out and deletes the CLI data once that call ends.
+        let _ = tokio::time::timeout(Duration::from_secs(15), async { while locks.join_next().await.is_some() {} }).await;
+        locks.detach_all();
+        providers::bitwarden::cleanup_runtime(&self.runtime_dir());
+        // Never hang the lock on a stalled SSH connection.
+        let _ = tokio::time::timeout(Duration::from_secs(10), self.sessions.on_lock(disconnect)).await;
         // SFTP gives file access on the server: always closed on lock.
-        self.sftp.close_all().await;
+        let _ = tokio::time::timeout(Duration::from_secs(10), self.sftp.close_all()).await;
         if let Some(app) = self.app.get() {
             // Close detached terminal windows (sessions stay in the backend) and SFTP windows.
             let mut labels: Vec<String> = self.detached.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
@@ -368,6 +489,7 @@ impl AppState {
             // Dialog windows (Settings, Import, editors) show and change app data.
             labels.extend(app.webview_windows().into_keys().filter(|l| l.starts_with(crate::commands::DLG)));
             self.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.sync_reports.lock().unwrap_or_else(|e| e.into_inner()).clear();
             for l in labels {
                 if let Some(w) = app.get_webview_window(&l) {
                     let _ = w.destroy();
@@ -405,6 +527,7 @@ impl AppState {
                 let mono_d = mono.duration_since(last_mono);
                 last_wall = wall;
                 last_mono = mono;
+                me.prune_saves();
                 if !me.is_unlocked() {
                     continue;
                 }
@@ -433,18 +556,59 @@ impl AppState {
 
     /// Replace (or remove) the runtime of one provider after a config change.
     pub async fn rebuild_provider(&self, id: &str) -> AppResult<()> {
+        let epoch = self.epoch();
         let (inst, secret) = self
             .read(|s| (s.provider(id).cloned(), s.provider_secrets.get(id).cloned()))
             .await?;
-        let old = self.providers.write().await.remove(id);
+        // Swap under one write lock, and only while still unlocked in the same session: a
+        // provider built after a lock would keep credentials in memory while locked.
+        let old = {
+            let mut map = self.providers.write().await;
+            if !self.is_unlocked() || self.epoch() != epoch {
+                return Err(AppError::Locked);
+            }
+            let old = map.remove(id);
+            if let Some(inst) = inst {
+                map.insert(id.to_string(), providers::build(&inst, secret.as_ref(), &self.runtime_dir()));
+            }
+            old
+        };
         if let Some(old) = old {
+            old.close();
             old.lock().await;
         }
-        if let Some(inst) = inst {
-            let p = providers::build(&inst, secret.as_ref(), &self.runtime_dir());
-            self.providers.write().await.insert(id.to_string(), p);
-        }
         Ok(())
+    }
+
+    /// Is `p` still the runtime registered for `id` in this unlocked session?
+    pub async fn is_current_provider(&self, id: &str, p: &Arc<dyn CredentialProvider>, epoch: u64) -> bool {
+        self.is_unlocked() && self.epoch() == epoch && self.providers.read().await.get(id).is_some_and(|cur| Arc::ptr_eq(cur, p))
+    }
+}
+
+/// Run blocking work (encryption, fsync, Argon2) without stalling the other tasks of an async
+/// worker; inline on a single-threaded runtime (tests), where block_in_place is not allowed.
+fn blocking<R>(f: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
+
+/// Restore without credentials: keep the current secrets that still belong to the restored
+/// configuration (see `restore_state`).
+fn merge_kept_secrets(cur: &State, new: &mut State) {
+    for p in &new.providers {
+        let same = cur.providers.iter().find(|c| c.id == p.id).is_some_and(|c| c.same_secret_scope(p));
+        if let (true, Some(sec)) = (same, cur.provider_secrets.get(&p.id)) {
+            new.provider_secrets.insert(p.id.clone(), sec.clone());
+        }
+    }
+    for p in &new.profiles {
+        let same = cur.profiles.iter().find(|c| c.id == p.id).is_some_and(|c| c.same_account(p));
+        if let (true, true, Some(sec)) = (same, p.auth.uses_saved_password(), cur.profile_secrets.get(&p.id)) {
+            new.profile_secrets.insert(p.id.clone(), sec.clone());
+        }
     }
 }
 
@@ -518,4 +682,62 @@ mod tests {
         assert_eq!(port, 2201);
         assert!(has_secret, "current credentials kept when the backup has none");
     }
+
+    #[test]
+    fn restore_without_secrets_keeps_only_secrets_that_still_belong() {
+        use crate::model::*;
+        use crate::secret::Sensitive;
+        let bw = |url: &str| ProviderInstance {
+            id: "bw".into(),
+            kind: ProviderKind::Bitwarden,
+            name: "bw".into(),
+            enabled: true,
+            endpoint: None,
+            server_url: Some(url.into()),
+            cli_path: None,
+            ca_cert_path: None,
+            use_system_ca: true,
+            remember_master_password: false,
+        };
+        let prof = |id: &str, addr: &str, auth: ProfileAuth| Profile {
+            id: id.into(),
+            name: id.into(),
+            context_id: None,
+            address: addr.into(),
+            port: 22,
+            username: "u".into(),
+            auth,
+            sudo: SudoConfig::default(),
+            login_key: None,
+            list_id: None,
+            has_saved_password: false,
+            save_offer_declined: false,
+        };
+        let mut cur = State::new_default();
+        cur.providers.push(bw("https://new.example"));
+        cur.provider_secrets.insert(
+            "bw".into(),
+            ProviderSecret::Bitwarden { client_id: Sensitive::new("user.x".into()), client_secret: Sensitive::new("s".into()), master_password: None },
+        );
+        for (id, addr) in [("same", "10.0.0.1"), ("moved", "10.0.0.2"), ("ask", "10.0.0.3")] {
+            cur.profiles.push(prof(id, addr, ProfileAuth::SavedPassword));
+            cur.profile_secrets.insert(id.into(), ProfileSecret { password: format!("pw-{id}") });
+        }
+        // Backup: old server URL, one connection moved, one switched to "ask".
+        let mut new = State::new_default();
+        new.providers.push(bw("https://old.example"));
+        new.profiles.push(prof("same", "10.0.0.1", ProfileAuth::SavedPassword));
+        new.profiles.push(prof("moved", "10.9.9.9", ProfileAuth::SavedPassword));
+        new.profiles.push(prof("ask", "10.0.0.3", ProfileAuth::AskPassword));
+        merge_kept_secrets(&cur, &mut new);
+        assert!(new.provider_secrets.is_empty(), "API key must not follow the provider to another server");
+        assert_eq!(new.profile_secrets.len(), 1);
+        assert_eq!(new.profile_secrets["same"].password, "pw-same");
+        // Same server: kept.
+        let mut new2 = State::new_default();
+        new2.providers.push(bw("https://new.example"));
+        merge_kept_secrets(&cur, &mut new2);
+        assert!(new2.provider_secrets.contains_key("bw"));
+    }
+
 }

@@ -247,6 +247,17 @@ export function themeLogo(def: ThemeDef): LogoPalette {
 
 let lastIcon = "";
 
+/** The native icons are recoloured by the main window and the dialog windows (Settings changes the
+ * theme) only: the backend refuses brand_apply from terminal and SFTP windows. */
+function mayApplyBrand(): boolean {
+  try {
+    const label = getCurrentWebview().label;
+    return label === "main" || label.startsWith("dlg-");
+  } catch {
+    return false;
+  }
+}
+
 /** "#rrggbb" + alpha -> "rgba(r, g, b, a)". */
 function rgba(hex: string, a: number): string {
   const n = parseInt(hex.slice(1, 7), 16);
@@ -278,7 +289,7 @@ function applyTheme() {
   const logo = themeLogo(def);
   for (const [k, name] of Object.entries(LOGO_VARS)) root.style.setProperty(name, logo[k as keyof LogoPalette]);
   const key = JSON.stringify(logo);
-  if (key !== lastIcon) {
+  if (key !== lastIcon && mayApplyBrand()) {
     lastIcon = key;
     invoke("brand_apply", { palette: logo }).catch(() => {
       lastIcon = "";
@@ -301,6 +312,8 @@ function applyZoom() {
   getCurrentWebview()
     .setZoom(getZoom())
     .catch(() => {});
+  // Settings shows the scale (changed with Ctrl +/- in any window).
+  window.dispatchEvent(new Event("ui-zoom"));
 }
 
 export function setZoom(z: number) {
@@ -319,7 +332,7 @@ export function setSidebarWidth(w: number) {
 }
 
 /** Ctrl + / Ctrl - / Ctrl 0: returns true if the key was a zoom shortcut (and applied it). */
-export function handleZoomKey(e: KeyboardEvent): boolean {
+function handleZoomKey(e: KeyboardEvent): boolean {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
   if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") setZoom(getZoom() + 0.1);
   else if (e.key === "-" || e.code === "NumpadSubtract") setZoom(getZoom() - 0.1);
