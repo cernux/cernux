@@ -9,6 +9,7 @@ ssh-keygen -q -t ed25519 -N "key-pass-123" -C "sshclient-it" -f "$IT/id_it"
 ssh-keygen -q -t rsa -b 2048 -m PKCS8 -N "key-pass-123" -C "sshclient-it-pkcs8" -f "$IT/id_it_pkcs8"
 cat "$IT/id_it.pub" "$IT/id_it_pkcs8.pub" > "$IT/keys/alice.pub"
 cp "$IT/id_it.pub" "$IT/keys/carol.pub"
+cp "$IT/id_it.pub" "$IT/keys/dave.pub"
 # Key whose passphrase "Passe çã€ 1" was encoded in CP850/858 (as a Windows console may do).
 ssh-keygen -q -t ed25519 -N $'Passe \x87\xc6\xd5 1' -C "sshclient-it-cp850" -f "$IT/id_it_cp850"
 cat "$IT/id_it_cp850.pub" >> "$IT/keys/alice.pub"

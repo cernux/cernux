@@ -116,6 +116,15 @@ pub enum ResolveError {
     Unavailable { state: ProviderState, message: String, action: Option<ProviderAction> },
 }
 
+/// A login the user chose to save in the password manager (D34): URL ssh://address.
+pub struct NewLogin<'a> {
+    pub title: &'a str,
+    pub address: &'a str,
+    pub port: u16,
+    pub username: &'a str,
+    pub password: &'a str,
+}
+
 /// Input for interactive authentication.
 pub enum AuthInput {
     /// Pairing / association / login without a typed secret.
@@ -145,6 +154,10 @@ pub trait CredentialProvider: Send + Sync {
     async fn resolve(&self, credential_ref: &str, query: &HostQuery) -> Result<Resolved, ResolveError>;
     /// Lock the provider session owned by this app (never external sessions).
     async fn lock(&self);
+    /// Create a login entry and return its reference. Only on an explicit choice of the user.
+    async fn save_login(&self, _login: &NewLogin<'_>) -> Result<String, String> {
+        Err("This password manager cannot create entries.".into())
+    }
 }
 
 /// Build a provider runtime from configuration + decrypted auth material.

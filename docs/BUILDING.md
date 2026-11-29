@@ -20,12 +20,24 @@ Outputs: `src-tauri/target/release/bundle/{deb,rpm,appimage,nsis,msi,dmg,macos}/
 
 ### Disk space
 * `scripts/prune-build-cache.sh [--dry-run]` removes stale copies of this crate under
-  `target/*/build/ssh-client/` (keeps the latest build) and packages of older versions under
+  `target/*/build/cernux/` (keeps the latest build) and packages of older versions under
   `target/*/bundle/`. Dependencies are kept, so nothing is fully rebuilt. `build-in-docker.sh`
   runs it after every build (`NO_PRUNE=1` to skip). `cargo clean` remains the full reset.
 * The library is built only as `rlib` (desktop); `staticlib`/`cdylib` (Tauri mobile) are not
   produced. Development builds keep only line tables for our code and no debug info for
   dependencies (`[profile.dev]` in `src-tauri/Cargo.toml`).
+
+### Brand assets (DECISIONS D35)
+The bundle icons (`src-tauri/icons/`: PNG, ICO, ICNS), the installer bitmaps
+(`src-tauri/installer/`: NSIS sidebar/header, WiX banner/dialog) and
+`brand/cernux-social-preview.png` are generated from the official kit in `brand/`; never edit
+them by hand:
+
+```sh
+scripts/gen-brand-assets.sh   # build image (resvg) + a throwaway Debian container (librsvg, Liberation Sans)
+```
+
+They always use the official palette: only the running app recolours its icons with the theme.
 
 ## Reproducible container (Linux + Windows cross-compile)
 `build/docker/Dockerfile` (Debian 12: Rust, Node checksum-verified, Tauri Linux dependencies) builds
@@ -34,6 +46,7 @@ the Linux bundles against an older glibc for wider compatibility. `build/docker/
 the Windows installer.
 
 ```sh
+# (the image tags keep the project's former name; they are local build tools only)
 docker build --network host -t ssh-client-build:local build/docker
 docker build --network host -t ssh-client-build-win:local -f build/docker/Dockerfile.windows build/docker
 scripts/build-in-docker.sh            # bump version, Linux + Windows, release/ + SHA256SUMS.txt

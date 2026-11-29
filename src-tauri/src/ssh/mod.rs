@@ -57,6 +57,8 @@ pub struct ConnSummary {
     /// e.g. "ssh-ed25519 SHA256:... (trusted since 2026-11-27)".
     pub host_key: String,
     pub sudo: Option<String>,
+    /// `sudo -i` confirmed: the terminal is a root shell (tab badge).
+    pub elevated: bool,
     pub connected_at: u64,
 }
 
@@ -304,6 +306,10 @@ impl Session {
 
     pub fn set_sudo_summary(&self, text: String) {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.sudo = Some(text);
+    }
+
+    pub fn set_elevated(&self) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.elevated = true;
     }
 
     /// Last bytes of the terminal output (for the password-prompt safety check).

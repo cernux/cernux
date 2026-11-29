@@ -50,7 +50,14 @@ pub enum CredentialChoice {
         #[serde(default)]
         entry: Option<CredentialRef>,
     },
-    Agent { fingerprint: Option<String> },
+    Agent {
+        fingerprint: Option<String>,
+        /// As for KeyFile: username, sudo, and the password asked after the key.
+        #[serde(default)]
+        entry: Option<CredentialRef>,
+    },
+    /// Password saved in Cernux for this manual connection (D34).
+    SavedPassword,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -109,6 +116,8 @@ pub enum ConnectEvent {
     ChooseAgentIdentity { request_id: String, identities: Vec<AgentIdentityView> },
     /// Key-only server and several keys available: choose once (remembered for the host).
     ChooseLoginKey { request_id: String, keys: Vec<String> },
+    /// The password typed by the user worked: where to save it (sent before Connected / SftpReady).
+    SaveOffer { token: String, title: String, providers: Vec<SaveTarget> },
     Connected { session_id: String, title: String, summary: super::ConnSummary },
     /// SFTP connection ready (purpose "sftp").
     SftpReady { sftp_id: String, title: String },
@@ -118,6 +127,13 @@ pub enum ConnectEvent {
     /// The key passphrase was found in a password manager (remember the reference).
     PassphraseFromVault { provider_id: String, credential_ref: String },
     Done,
+}
+
+/// A password manager a typed password can be saved in.
+#[derive(Debug, Clone, Serialize)]
+pub struct SaveTarget {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -271,6 +287,10 @@ struct Plan {
     profile_id: Option<String>,
     /// Key remembered for key-only servers.
     login_key: Option<LoginKey>,
+    /// Manual connection: password saved in Cernux (D34), and whether a typed password may be
+    /// offered for saving.
+    saved_password: Option<Zeroizing<String>>,
+    offer_save: bool,
 }
 
 async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
@@ -291,10 +311,13 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
                         provider_id: provider_id.clone(),
                         credential_ref: credential_ref.clone(),
                     }),
-                    crate::model::ProfileAuth::KeyFile { path, passphrase_ref } => {
-                        Some(CredentialChoice::KeyFile { path: path.clone(), passphrase_ref: passphrase_ref.clone(), entry: None })
+                    crate::model::ProfileAuth::KeyFile { path, passphrase_ref, entry } => {
+                        Some(CredentialChoice::KeyFile { path: path.clone(), passphrase_ref: passphrase_ref.clone(), entry: entry.clone() })
                     }
-                    crate::model::ProfileAuth::Agent { fingerprint } => Some(CredentialChoice::Agent { fingerprint: fingerprint.clone() }),
+                    crate::model::ProfileAuth::Agent { fingerprint, entry } => {
+                        Some(CredentialChoice::Agent { fingerprint: fingerprint.clone(), entry: entry.clone() })
+                    }
+                    crate::model::ProfileAuth::SavedPassword => Some(CredentialChoice::SavedPassword),
                 };
                 (
                     p.context_id.clone().unwrap_or_else(|| "manual".into()),
@@ -365,6 +388,14 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
             login_key: match &req.target {
                 Target::Host { host_id } => s.host(host_id).ok().and_then(|h| h.login_key.clone()),
                 Target::Profile { profile_id } => s.profile(profile_id).ok().and_then(|p| p.login_key.clone()),
+            },
+            saved_password: match &req.target {
+                Target::Profile { profile_id } => s.profile_secrets.get(profile_id).map(|x| Zeroizing::new(x.password.clone())),
+                _ => None,
+            },
+            offer_save: match &req.target {
+                Target::Profile { profile_id } => s.profile(profile_id).map(|p| !p.save_offer_declined).unwrap_or(false),
+                _ => false,
             },
         })
     })
@@ -495,7 +526,11 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     // For the connection summary (display only).
     let mut cred_from: Option<String> = None;
     let query = HostQuery { address: plan.address.clone(), port: plan.port };
-    if let CredentialChoice::KeyFile { entry: Some(e), .. } = &plan.credential {
+    let with_entry = match &plan.credential {
+        CredentialChoice::KeyFile { entry: Some(e), .. } | CredentialChoice::Agent { entry: Some(e), .. } => Some(e.clone()),
+        _ => None,
+    };
+    if let Some(e) = &with_entry {
         // Entry chosen together with the key: username + sudo password (not required).
         if let Ok(p) = app.provider(&e.provider_id).await {
             if let Ok(r) = p.resolve(&e.credential_ref, &query).await {
@@ -511,10 +546,30 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
             }
         }
     }
+    // The user typed the password in this connection (it may then be offered for saving).
+    let mut typed = false;
+    if matches!(plan.credential, CredentialChoice::SavedPassword) {
+        if let Some(pw) = &plan.saved_password {
+            password = Some(pw.clone());
+            cred_from = Some("Cernux (saved password)".into());
+        }
+    }
     if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
         ctx.emit(ConnectEvent::Stage { stage: "fetching_credential".into() });
         let p = app.provider(provider_id).await.map_err(|e| (e.to_string(), Some("unavailable".into())))?;
-        match p.resolve(credential_ref, &query).await {
+        let resolved = p.resolve(credential_ref, &query).await;
+        // Saved in both places and the manager cannot answer now: use the copy saved in Cernux.
+        let resolved = match (resolved, &plan.saved_password) {
+            (Err(ResolveError::Unavailable { .. }), Some(pw)) => {
+                password = Some(pw.clone());
+                let pname = provider_name(&app, provider_id).await;
+                cred_from = Some(format!("Cernux (saved password; {pname} not available)"));
+                None
+            }
+            (r, _) => Some(r),
+        };
+        if let Some(resolved) = resolved {
+        match resolved {
             Ok(r) => {
                 if username.is_none() {
                     username = r.username.clone();
@@ -538,6 +593,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                 return Err(resolve_error(e));
             }
         }
+        }
     }
     let username = match username {
         Some(u) => u,
@@ -558,13 +614,15 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         AuthResult::Failure { remaining_methods, .. } => remaining_methods,
     };
     let mut ki_uses_credential = false;
+    // The first method was a password (so a "password" asked after it is not a second step).
+    let mut password_first = false;
     let mut used_key_login = false;
     let mut login_desc = if authed { "No authentication required by the server".to_string() } else { String::new() };
     let mut detail: Option<String> = None;
 
     if !authed {
         let res: AuthResult = match &plan.credential {
-            CredentialChoice::ProviderRef { .. } | CredentialChoice::AskPassword => {
+            CredentialChoice::ProviderRef { .. } | CredentialChoice::AskPassword | CredentialChoice::SavedPassword => {
                 // A key remembered for this host is used for login when the server accepts keys
                 // (the entry is then for username/sudo); otherwise password, then KI, then key.
                 let prefer_key = plan.login_key.is_some()
@@ -572,8 +630,10 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                     && matches!(plan.credential, CredentialChoice::ProviderRef { .. });
                 if password.is_none() && has(&methods, MethodKind::Password) && !prefer_key {
                     password = Some(ctx.ask_input(InputKind::Password, format!("Password for {username}@{}", plan.address)).await.map_err(fail)?);
+                    typed = true;
                 }
                 if has(&methods, MethodKind::Password) && !prefer_key {
+                    password_first = true;
                     login_desc = match &cred_from {
                         Some(f) => format!("Password from {f}"),
                         None => "Password typed by you".into(),
@@ -635,7 +695,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                 }
                 r
             }
-            CredentialChoice::Agent { fingerprint } => {
+            CredentialChoice::Agent { fingerprint, .. } => {
                 login_desc = match fingerprint {
                     Some(f) => format!("SSH agent key {f}"),
                     None => "SSH agent key".into(),
@@ -646,14 +706,44 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         match res {
             AuthResult::Success => authed = true,
             AuthResult::Failure { remaining_methods, partial_success } => {
+                let (mut remaining, mut partial) = (remaining_methods, partial_success);
+                // Key accepted and the server also wants a password (AuthenticationMethods
+                // publickey,password): the entry's password, else the one saved in Cernux,
+                // else asked.
+                if partial && !password_first && has(&remaining, MethodKind::Password) {
+                    let pw = match password.clone().or_else(|| plan.saved_password.clone()) {
+                        Some(p) => p,
+                        None => {
+                            typed = true;
+                            ctx.ask_input(InputKind::Password, format!("Password for {username}@{} (asked after the key)", plan.address))
+                                .await
+                                .map_err(fail)?
+                        }
+                    };
+                    let r = handle
+                        .authenticate_password(username.clone(), pw.as_str().to_string())
+                        .await
+                        .map_err(|e| (format!("Authentication error: {e}"), None))?;
+                    login_desc.push_str(" + password");
+                    if password.is_none() {
+                        password = Some(pw);
+                    }
+                    match r {
+                        AuthResult::Success => authed = true,
+                        AuthResult::Failure { remaining_methods, partial_success } => {
+                            remaining = remaining_methods;
+                            partial = partial_success;
+                        }
+                    }
+                }
                 // Continue only into keyboard-interactive (MFA / KI-only servers), answered by the user.
-                if (partial_success || ki_uses_credential) && has(&remaining_methods, MethodKind::KeyboardInteractive) {
+                if !authed && (partial || ki_uses_credential) && has(&remaining, MethodKind::KeyboardInteractive) {
                     authed = keyboard_interactive(ctx, &mut handle, &username, password.as_ref()).await?;
-                    if authed && partial_success && !login_desc.starts_with("Keyboard") {
+                    if authed && partial && !login_desc.starts_with("Keyboard") {
                         login_desc.push_str(" + keyboard-interactive (MFA)");
                     }
                 }
-                methods = remaining_methods;
+                methods = remaining;
             }
         }
     }
@@ -689,12 +779,25 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         let _ = app.mutate(move |s| Ok(s.mark_recent(&subject))).await;
     }
 
+    // ---- Offer to save a password the user typed (manual connections, D34).
+    if typed && plan.offer_save {
+        if let (Some(pid), Some(pw)) = (&plan.profile_id, &password) {
+            let token = uuid::Uuid::new_v4().simple().to_string();
+            let providers = {
+                let names = app.read(|s| s.providers.iter().filter(|p| p.enabled).map(|p| (p.id.clone(), p.name.clone())).collect::<Vec<_>>()).await.unwrap_or_default();
+                names.into_iter().filter(|(id, _)| plan.allowed.contains(id)).map(|(id, name)| SaveTarget { id, name }).collect()
+            };
+            app.offer_save(&token, pid, &username, &plan.address, plan.port, &plan.title, pw.clone());
+            ctx.emit(ConnectEvent::SaveOffer { token, title: format!("{username}@{}", plan.title), providers });
+        }
+    }
+
     // ---- 4a. SFTP only: no terminal, no sudo.
     if req.purpose == Purpose::Sftp {
         ctx.emit(ConnectEvent::Stage { stage: "opening_sftp".into() });
         let channel = handle.channel_open_session().await.map_err(|e| (format!("Could not open a channel: {e}"), None))?;
         let title = format!("{}@{}", username, plan.title);
-        let c = app.sftp.register(title.clone(), channel, Some(handle)).await.map_err(fail)?;
+        let c = app.sftp.register(title.clone(), subject.clone(), channel, Some(handle)).await.map_err(fail)?;
         ctx.emit(ConnectEvent::SftpReady { sftp_id: c.id.clone(), title });
         drop(password);
         return Ok(());
@@ -718,6 +821,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         detail,
         host_key: host_key_desc,
         sudo: None,
+        elevated: false,
         connected_at: now_secs(),
     };
     // Entries usable with Ctrl+Shift+P: the login entry first, then those known for the host.
@@ -1273,6 +1377,7 @@ async fn run_sudo(
                 } else {
                     "Elevated with sudo -i (no password needed)".into()
                 });
+                session.set_elevated();
                 emit(SudoStatus::Elevated, "sudo accepted; root shell started (sudo -i).");
                 break;
             }

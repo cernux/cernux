@@ -6,14 +6,24 @@ import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
 import type { PasswordCandidate } from "../types";
 import { Modal } from "./ui";
-import { getTermFontSize, terminalTheme } from "../prefs";
+import { getOsc52, getTermFontSize, setOsc52, terminalTheme, termFontFamily } from "../prefs";
+import { decodeOsc52, sanitizePaste } from "../logic";
+
+const IS_MAC = navigator.platform.toUpperCase().includes("MAC");
+/** An OSC 52 copy is only considered this long after you clicked or typed in the terminal. */
+const OSC52_WINDOW_MS = 3000;
 
 /**
  * Terminal view attached to a backend-owned session.
- * Security: no clipboard (OSC 52) addon (the remote side can never write the clipboard), links
- * (OSC 8) are never opened, no web-links addon. Clipboard access only on user actions:
- * selecting text copies it; right-click or Ctrl+Shift+V pastes (bracketed paste when the shell
- * supports it); Ctrl+Shift+C copies.
+ * Security: links (OSC 8) are never opened, no web-links addon. Clipboard access only on user
+ * actions: selecting text copies it (Shift+drag, or Option+drag on macOS, selects even when a
+ * program such as Claude Code, vim or tmux uses the mouse); right-click or Ctrl+Shift+V pastes
+ * (bracketed paste when the shell supports it); Ctrl+Shift+C copies. Every paste (also the
+ * browser engine's own, e.g. middle click) has its control characters removed first
+ * (sanitizePaste), so clipboard text can never run hidden commands.
+ * OSC 52 (a program on the server asks to copy text, e.g. Claude Code's own selection, tmux,
+ * vim): never reads the clipboard; a copy is only considered right after you clicked or typed in
+ * this terminal, and needs your permission (once, or always on this computer: D26).
  * Ctrl+Shift+F: search the scrollback (local only). Ctrl+PageUp/PageDown switch tabs (main window).
  * Ctrl+Shift+P: choose a password-manager entry and type its password into the password prompt
  * shown in the terminal (sudo, su...). The backend refuses when no password prompt is shown.
@@ -30,20 +40,31 @@ export default function TerminalView(props: {
   const [pwOpen, setPwOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<SearchAddon | null>(null);
+  const [oscAsk, setOscAsk] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const visibleRef = useRef(props.visible);
+  visibleRef.current = props.visible;
 
   useEffect(() => {
     const term = new Terminal({
       cursorBlink: true,
       scrollback: 5000,
-      fontFamily: '"Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace',
+      // Loaded before the first window renders (main.tsx) and before a change is applied.
+      fontFamily: termFontFamily(),
       fontSize: getTermFontSize(),
       allowProposedApi: false,
       linkHandler: { activate: () => {} },
       rightClickSelectsWord: false,
+      macOptionClickForcesSelection: true,
+      // Thin scrollbar (xterm.js sizes it from the overview ruler; it also shows search matches).
+      overviewRuler: { width: 8 },
       theme: terminalTheme(),
     });
+    const hostEl = host.current!;
+    hostEl.style.background = terminalTheme().background ?? "";
     const onTheme = () => {
       term.options.theme = terminalTheme();
+      hostEl.style.background = terminalTheme().background ?? "";
     };
     window.addEventListener("ui-theme", onTheme);
     const fit = new FitAddon();
@@ -52,6 +73,7 @@ export default function TerminalView(props: {
     term.loadAddon(search);
     searchRef.current = search;
     const onFont = () => {
+      term.options.fontFamily = termFontFamily();
       term.options.fontSize = getTermFontSize();
       try {
         fit.fit();
@@ -60,9 +82,37 @@ export default function TerminalView(props: {
       }
     };
     window.addEventListener("ui-term-font", onFont);
-    term.open(host.current!);
+    term.open(hostEl);
     termRef.current = term;
     fitRef.current = fit;
+
+    // Last click / key in this terminal (OSC 52 copies are only considered right after one).
+    let lastInput = 0;
+    const markInput = () => {
+      lastInput = Date.now();
+    };
+    hostEl.addEventListener("mouseup", markInput, true);
+    hostEl.addEventListener("keydown", markInput, true);
+    let noteTimer: number | undefined;
+    const showNote = (text: string) => {
+      setNote(text);
+      window.clearTimeout(noteTimer);
+      noteTimer = window.setTimeout(() => setNote(null), 2500);
+    };
+    const osc52 = term.parser.registerOscHandler(52, (data) => {
+      const text = decodeOsc52(data);
+      // Ignored (never shown): clipboard reads, invalid data, and copies not right after you
+      // used this (visible, focused) terminal.
+      if (text === null || Date.now() - lastInput > OSC52_WINDOW_MS || !visibleRef.current || !document.hasFocus()) return true;
+      if (getOsc52()) {
+        writeText(text)
+          .then(() => showNote(`Copied ${[...text].length} characters (requested by the server)`))
+          .catch(() => {});
+      } else {
+        setOscAsk(text);
+      }
+      return true;
+    });
 
     term.attachCustomKeyEventHandler((e) => {
       // Ctrl +/-/0 scale the app (handled by the window listener): never sent to the server.
@@ -87,7 +137,7 @@ export default function TerminalView(props: {
       }
       if (e.code === "KeyV") {
         readText()
-          .then((txt) => txt && term.paste(txt))
+          .then((txt) => txt && term.paste(sanitizePaste(txt)))
           .catch(() => {});
         return false;
       }
@@ -109,12 +159,21 @@ export default function TerminalView(props: {
       e.stopPropagation();
       readText()
         .then((txt) => {
-          if (txt) term.paste(txt);
+          if (txt) term.paste(sanitizePaste(txt));
           term.focus();
         })
         .catch(() => {});
     };
-    host.current!.addEventListener("contextmenu", onContext);
+    hostEl.addEventListener("contextmenu", onContext);
+    // The browser engine's own paste (Shift+Insert, middle click, edit menu): same cleaning,
+    // handled here before xterm.js sees it.
+    const onPaste = (e: ClipboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const txt = e.clipboardData?.getData("text/plain");
+      if (txt) term.paste(sanitizePaste(txt));
+    };
+    hostEl.addEventListener("paste", onPaste, true);
 
     const onData = term.onData((d) => {
       api.sessionInput(props.sessionId, d).catch(() => {});
@@ -142,15 +201,19 @@ export default function TerminalView(props: {
         }
       }
     });
-    ro.observe(host.current!);
-    const hostEl = host.current!;
+    ro.observe(hostEl);
     return () => {
       ro.disconnect();
+      osc52.dispose();
+      hostEl.removeEventListener("mouseup", markInput, true);
+      hostEl.removeEventListener("keydown", markInput, true);
+      window.clearTimeout(noteTimer);
       window.removeEventListener("ui-theme", onTheme);
       window.removeEventListener("ui-term-font", onFont);
       window.clearTimeout(copyTimer);
       onSel.dispose();
       hostEl.removeEventListener("contextmenu", onContext);
+      hostEl.removeEventListener("paste", onPaste, true);
       onData.dispose();
       onResize.dispose();
       term.dispose();
@@ -173,7 +236,44 @@ export default function TerminalView(props: {
 
   return (
     <>
-      <div className="terminal" ref={host} style={{ display: props.visible ? "block" : "none" }} />
+      <div className="term-host" ref={host} style={{ display: props.visible ? "block" : "none" }} />
+      {oscAsk !== null && props.visible && (
+        <div className="osc-ask" role="alertdialog" aria-label="Copy requested by the server">
+          <span>
+            The server wants to copy <b>{[...oscAsk].length}</b> characters to your clipboard:
+          </span>
+          <pre className="osc-preview">{[...oscAsk].length > 400 ? [...oscAsk].slice(0, 400).join("") + "…" : oscAsk}</pre>
+          <button
+            className="primary"
+            onClick={() => {
+              writeText(oscAsk).catch(() => {});
+              setOscAsk(null);
+              termRef.current?.focus();
+            }}
+          >
+            Copy
+          </button>
+          <button
+            title="Programs on any server may copy right after you click or type in their terminal (Settings > General)"
+            onClick={() => {
+              setOsc52(true);
+              writeText(oscAsk).catch(() => {});
+              setOscAsk(null);
+              termRef.current?.focus();
+            }}
+          >
+            Always allow
+          </button>
+          <button className="icon" title="Ignore" aria-label="Ignore" onClick={() => (setOscAsk(null), termRef.current?.focus())}>
+            ×
+          </button>
+          <span className="muted small">
+            Sent by a program on the server (OSC 52, e.g. Claude Code, tmux, vim). Or hold {IS_MAC ? "Option" : "Shift"} while selecting
+            to use this terminal's own selection.
+          </span>
+        </div>
+      )}
+      {note && props.visible && <div className="term-note">{note}</div>}
       {searchOpen && props.visible && searchRef.current && (
         <SearchBar
           search={searchRef.current}

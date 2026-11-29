@@ -97,3 +97,64 @@ export function associationSummary(as: Association[]): string {
   const n = as.filter((a) => a.status === "confirmed" || a.status === "found").length;
   return n === 0 ? "" : `${n} known credential${n > 1 ? "s" : ""}`;
 }
+
+/** Text pasted into a terminal or copied by a program on the server (OSC 52): control characters
+ * are removed (tab, line feed and carriage return are kept). Pasted text can then never carry
+ * escape sequences, e.g. the end-of-paste marker ESC[201~ that would make the shell run the rest
+ * as if it had been typed, or a DEL that erases what was shown. */
+export function sanitizePaste(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "");
+}
+
+/** OSC 52 payload limit (base64 characters, ~1 MiB of text). */
+const OSC52_MAX = 1_400_000;
+
+/** OSC 52 data "<selection>;<base64>" -> text without control characters (sanitizePaste).
+ * null: clipboard query ("?"), empty, too large, not base64 or not UTF-8. */
+export function decodeOsc52(data: string): string | null {
+  const i = data.indexOf(";");
+  if (i < 0) return null;
+  const b64 = data.slice(i + 1).trim();
+  if (!b64 || b64 === "?" || b64.length > OSC52_MAX) return null;
+  try {
+    const bin = atob(b64);
+    const text = sanitizePaste(new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+export interface NameFilter {
+  match: (name: string) => boolean;
+  /** Set when a regular expression is invalid (then everything is shown). */
+  error: string | null;
+}
+
+/**
+ * SFTP name filter, case-insensitive. Plain text: names containing it. With * (any characters)
+ * or ? (one character): a wildcard pattern for the whole name ("*cli*", "*.log", "cli?.txt").
+ * Between slashes: a regular expression ("/^cli.*\.log$/", at most 200 characters).
+ */
+export function nameFilter(text: string): NameFilter {
+  const t = text.trim();
+  if (!t) return { match: () => true, error: null };
+  if (t.length > 2 && t.startsWith("/") && t.endsWith("/")) {
+    const body = t.slice(1, -1);
+    if (body.length > 200) return { match: () => true, error: "Regular expression too long" };
+    try {
+      const re = new RegExp(body, "i");
+      return { match: (n) => re.test(n), error: null };
+    } catch {
+      return { match: () => true, error: "Invalid regular expression" };
+    }
+  }
+  if (/[*?]/.test(t)) {
+    const src = [...t].map((c) => (c === "*" ? ".*" : c === "?" ? "." : c.replace(/[.+^${}()|[\]\\]/g, "\\$&"))).join("");
+    const re = new RegExp(`^${src}$`, "i");
+    return { match: (n) => re.test(n), error: null };
+  }
+  const f = t.toLowerCase();
+  return { match: (n) => n.toLowerCase().includes(f), error: null };
+}

@@ -1,19 +1,31 @@
-# SSH Client (provisional name)
+<p align="center">
+  <img src="brand/cernux-logo.svg" width="300" alt="Cernux - Where hosts meet credentials.">
+</p>
 
-> An open-source SSH client that discovers hosts from text files and retrieves credentials
-> from your existing password managers, without duplicating your secrets.
+# Cernux
+
+> **Where hosts meet credentials.** An open-source SSH client that discovers hosts from text
+> files and retrieves credentials from your existing password managers, without duplicating your
+> secrets.
+
+*Cernux* = **Cernunnos** (the antlered figure of Celtic mythology) + **Unix**. In the logo, the
+left antler stands for your host sources and inventories, the right one for your password
+managers; they meet in the head: the app. Formerly "SSH Client" (provisional name).
 
 Drop an inventory, a YAML/JSON/CSV file or a log → the IP addresses appear on the left →
 click one → choose the credential found in **KeePassXC**, **KeePass 2** (KeePassNatMsg) or
 **Bitwarden/Vaultwarden** → you are in an SSH terminal, optionally already `sudo -i`.
-SSH Client remembers *where* it found a credential, never the server password.
+Cernux remembers *where* it found a credential, never the server password.
 
 * Desktop app for **Linux, Windows** (macOS builds via CI, not yet verified)
 * Free and open source (Apache-2.0); no account, no telemetry, no cloud, local-first
 * Own master password, required at every start; local data encrypted with Argon2id +
   XChaCha20-Poly1305
 * Host-key verification before any credential is sent; changed keys block the connection
-* Tabs and detachable terminal windows (sessions survive moving between windows)
+* Tabs (drag to reorder, or out of the window to detach) and detachable terminal windows
+  (sessions survive moving between windows); "separate windows" mode (every terminal in its own
+  window, main window = sidebar); window positions remembered; 12 colour themes; 5 bundled terminal fonts
+* Logo and app icon (window, taskbar, tray, Dock) in the colours of the chosen theme
 
 > ⚠️ **Status: v0.1.0 alpha.** Not security-audited. The password-manager connectors were tested
 > against protocol mocks only. Read [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) first.
@@ -21,7 +33,9 @@ SSH Client remembers *where* it found a credential, never the server password.
 ## Quick start
 1. Install from the GitHub Releases page (verify `SHA256SUMS.txt`), or build from source
    (`docs/BUILDING.md`).
-2. First start: create SSH Client's **own** master password (not your KeePass/Bitwarden one).
+2. First start: create Cernux's **own** master password (not your KeePass/Bitwarden one).
+   Coming from SSH Client? Your data is copied on the first start: unlock with the same master
+   password, then uninstall SSH Client.
 3. Settings → Password managers: add KeePassXC (enable Browser Integration in KeePassXC, then
    *Pair*) and/or Bitwarden/Vaultwarden (personal API key + `bw` CLI installed).
 4. Drag text files onto the window (or *Import*). Only IP addresses are kept; nothing is executed
@@ -47,6 +61,7 @@ Tip: in KeePassXC put `ssh://<ip>` in the entry URL.
 * [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md) · [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md)
 * Integrations: [`KeePass`](docs/integrations/KEEPASS.md) · [`Bitwarden/Vaultwarden`](docs/integrations/BITWARDEN.md)
 * [`docs/BUILDING.md`](docs/BUILDING.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CHANGELOG.md`](CHANGELOG.md)
+* Brand: [`brand/`](brand/) – official logo, icons, palette and usage rules (DECISIONS D35)
 
 ## Keyboard
 `Ctrl+Shift+C` copy selection · `Ctrl+Shift+V` paste · right-click a host for more actions.

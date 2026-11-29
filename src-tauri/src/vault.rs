@@ -29,6 +29,8 @@ use zeroize::Zeroizing;
 use crate::error::{AppError, AppResult};
 use crate::model::State;
 
+/// Format tags and HKDF labels keep the project's former name ("SSH Client"): they are part of the
+/// file format; changing them would make existing vaults and backups unreadable (D35).
 pub const FORMAT: &str = "ssh-client-vault";
 pub const VERSION: u32 = 1;
 pub const VAULT_FILE: &str = "vault.json";
@@ -392,6 +394,7 @@ pub fn export_backup(state: &State, password: &str, include_secrets: bool, param
     let mut copy = state.clone();
     if !include_secrets {
         copy.provider_secrets.clear();
+        copy.profile_secrets.clear();
     }
     let pt = Zeroizing::new(serde_json::to_vec(&copy).map_err(|e| AppError::Other(e.to_string()))?);
     drop(copy);
@@ -417,12 +420,12 @@ pub fn export_backup(state: &State, password: &str, include_secrets: bool, param
 
 /// Decrypt a backup file (wrong password and tampering are indistinguishable).
 pub fn read_backup(bytes: &[u8], password: &str) -> AppResult<(BackupFile, State)> {
-    let b: BackupFile = serde_json::from_slice(bytes).map_err(|_| AppError::invalid("This is not an SSH Client backup file."))?;
+    let b: BackupFile = serde_json::from_slice(bytes).map_err(|_| AppError::invalid("This is not a Cernux backup file."))?;
     if b.format != BACKUP_FORMAT || b.kdf != "argon2id-v19" || b.aead != "xchacha20poly1305" {
-        return Err(AppError::invalid("This is not an SSH Client backup file."));
+        return Err(AppError::invalid("This is not a Cernux backup file."));
     }
     if b.version > BACKUP_VERSION {
-        return Err(AppError::invalid("This backup was written by a newer version of SSH Client."));
+        return Err(AppError::invalid("This backup was written by a newer version of Cernux."));
     }
     if password.len() > MAX_PASSWORD_BYTES {
         return Err(AppError::BadPassword);

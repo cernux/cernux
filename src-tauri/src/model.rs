@@ -47,7 +47,57 @@ pub struct State {
     /// id; references only). Shown as "Recent".
     #[serde(default)]
     pub recent: Vec<String>,
+    /// Collapsed sidebar groups (list ids, "__manual", "__recent"; references only). Kept here
+    /// (not in WebView storage) so the choice is written to disk immediately and is part of
+    /// backups.
+    #[serde(default)]
+    pub collapsed: Vec<String>,
+    /// "Separate windows" mode: every terminal in its own window, the main window shows only the
+    /// sidebar.
+    #[serde(default)]
+    pub window_mode: bool,
+    /// Last folders shown in the SFTP window, per host / manual connection ("p:" + id).
+    #[serde(default)]
+    pub sftp_paths: BTreeMap<String, SftpPaths>,
+    /// SSH passwords the user chose to save in Cernux (D34, owner decision), per manual
+    /// connection id. Never sent to the UI; left out of backups without credentials.
+    #[serde(default)]
+    pub profile_secrets: BTreeMap<String, ProfileSecret>,
 }
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct ProfileSecret {
+    pub password: String,
+}
+
+impl std::fmt::Debug for ProfileSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProfileSecret(***)")
+    }
+}
+
+impl Drop for ProfileSecret {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SftpPaths {
+    #[serde(default)]
+    pub local: Option<String>,
+    #[serde(default)]
+    pub remote: Option<String>,
+    /// Folders worked in (a file selected, copied from/to, path typed, changed), most recent
+    /// first, at most MAX_SFTP_RECENT per side.
+    #[serde(default)]
+    pub recent_local: Vec<String>,
+    #[serde(default)]
+    pub recent_remote: Vec<String>,
+}
+
+pub const MAX_SFTP_RECENT: usize = 10;
 
 pub const MAX_RECENT: usize = 8;
 
@@ -74,6 +124,10 @@ impl State {
             known_hosts: vec![],
             settings: Settings::default(),
             recent: vec![],
+            collapsed: vec![],
+            window_mode: false,
+            sftp_paths: BTreeMap::new(),
+            profile_secrets: BTreeMap::new(),
         }
     }
 
@@ -82,7 +136,7 @@ impl State {
         let ver = v.get("schema_version").and_then(|x| x.as_u64()).ok_or(AppError::Integrity)?;
         if ver > SCHEMA_VERSION as u64 {
             return Err(AppError::Other(
-                "This vault was written by a newer version of SSH Client.".into(),
+                "This vault was written by a newer version of Cernux.".into(),
             ));
         }
         // Future migrations go here (ver < SCHEMA_VERSION), each tested.
@@ -372,13 +426,23 @@ pub enum ProfileAuth {
     ProviderRef { provider_id: String, credential_ref: String },
     /// Path to a private key file. The key content is never copied. `passphrase_ref`:
     /// password-manager entry whose password decrypted the key last time (reference only).
+    /// `entry`: password-manager entry for servers that also want a password after the key
+    /// (key + password), also used for the username and sudo.
     KeyFile {
         path: String,
         #[serde(default)]
         passphrase_ref: Option<CredentialRef>,
+        #[serde(default)]
+        entry: Option<CredentialRef>,
     },
-    /// SSH agent; optional selected identity (SHA256 fingerprint).
-    Agent { fingerprint: Option<String> },
+    /// SSH agent; optional selected identity (SHA256 fingerprint); `entry` as for KeyFile.
+    Agent {
+        fingerprint: Option<String>,
+        #[serde(default)]
+        entry: Option<CredentialRef>,
+    },
+    /// Password saved in Cernux (D34).
+    SavedPassword,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -403,6 +467,12 @@ pub struct Profile {
     /// Sidebar list (an inventory id); None = "Manual connections".
     #[serde(default)]
     pub list_id: Option<String>,
+    /// A password is saved in Cernux for this connection (computed for the UI).
+    #[serde(default)]
+    pub has_saved_password: bool,
+    /// "Don't ask again" was chosen when offered to save a typed password.
+    #[serde(default)]
+    pub save_offer_declined: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

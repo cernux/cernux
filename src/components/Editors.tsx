@@ -2,7 +2,7 @@ import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import type { AgentIdentityView, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig } from "../types";
-import { Field, Modal, StateBadge } from "./ui";
+import { Field, Modal, StateBadge, SecretInput } from "./ui";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
 
@@ -179,10 +179,13 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
   const [loginKey, setLoginKey] = useState<LoginKey | null>(p?.login_key ?? null);
   const [identities, setIdentities] = useState<AgentIdentityView[] | null>(null);
   const [found, setFound] = useState<ProviderResult[] | null>(null);
+  // Password saved in Cernux (D34): typed here, sent once after saving the connection.
+  const [newPw, setNewPw] = useState("");
+  const [hasPw, setHasPw] = useState(!!p?.has_saved_password);
 
   const save = async () => {
     try {
-      await api.profileSave({
+      const id = await api.profileSave({
         id: p?.id ?? null,
         name: name || address,
         context_id: contextId || null,
@@ -195,6 +198,8 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         list_id: listId && listId !== "__new" ? listId : null,
         new_list_name: listId === "__new" ? newList.trim() || null : null,
       });
+      if (newPw) await api.profileSetPassword(id, newPw);
+      setNewPw("");
       props.onClose();
     } catch (e) {
       props.toast("error", errorMessage(e));
@@ -281,13 +286,16 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
                     ? { type: "provider_ref", provider_id: "", credential_ref: "" }
                     : v === "search"
                       ? { type: "search" }
-                      : { type: "ask_password" },
+                      : v === "saved_password"
+                        ? { type: "saved_password" }
+                        : { type: "ask_password" },
             );
           }}
         >
           <option value="search">Find it in my password managers when connecting (recommended)</option>
           <option value="provider_ref">A specific password-manager entry</option>
           <option value="ask_password">Ask for the password when connecting (never stored)</option>
+          <option value="saved_password">Password saved in Cernux</option>
           <option value="key_file">Private key file (only its path is stored)</option>
           <option value="agent">SSH agent</option>
         </select>
@@ -325,6 +333,45 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
             </>
           )}
         </p>
+      )}
+      {(auth.type === "saved_password" || auth.type === "key_file" || auth.type === "agent") && (
+        <div className="provider-block saved-pw">
+          <b className="small">
+            {auth.type === "saved_password" ? "Password saved in Cernux" : "Password asked after the key (servers that require key + password)"}
+          </b>
+          {(auth.type === "key_file" || auth.type === "agent") && auth.entry && (
+            <p className="small">
+              From {st.providers.find((x) => x.id === auth.entry!.provider_id)?.name ?? "a removed password manager"} (entry saved earlier).{" "}
+              <button className="link" onClick={() => setAuth({ ...auth, entry: null })}>
+                Forget
+              </button>
+            </p>
+          )}
+          {hasPw && !newPw ? (
+            <p className="small">
+              A password is saved for this connection.{" "}
+              <button
+                className="link"
+                onClick={async () => {
+                  if (p) await api.profileSetPassword(p.id, null).catch((e) => props.toast("error", errorMessage(e)));
+                  setHasPw(false);
+                }}
+              >
+                Forget it
+              </button>
+            </p>
+          ) : (
+            <SecretInput
+              label={auth.type === "saved_password" ? "Password (encrypted in Cernux's data)" : "Password (optional; otherwise asked when needed)"}
+              value={newPw}
+              onChange={setNewPw}
+            />
+          )}
+          <small className="hint">
+            Anyone with a copy of Cernux's data and your master password could read it; left out of backups made without credentials.
+            After you type a password when connecting, Cernux also offers to save it in your password manager.
+          </small>
+        </div>
       )}
       {auth.type === "agent" && (
         <div>

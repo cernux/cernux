@@ -390,6 +390,11 @@ impl BitwardenProvider {
     }
 
     async fn run(&self, args: &[&str], env: &[(&str, &str)], session: Option<&str>) -> Result<BwOut, BwErr> {
+        self.run_input(args, env, session, None).await
+    }
+
+    /// `input`: written to the CLI's standard input (secrets never go on the command line).
+    async fn run_input(&self, args: &[&str], env: &[(&str, &str)], session: Option<&str>, input: Option<&[u8]>) -> Result<BwOut, BwErr> {
         // Also catches configurations saved by older versions (e.g. a certificate in the CLI path).
         self.validate_config().map_err(BwErr::Failed)?;
         self.ensure_runtime_dir()?;
@@ -409,7 +414,7 @@ impl BitwardenProvider {
                 .arg("--nointeraction")
                 .env_clear()
                 .env("BITWARDENCLI_APPDATA_DIR", &self.runtime_dir)
-                .stdin(Stdio::null())
+                .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
@@ -449,11 +454,16 @@ impl BitwardenProvider {
             }
             #[cfg(windows)]
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            let child = match cmd.spawn() {
+            let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(Self::spawn_error(&exe, &e)),
             };
+            if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+                use tokio::io::AsyncWriteExt;
+                stdin.write_all(data).await.map_err(|_| BwErr::Failed("Bitwarden CLI failed".into()))?;
+                drop(stdin);
+            }
             let out = tokio::time::timeout(CMD_TIMEOUT, child.wait_with_output())
                 .await
                 .map_err(|_| BwErr::Timeout)?
@@ -716,6 +726,29 @@ impl CredentialProvider for BitwardenProvider {
         result
     }
 
+    async fn save_login(&self, login: &super::NewLogin<'_>) -> Result<String, String> {
+        let mut inner = self.inner.lock().await;
+        let session = self.ensure_session(&mut inner).await.map_err(|(_, m, _)| m)?;
+        let uri = if login.address.contains(':') { format!("ssh://[{}]", login.address) } else { format!("ssh://{}", login.address) };
+        let item = serde_json::json!({
+            "type": 1,
+            "name": login.title,
+            "notes": null,
+            "favorite": false,
+            "login": { "username": login.username, "password": login.password, "uris": [{ "match": null, "uri": uri }] },
+        });
+        // `bw create item` reads the base64-encoded JSON from standard input.
+        let encoded = Zeroizing::new(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, serde_json::to_vec(&item).unwrap_or_default()).into_bytes());
+        let out = self.run_input(&["create", "item"], &[], Some(&session), Some(&encoded)).await.map_err(|e| Self::not_ready(e).1)?;
+        if !out.ok {
+            return Err(Self::not_ready(Self::classify_failure(&out)).1);
+        }
+        let mut created: Value = serde_json::from_slice(&out.stdout).map_err(|_| "The Bitwarden CLI gave an unexpected answer.".to_string())?;
+        let id = json_str(&created, &["id"]).map(str::to_string);
+        scrub_json(&mut created);
+        id.ok_or_else(|| "The Bitwarden CLI gave an unexpected answer.".to_string())
+    }
+
     async fn lock(&self) {
         let mut inner = self.inner.lock().await;
         if let Some(s) = inner.session.take() {
@@ -771,6 +804,12 @@ EOF
       id-2) echo '{"id":"id-2","type":1,"name":"web10","login":{"username":"admin","password":"P2","uris":[{"uri":"ssh://10.0.0.110"}]}}' ;;
       *) echo "Not found." >&2; exit 1 ;;
     esac ;;
+  create)
+    [ "$BW_SESSION" = "SESSIONKEY-0123456789" ] || { echo "Vault is locked." >&2; exit 1; }
+    # The item comes on standard input (base64 JSON), never as an argument.
+    [ "$#" -le 3 ] || { echo "unexpected argument" >&2; exit 1; }
+    base64 -d > "$D/../created.json"
+    echo '{"id":"new-item-1","type":1,"name":"created"}' ;;
   lock) touch "$D/locked" ;;
   logout) rm -f "$D/logged" ;;
 esac
@@ -834,12 +873,20 @@ esac
         assert!(matches!(p.resolve("gone-id", &q).await, Err(ResolveError::Gone)));
         assert!(matches!(p.resolve("bad id;rm", &q).await, Err(ResolveError::Gone)));
 
+        // Saving a typed password: the item goes through stdin, never the command line.
+        let new = crate::providers::NewLogin { title: "srv01", address: "10.0.0.12", port: 22, username: "deploy", password: "typed-secret-77" };
+        assert_eq!(p.save_login(&new).await.unwrap(), "new-item-1");
+        let created: Value = serde_json::from_slice(&std::fs::read(d.path().join("rt").join("created.json")).unwrap()).unwrap();
+        assert_eq!(created["login"]["password"], "typed-secret-77");
+        assert_eq!(created["login"]["uris"][0]["uri"], "ssh://10.0.0.12");
+        assert_eq!(created["name"], "srv01");
+
         p.lock().await;
         assert!(!d.path().join("rt").join("bw-bw1").exists(), "runtime dir must be wiped on lock");
         assert_eq!(p.status().await.0, ProviderState::Locked);
 
         let argv = std::fs::read_to_string(d.path().join("rt").join("argv.log")).unwrap();
-        for secret in ["master-pw", "csecret", "SESSIONKEY", "NEW-P1"] {
+        for secret in ["master-pw", "csecret", "SESSIONKEY", "NEW-P1", "typed-secret-77"] {
             assert!(!argv.contains(secret), "secret {secret} leaked into argv");
         }
         assert!(argv.contains("config server https://vault.example.test"));

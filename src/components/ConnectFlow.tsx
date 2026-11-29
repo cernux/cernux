@@ -2,18 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import { autoPick, rememberedCredential } from "../logic";
-import type {
-  ConnectEvent,
-  ConnectRequest,
-  CredentialChoice,
-  Host,
-  Profile,
-  ProviderResult,
-  SearchResult,
-  SearchTarget,
-  SudoSource,
-  Target,
-} from "../types";
+import type { ConnectEvent, ConnectRequest, CredentialChoice, Host, Profile, ProviderResult, SearchResult, SearchTarget, SudoSource, Target, SaveOffer } from "../types";
 import { Modal, SecretInput, StateBadge } from "./ui";
 
 export interface FlowSpec {
@@ -46,7 +35,11 @@ const STAGES: Record<string, string> = {
 export default function ConnectFlow(props: {
   spec: FlowSpec;
   onConnected: (sessionId: string, title: string) => void;
+  /** A typed password worked: ask where to save it (shown after this flow ends). */
+  onSaveOffer?: (offer: SaveOffer) => void;
   onDone: () => void;
+  /** Something about the new session changed (sudo result): refresh what the tabs show. */
+  onSessionChanged?: () => void;
   toast: (kind: "info" | "error" | "ok", text: string) => void;
   reload: () => void;
   providerName: (id: string) => string;
@@ -175,6 +168,9 @@ export default function ConnectFlow(props: {
       case "host_key_changed":
         setChanged(ev);
         break;
+      case "save_offer":
+        props.onSaveOffer?.({ token: ev.token, title: ev.title, providers: ev.providers });
+        break;
       case "sftp_ready":
       case "connected":
         setConnected(true);
@@ -223,6 +219,7 @@ export default function ConnectFlow(props: {
         }
         break;
       case "sudo":
+        props.onSessionChanged?.();
         props.toast(
           ev.status === "elevated" || ev.status === "password_sent" || ev.status === "started"
             ? "info"

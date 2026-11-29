@@ -6,6 +6,7 @@ import { passwordStrength } from "../logic";
 import type { VaultStatus } from "../types";
 import MainView from "./MainView";
 import { SecretInput } from "./ui";
+import { CernuxLogo } from "./Brand";
 
 export default function App() {
   const [status, setStatus] = useState<VaultStatus | null>(null);
@@ -18,6 +19,8 @@ export default function App() {
   useEffect(() => {
     refresh();
     const un = listen<{ reason: string }>("app-locked", (e) => {
+      // The lock screen always uses the normal window size (also in "separate windows" mode).
+      api.mainWindowLayout(false, 0).catch(() => {});
       setLockReason(e.payload.reason);
       setStatus((s) => (s ? { ...s, unlocked: false } : s));
     });
@@ -32,6 +35,7 @@ export default function App() {
     return (
       <Unlock
         reason={lockReason}
+        legacyImported={status.legacy_imported}
         onDone={() => {
           setLockReason(null);
           refresh();
@@ -39,7 +43,7 @@ export default function App() {
         onReset={refresh}
       />
     );
-  return <MainView version={status.version} />;
+  return <MainView />;
 }
 
 function Setup(props: { minChars: number; onDone: () => void }) {
@@ -68,6 +72,7 @@ function Setup(props: { minChars: number; onDone: () => void }) {
 
   return (
     <div className="lockscreen">
+      <CernuxLogo width={260} className="lock-logo" />
       <div className="card">
         <h1>{t("setup.title")}</h1>
         <p>{t("setup.explain")}</p>
@@ -89,7 +94,7 @@ function Setup(props: { minChars: number; onDone: () => void }) {
   );
 }
 
-function Unlock(props: { reason: string | null; onDone: () => void; onReset: () => void }) {
+function Unlock(props: { reason: string | null; legacyImported: boolean; onDone: () => void; onReset: () => void }) {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -122,8 +127,10 @@ function Unlock(props: { reason: string | null; onDone: () => void; onReset: () 
 
   return (
     <div className="lockscreen">
+      <CernuxLogo width={260} className="lock-logo" />
       <div className="card">
         <h1>{t("unlock.title")}</h1>
+        {props.legacyImported && !props.reason && <p className="small legacy-note">{t("unlock.legacyImported")}</p>}
         {props.reason === "inactivity" && <p className="muted">{t("unlock.locked.inactivity")}</p>}
         {props.reason === "suspend" && <p className="muted">{t("unlock.locked.suspend")}</p>}
         <SecretInput label={t("unlock.password")} value={pw} onChange={setPw} autoFocus onEnter={unlock} />

@@ -4,10 +4,10 @@
 
 | Asset | Where it lives |
 |---|---|
-| SSH / sudo passwords | Password managers; in SSH Client memory only during a connection |
+| SSH / sudo passwords | Password managers; in Cernux memory only during a connection |
 | Password-manager master passwords | Typed by the user, passed once to the provider (bw) and wiped; never stored |
 | Bitwarden personal API key | Encrypted vault; child-process environment during `bw login` |
-| `BW_SESSION` | SSH Client memory; child-process environment during `bw` calls |
+| `BW_SESSION` | Cernux memory; child-process environment during `bw` calls |
 | KeePass association (id + public id key) | Encrypted vault |
 | Inventories, IPs, references, known host keys | Encrypted vault |
 | Terminal output | Memory only (scrollback ≤ 2 MiB per session) |
@@ -31,6 +31,12 @@
 | MITM on SSH | Host-key TOFU with explicit confirmation; change blocks before auth; per-context pinning | User accepting a wrong fingerprint on first use |
 | Malicious server capturing sudo password | Opt-in only; one random prompt marker; sent once; never on generic "Password:" text | A compromised server can still capture it (inherent) |
 | Remote output attacking the UI | xterm.js without clipboard/links addons; OSC 8 links ignored; no HTML rendering; CSP `script-src 'self'` | xterm.js parser bugs |
+| Window positions file (D29) | Not encrypted by design (needed before unlock): only geometry and opaque ids (host UUIDs), no names/addresses/paths; private app folder; atomic writes; bounded size; invalid entries ignored | Someone with the file learns how many hosts had windows and where they were on screen |
+| SFTP window changing local files (0.1.35) | Only SFTP windows can call the local delete/rename/new-folder commands; names validated (no separators, `..`, reserved names); Delete goes to the Recycle Bin / Trash; permanent deletion needs Shift+Delete and a confirmation that starts on Cancel; links are removed, never followed; rename never replaces an existing item | A compromised SFTP window could delete or rename files the user can (as it could already read them) |
+| Privileged windows (D28) | Only `main` and the app's dialog windows (`dlg-*`: Settings, Import, editors — local UI, no remote content) may call data commands; checked in the backend by window label; dialog windows closed on lock; terminal/SFTP windows (which render remote content) keep session-scoped commands only | A WebView compromise in a dialog window equals one in the main window |
+| Paste injection (clipboard text with escape sequences, e.g. `ESC[201~` ending the bracketed paste so the rest runs as typed) | Control characters removed from every paste into a terminal and from OSC 52 copies; tab/newline kept; GUI test reproduces the attack | A shell without bracketed paste runs pasted lines (inherent to such shells) |
+| Saved SSH passwords (opt-in, D34) | Only when the user chooses (after a typed password worked, or in the editor); preferably in the user's password manager (entry created through its own protocol; never on a command line); otherwise inside the encrypted vault, never sent to the UI, wiped from memory when dropped, not in backups without credentials; pending answer kept ≤ 5 min and wiped on lock | Copy of the data file + master password ⇒ saved SSH passwords (accepted by the owner); memory-reading malware while unlocked |
+| Server writing the local clipboard (OSC 52, D26) | Clipboard reads never answered; a write is only considered within 3 s of a click/key in that (visible, focused) terminal; asks each time unless "always allow" is set on this computer; a notice shows every accepted copy; 1 MiB limit | With "always allow", a malicious server can replace the clipboard right after you type in its terminal (e.g. `cat` of a crafted file) — visible through the notice |
 | Imported file abuse (code exec, scanning) | Parsed as data only; no execution; no DNS/ping/port probes; binary formats rejected; size and host limits | Huge files limited by `max_import_mib` |
 | Inventory injecting SSH options | Addresses normalized/validated; usernames validated; no shell or argv for SSH (in-process library) | — |
 | Fake KeePass socket (other user) | Unix: socket must be owned by the current uid | Windows named-pipe squatting by same-user malware |

@@ -49,7 +49,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
-          releaseName: 'SSH Client v__VERSION__'
+          releaseName: 'Cernux v__VERSION__'
           releaseBody: 'See CHANGELOG.md. Verify downloads with SHA256SUMS.txt. Installers are not code-signed yet.'
           releaseDraft: true
           prerelease: true

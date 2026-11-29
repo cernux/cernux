@@ -36,10 +36,43 @@ pub struct AppState {
     pub sftp: crate::sftp::SftpManager,
     /// SFTP window label -> SFTP session id.
     pub sftp_windows: std::sync::Mutex<HashMap<String, String>>,
+    /// Main window geometry before it was narrowed to the sidebar ("separate windows" mode).
+    pub main_normal: std::sync::Mutex<Option<crate::winstate::Geo>>,
+    /// The main window is narrowed to the sidebar (its geometry is remembered as `main:windows`).
+    pub main_narrow: AtomicBool,
+    /// Window positions and sizes remembered between sessions.
+    pub winstate: crate::winstate::WinState,
+    /// Terminal windows opened in the separate-windows mode without a remembered place of their
+    /// own (or a second window of the same host): "Organize windows" places them in free cells.
+    pub needs_place: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// One window arrangement at a time (connections opened in quick succession).
+    pub arrange_lock: Mutex<()>,
+    /// Typed passwords waiting for the user's "save it?" answer (token -> offer), at most
+    /// SAVE_OFFER_TTL, cleared on lock.
+    pending_saves: std::sync::Mutex<HashMap<String, PendingSave>>,
+    /// Detached windows dragged by their title bar onto the main window's tabs.
+    pub windrag: crate::windrag::WinDrag,
+    /// Files to show in an Import dialog window that is being opened (label -> paths).
+    pub dialog_paths: std::sync::Mutex<HashMap<String, Vec<String>>>,
     last_activity: std::sync::Mutex<Instant>,
     failures: std::sync::Mutex<u32>,
     pub app: OnceLock<AppHandle>,
+    /// The data was copied from SSH Client's folder at this start (legacy.rs, D35).
+    pub legacy_imported: AtomicBool,
 }
+
+/// A typed password the user may choose to save (D34).
+pub struct PendingSave {
+    pub profile_id: String,
+    pub username: String,
+    pub address: String,
+    pub port: u16,
+    pub title: String,
+    pub password: zeroize::Zeroizing<String>,
+    created: Instant,
+}
+
+const SAVE_OFFER_TTL: Duration = Duration::from_secs(300);
 
 #[derive(serde::Serialize, Clone)]
 pub struct LockedEvent {
@@ -49,6 +82,7 @@ pub struct LockedEvent {
 impl AppState {
     pub fn new(data_dir: PathBuf) -> Self {
         let unlocked = Arc::new(AtomicBool::new(false));
+        let winstate = crate::winstate::WinState::load(&data_dir);
         AppState {
             data_dir,
             vault: Mutex::new(None),
@@ -62,10 +96,49 @@ impl AppState {
             detached: std::sync::Mutex::new(HashMap::new()),
             sftp: crate::sftp::SftpManager::default(),
             sftp_windows: std::sync::Mutex::new(HashMap::new()),
+            main_normal: std::sync::Mutex::new(None),
+            main_narrow: AtomicBool::new(false),
+            winstate,
+            needs_place: std::sync::Mutex::new(std::collections::HashSet::new()),
+            arrange_lock: Mutex::new(()),
+            pending_saves: std::sync::Mutex::new(HashMap::new()),
+            windrag: crate::windrag::WinDrag::default(),
+            dialog_paths: std::sync::Mutex::new(HashMap::new()),
             last_activity: std::sync::Mutex::new(Instant::now()),
             failures: std::sync::Mutex::new(0),
             app: OnceLock::new(),
+            legacy_imported: AtomicBool::new(false),
         }
+    }
+
+    /// Keep a typed password until the user answers the "save it?" question (or 5 minutes).
+    #[allow(clippy::too_many_arguments)]
+    pub fn offer_save(&self, token: &str, profile_id: &str, username: &str, address: &str, port: u16, title: &str, password: zeroize::Zeroizing<String>) {
+        let mut m = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|_, p| p.created.elapsed() < SAVE_OFFER_TTL);
+        m.insert(
+            token.to_string(),
+            PendingSave {
+                profile_id: profile_id.into(),
+                username: username.into(),
+                address: address.into(),
+                port,
+                title: title.into(),
+                password,
+                created: Instant::now(),
+            },
+        );
+    }
+
+    /// The offer for this token (removed), if not expired.
+    pub fn take_save(&self, token: &str) -> Option<PendingSave> {
+        let p = self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).remove(token)?;
+        (p.created.elapsed() < SAVE_OFFER_TTL).then_some(p)
+    }
+
+    /// Put an offer back (saving in the password manager failed: the user may retry).
+    pub fn restore_save(&self, token: &str, offer: PendingSave) {
+        self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).insert(token.to_string(), offer);
     }
 
     pub fn runtime_dir(&self) -> PathBuf {
@@ -106,6 +179,16 @@ impl AppState {
     /// Transactional mutation: applied in memory, persisted atomically; rolled back if
     /// the closure or the save fails.
     pub async fn mutate<R>(&self, f: impl FnOnce(&mut State) -> AppResult<R>) -> AppResult<R> {
+        self.mutate_inner(f, true).await
+    }
+
+    /// Same as `mutate`, without telling the windows to refresh (interface state nobody else
+    /// shows: collapsed groups, SFTP folders).
+    pub async fn mutate_quiet<R>(&self, f: impl FnOnce(&mut State) -> AppResult<R>) -> AppResult<R> {
+        self.mutate_inner(f, false).await
+    }
+
+    async fn mutate_inner<R>(&self, f: impl FnOnce(&mut State) -> AppResult<R>, notify: bool) -> AppResult<R> {
         self.require_unlocked()?;
         let mut g = self.vault.lock().await;
         let u = g.as_mut().ok_or(AppError::Locked)?;
@@ -122,6 +205,11 @@ impl AppState {
             return Err(e);
         }
         self.auto_lock_minutes.store(u.state.settings.auto_lock_minutes, Ordering::SeqCst);
+        drop(g);
+        // The main window and open dialog windows refresh what they show (no payload).
+        if let Some(app) = self.app.get().filter(|_| notify) {
+            let _ = app.emit("state-changed", ());
+        }
         Ok(r)
     }
 
@@ -270,12 +358,16 @@ impl AppState {
             d
         };
         self.sessions.on_lock(disconnect).await;
+        self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).clear();
         // SFTP gives file access on the server: always closed on lock.
         self.sftp.close_all().await;
         if let Some(app) = self.app.get() {
             // Close detached terminal windows (sessions stay in the backend) and SFTP windows.
             let mut labels: Vec<String> = self.detached.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
             labels.extend(self.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(l, _)| l));
+            // Dialog windows (Settings, Import, editors) show and change app data.
+            labels.extend(app.webview_windows().into_keys().filter(|l| l.starts_with(crate::commands::DLG)));
+            self.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).clear();
             for l in labels {
                 if let Some(w) = app.get_webview_window(&l) {
                     let _ = w.destroy();
@@ -290,6 +382,7 @@ impl AppState {
     /// Destructive local reset (forgotten password). External vaults are untouched.
     pub async fn reset(&self) -> AppResult<()> {
         self.lock("reset").await;
+        self.winstate.clear();
         self.sessions.close_all().await;
         vault::destroy(&self.data_dir)?;
         let _ = std::fs::remove_dir_all(self.runtime_dir());

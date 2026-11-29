@@ -22,6 +22,8 @@ use crate::ssh::connect::ClientHandler;
 pub struct SftpConn {
     pub id: String,
     pub title: String,
+    /// Host id or "p:" + manual connection id (folders remembered per host); may be empty.
+    pub subject: String,
     pub sftp: SftpSession,
     /// Dedicated SSH connection (None when opened on a terminal session's connection).
     pub handle: tokio::sync::Mutex<Option<russh::client::Handle<ClientHandler>>>,
@@ -31,9 +33,44 @@ pub struct SftpConn {
 #[derive(Default)]
 pub struct SftpManager {
     conns: std::sync::Mutex<HashMap<String, Arc<SftpConn>>>,
+    /// Running transfers: transfer id -> (SFTP session id, cancel flag).
+    transfers: std::sync::Mutex<HashMap<String, (String, Arc<std::sync::atomic::AtomicBool>)>>,
 }
 
 impl SftpManager {
+    fn transfers(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, Arc<std::sync::atomic::AtomicBool>)>> {
+        self.transfers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Register a transfer (id chosen by the SFTP window: short, letters/digits/dashes, unique).
+    pub fn start_transfer(&self, sftp_id: &str, id: &str) -> AppResult<Arc<std::sync::atomic::AtomicBool>> {
+        if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(AppError::invalid("Invalid transfer id."));
+        }
+        let mut t = self.transfers();
+        if t.contains_key(id) {
+            return Err(AppError::invalid("Transfer already running."));
+        }
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        t.insert(id.to_string(), (sftp_id.to_string(), flag.clone()));
+        Ok(flag)
+    }
+
+    pub fn end_transfer(&self, id: &str) {
+        self.transfers().remove(id);
+    }
+
+    /// Ask a running transfer of this SFTP session to stop (false: not running).
+    pub fn cancel_transfer(&self, sftp_id: &str, id: &str) -> bool {
+        match self.transfers().get(id) {
+            Some((s, flag)) if s == sftp_id => {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<SftpConn>>> {
         self.conns.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -46,6 +83,7 @@ impl SftpManager {
     pub async fn register(
         &self,
         title: String,
+        subject: String,
         channel: russh::Channel<russh::client::Msg>,
         handle: Option<russh::client::Handle<ClientHandler>>,
     ) -> AppResult<Arc<SftpConn>> {
@@ -60,6 +98,7 @@ impl SftpManager {
         let c = Arc::new(SftpConn {
             id: uuid::Uuid::new_v4().to_string(),
             title,
+            subject,
             sftp,
             handle: tokio::sync::Mutex::new(handle),
             home,
@@ -69,6 +108,12 @@ impl SftpManager {
     }
 
     pub async fn close(&self, id: &str) {
+        // Running transfers of this session stop (their half-copied file is deleted).
+        for (s, flag) in self.transfers().values() {
+            if s == id {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
         let c = self.map().remove(id);
         if let Some(c) = c {
             let _ = c.sftp.close().await;
@@ -216,10 +261,16 @@ pub enum TransferEvent {
     Skipped { name: String, reason: String },
     Finished { files: usize, bytes: u64 },
     Failed { message: String },
+    /// Stopped on request; the file being copied at that moment was deleted (never left half done).
+    Cancelled { files: usize, bytes: u64 },
 }
+
+/// Error used internally when a transfer is cancelled.
+pub const CANCELLED: &str = "Cancelled.";
 
 struct Progress<'a> {
     ch: &'a Channel<TransferEvent>,
+    cancel: &'a std::sync::atomic::AtomicBool,
     total: u64,
     done: u64,
     files: usize,
@@ -227,6 +278,18 @@ struct Progress<'a> {
 }
 
 impl Progress<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn check(&self) -> AppResult<()> {
+        if self.cancelled() {
+            Err(AppError::Other(CANCELLED.into()))
+        } else {
+            Ok(())
+        }
+    }
+
     fn tick(&mut self, file: &str, n: u64, force: bool) {
         self.done += n;
         if force || self.last.elapsed() > Duration::from_millis(150) {
@@ -255,18 +318,48 @@ fn local_size(p: &Path) -> u64 {
 }
 
 /// Upload local files/folders into `remote_dir`.
-pub async fn upload(c: &SftpConn, locals: Vec<String>, remote_dir: &str, overwrite: bool, ch: &Channel<TransferEvent>) -> AppResult<()> {
+pub async fn upload(
+    c: &SftpConn,
+    locals: Vec<String>,
+    remote_dir: &str,
+    overwrite: bool,
+    ch: &Channel<TransferEvent>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> AppResult<()> {
     let total = locals.iter().map(|l| local_size(Path::new(l))).sum();
-    let mut prog = Progress { ch, total, done: 0, files: 0, last: Instant::now() };
+    let mut prog = Progress { ch, cancel, total, done: 0, files: 0, last: Instant::now() };
+    let r = upload_all(c, locals, remote_dir, overwrite, &mut prog).await;
+    finish(r, &prog)
+}
+
+/// Last event of a transfer: finished, cancelled or failed (the error is returned too).
+fn finish(r: AppResult<()>, prog: &Progress<'_>) -> AppResult<()> {
+    match r {
+        Ok(()) => {
+            let _ = prog.ch.send(TransferEvent::Finished { files: prog.files, bytes: prog.done });
+            Ok(())
+        }
+        Err(_) if prog.cancelled() => {
+            let _ = prog.ch.send(TransferEvent::Cancelled { files: prog.files, bytes: prog.done });
+            Ok(())
+        }
+        Err(e) => {
+            let _ = prog.ch.send(TransferEvent::Failed { message: e.to_string() });
+            Err(e)
+        }
+    }
+}
+
+async fn upload_all(c: &SftpConn, locals: Vec<String>, remote_dir: &str, overwrite: bool, prog: &mut Progress<'_>) -> AppResult<()> {
     for l in locals {
+        prog.check()?;
         let src = PathBuf::from(crate::model::clean_path(&l).unwrap_or_default());
         let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         if !safe_name(&name) {
             continue;
         }
-        upload_one(c, &src, &remote_join(remote_dir, &name), overwrite, &mut prog).await?;
+        upload_one(c, &src, &remote_join(remote_dir, &name), overwrite, prog).await?;
     }
-    let _ = ch.send(TransferEvent::Finished { files: prog.files, bytes: prog.done });
     Ok(())
 }
 
@@ -278,6 +371,7 @@ fn upload_one<'a>(
     prog: &'a mut Progress<'_>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + 'a>> {
     Box::pin(async move {
+        prog.check()?;
         let meta = std::fs::metadata(src).map_err(|_| AppError::invalid(format!("Cannot read {}", src.display())))?;
         if meta.is_dir() && is_linked_dir(src) {
             let _ = prog.ch.send(TransferEvent::Skipped { name: src.display().to_string(), reason: "linked folder (not followed)".into() });
@@ -303,6 +397,13 @@ fn upload_one<'a>(
         let mut out = c.sftp.create(dst).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
         let mut buf = vec![0u8; CHUNK];
         loop {
+            if prog.cancelled() {
+                // Never leave a half-copied file behind.
+                let _ = out.shutdown().await;
+                drop(out);
+                let _ = c.sftp.remove_file(dst).await;
+                return Err(AppError::Other(CANCELLED.into()));
+            }
             let n = f.read(&mut buf).await.map_err(|_| AppError::Other(format!("Read error: {}", src.display())))?;
             if n == 0 {
                 break;
@@ -318,22 +419,34 @@ fn upload_one<'a>(
 }
 
 /// Download remote files/folders into `local_dir`.
-pub async fn download(c: &SftpConn, remotes: Vec<String>, local_dir: &str, overwrite: bool, ch: &Channel<TransferEvent>) -> AppResult<()> {
+pub async fn download(
+    c: &SftpConn,
+    remotes: Vec<String>,
+    local_dir: &str,
+    overwrite: bool,
+    ch: &Channel<TransferEvent>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> AppResult<()> {
+    let mut prog = Progress { ch, cancel, total: 0, done: 0, files: 0, last: Instant::now() };
+    let r = download_all(c, remotes, local_dir, overwrite, &mut prog).await;
+    finish(r, &prog)
+}
+
+async fn download_all(c: &SftpConn, remotes: Vec<String>, local_dir: &str, overwrite: bool, prog: &mut Progress<'_>) -> AppResult<()> {
     let base = PathBuf::from(crate::model::clean_path(local_dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
     if !base.is_dir() {
         return Err(AppError::invalid("The local folder does not exist."));
     }
-    let mut prog = Progress { ch, total: 0, done: 0, files: 0, last: Instant::now() };
     for r in remotes {
+        prog.check()?;
         let name = remote_basename(&r);
         if !safe_local_name(&name) {
             continue;
         }
         let meta = c.sftp.symlink_metadata(r.as_str()).await.map_err(|e| AppError::Other(format!("{r}: {e}")))?;
         prog.total += if meta.file_type().is_dir() { 0 } else { meta.size.unwrap_or(0) };
-        download_one(c, &r, &base.join(&name), overwrite, &mut prog).await?;
+        download_one(c, &r, &base.join(&name), overwrite, prog).await?;
     }
-    let _ = ch.send(TransferEvent::Finished { files: prog.files, bytes: prog.done });
     Ok(())
 }
 
@@ -345,6 +458,7 @@ fn download_one<'a>(
     prog: &'a mut Progress<'_>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + 'a>> {
     Box::pin(async move {
+        prog.check()?;
         let meta = c.sftp.symlink_metadata(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
         let ft = meta.file_type();
         if ft.is_symlink() {
@@ -376,6 +490,12 @@ fn download_one<'a>(
         let mut out = tokio::fs::File::create(dst).await.map_err(|_| AppError::Other(format!("Cannot write {}", dst.display())))?;
         let mut buf = vec![0u8; CHUNK];
         loop {
+            if prog.cancelled() {
+                // Never leave a half-copied file behind.
+                drop(out);
+                let _ = tokio::fs::remove_file(dst).await;
+                return Err(AppError::Other(CANCELLED.into()));
+            }
             let n = f.read(&mut buf).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
             if n == 0 {
                 break;
@@ -388,6 +508,41 @@ fn download_one<'a>(
         prog.tick(src, 0, true);
         Ok(())
     })
+}
+
+/// Delete local files/folders of `dir` (names as listed): to the Recycle Bin / Trash, or
+/// permanently (folders with their content; links are removed, never followed).
+pub async fn delete_local(dir: &str, names: &[String], permanent: bool) -> AppResult<()> {
+    let base = PathBuf::from(crate::model::clean_path(dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
+    if !base.is_dir() {
+        return Err(AppError::invalid("The local folder does not exist."));
+    }
+    if names.is_empty() || names.len() > 10_000 {
+        return Err(AppError::invalid("Nothing to delete."));
+    }
+    let mut paths = Vec::with_capacity(names.len());
+    for n in names {
+        if !safe_name(n) || n == "." || n.chars().any(|c| c.is_control()) {
+            return Err(AppError::invalid("Invalid name."));
+        }
+        let p = base.join(n);
+        if std::fs::symlink_metadata(&p).is_ok() {
+            paths.push(p);
+        }
+    }
+    tokio::task::spawn_blocking(move || -> AppResult<()> {
+        if !permanent {
+            return trash::delete_all(&paths).map_err(|e| AppError::Other(format!("Could not move to the recycle bin: {e}")));
+        }
+        for p in &paths {
+            let m = std::fs::symlink_metadata(p).map_err(|_| AppError::Other(format!("Cannot read {}", p.display())))?;
+            let r = if m.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            r.map_err(|e| AppError::Other(format!("{}: {e}", p.display())))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| AppError::Other("internal error".into()))?
 }
 
 /// Remove a remote file, or a folder recursively (links are removed, never followed).

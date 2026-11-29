@@ -1,12 +1,32 @@
-import { useEffect, useState } from "react";
-import { getTermFontSize, getTheme, getZoom, setTermFontSize, setTheme, setZoom, TERM_FONT_MAX, TERM_FONT_MIN, THEMES, ThemeName, ZOOM_MAX, ZOOM_MIN } from "../prefs";
+import { useEffect, useRef, useState } from "react";
+import { TERM_FONTS, termFontStack } from "../fonts";
+import {
+  getOsc52,
+  getTermFont,
+  setTermFont,
+  getTermFontSize,
+  getTheme,
+  getZoom,
+  setOsc52,
+  setTermFontSize,
+  setTheme,
+  setZoom,
+  TERM_FONT_MAX,
+  TERM_FONT_MIN,
+  THEMES,
+  ThemeName,
+  ZOOM_MAX,
+  ZOOM_MIN,
+} from "../prefs";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import { ask, askText } from "./dialogs";
 import { passwordStrength } from "../logic";
-import type { BackupSummary, ProviderKind, ProviderView, Settings, StateView } from "../types";
+import type { BackupSummary, Inventory, ProviderKind, ProviderView, Settings, StateView } from "../types";
 import { Field, Modal, SecretInput, StateBadge } from "./ui";
-import { IconRename } from "./icons";
+import { IconTrash } from "./icons";
+import { CernuxLogo, CernuxMark } from "./Brand";
+import { BRAND } from "../brand";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
 const KIND_LABEL: Record<ProviderKind, string> = {
@@ -16,7 +36,7 @@ const KIND_LABEL: Record<ProviderKind, string> = {
 };
 
 export default function SettingsDialog(props: { state: StateView; version: string; reload: () => void; toast: ToastFn; onClose: () => void }) {
-  const [tab, setTab] = useState<"providers" | "contexts" | "sources" | "general" | "hosts" | "backup" | "security">("providers");
+  const [tab, setTab] = useState<"providers" | "contexts" | "sources" | "general" | "hosts" | "backup" | "security" | "about">("providers");
   return (
     <Modal title="Settings" onClose={props.onClose} wide>
       <div className="settings-tabs">
@@ -28,7 +48,8 @@ export default function SettingsDialog(props: { state: StateView; version: strin
             ["general", "General"],
             ["hosts", "Known hosts"],
             ["backup", "Backup"],
-            ["security", "Security & about"],
+            ["security", "Security"],
+            ["about", "About"],
           ] as const
         ).map(([k, l]) => (
           <button key={k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>
@@ -43,6 +64,7 @@ export default function SettingsDialog(props: { state: StateView; version: strin
       {tab === "hosts" && <KnownHosts {...props} />}
       {tab === "backup" && <Backup {...props} />}
       {tab === "security" && <Security {...props} />}
+      {tab === "about" && <About version={props.version} />}
     </Modal>
   );
 }
@@ -85,7 +107,7 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
   return (
     <div className="settings-tab">
       <p className="muted small">
-        SSH Client never copies your vaults: only references to entries are remembered. Master passwords are not stored (except the
+        Cernux never copies your vaults: only references to entries are remembered. Master passwords are not stored (except the
         Bitwarden/Vaultwarden one, only if you enable “Remember the master password”).
       </p>
       {props.state.providers.length === 0 && <p>No password manager configured yet.</p>}
@@ -210,7 +232,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
         <>
           <p className="small">
             {kind === "keepassxc"
-              ? "Requirements: KeePassXC running, database unlocked, and Settings → Browser Integration enabled. Pairing shows a KeePassXC dialog where you approve and name SSH Client. Recommended: put ssh://<ip> in the entry's URL field."
+              ? "Requirements: KeePassXC running, database unlocked, and Settings → Browser Integration enabled. Pairing shows a KeePassXC dialog where you approve and name Cernux. Recommended: put ssh://<ip> in the entry's URL field."
               : "Requirements: KeePass 2 running with the KeePassNatMsg plugin and the database unlocked. This integration is experimental and has not yet been validated against a real installation."}
           </p>
           <Field label="Socket / named pipe override (optional)" hint="Leave empty to use the standard locations.">
@@ -281,14 +303,14 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
           <h3>Master password</h3>
           <label className="check">
             <input type="checkbox" checked={rememberMaster} onChange={(e) => setRememberMaster(e.target.checked)} />
-            Remember the Bitwarden/Vaultwarden master password in SSH Client (not recommended)
+            Remember the Bitwarden/Vaultwarden master password in Cernux (not recommended)
           </label>
           {rememberMaster && (
             <p className="warn-text small">
-              Your Bitwarden/Vaultwarden master password will be kept inside SSH Client's encrypted data and used to unlock Bitwarden
-              automatically when a credential is needed. SSH Client never displays it. Risk: someone who gets a copy of SSH Client's
-              data file <b>and</b> knows or guesses SSH Client's master password could recover your Bitwarden master password and,
-              with the API key also stored here, sign in to your Bitwarden account from anywhere. Use a strong SSH Client master
+              Your Bitwarden/Vaultwarden master password will be kept inside Cernux's encrypted data and used to unlock Bitwarden
+              automatically when a credential is needed. Cernux never displays it. Risk: someone who gets a copy of Cernux's
+              data file <b>and</b> knows or guesses Cernux's master password could recover your Bitwarden master password and,
+              with the API key also stored here, sign in to your Bitwarden account from anywhere. Use a strong Cernux master
               password. It is saved after the next successful unlock{existing?.has_master_password ? " (currently saved)" : ""};
               unticking deletes it.
             </p>
@@ -305,6 +327,13 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
   );
 }
 
+/**
+ * Contexts: one row per context (client / environment) with its name (click to rename), the
+ * password managers its hosts may use (pills) and its lists (pills: click to rename, × deletes).
+ * What contexts are for is said at the top: the same address in two contexts is two machines
+ * (trusted server keys and entry associations are kept apart), and a context limits which
+ * password managers are searched for its hosts.
+ */
 function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn }) {
   const st = props.state;
   const upd = async (id: string, name: string, allowed: string[] | null) => {
@@ -318,88 +347,82 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
   return (
     <div className="settings-tab">
       <p className="muted small">
-        A context (client/environment) limits which password managers may be searched for its hosts. The scope is never widened silently.
+        A context is a client or environment. The same address in two contexts is two different machines (trusted server keys and entries
+        are kept apart), and each context chooses which password managers may be searched for its hosts. With one environment, the
+        automatic “Default” context is all you need.
       </p>
-      {st.contexts.map((c) => (
-        <div key={c.id} className="provider-block">
-          <div className="row">
-            <b className="ctx-name">{c.name}</b>
+      {st.contexts.map((c) => {
+        const lists = st.inventories.filter((i) => i.context_id === c.id);
+        const all = c.allowed_providers === null;
+        const allowed = c.allowed_providers ?? [];
+        // Toggle one manager: from "all" it becomes "all except this one".
+        const toggle = (pid: string) => {
+          const base = all ? st.providers.map((p) => p.id) : allowed;
+          upd(c.id, c.name, base.includes(pid) ? base.filter((x) => x !== pid) : [...base, pid]);
+        };
+        return (
+          <div key={c.id} className="ctx-row">
+            <InlineName
+              value={c.name}
+              className="ctx-name"
+              label="Context name"
+              onSave={(n) => api.contextUpdate(c.id, n, c.allowed_providers).then(props.reload)}
+              toast={props.toast}
+            />
+            <div className="ctx-group">
+              <span className="ctx-label">Password managers</span>
+              {st.providers.length === 0 ? (
+                <span className="muted small">none configured</span>
+              ) : (
+                <>
+                  <button
+                    className={all ? "pill-toggle on" : "pill-toggle"}
+                    title="Every password manager, also those added later"
+                    aria-pressed={all}
+                    onClick={() => upd(c.id, c.name, all ? st.providers.map((p) => p.id) : null)}
+                  >
+                    All
+                  </button>
+                  {st.providers.map((p) => (
+                    <button
+                      key={p.id}
+                      className={all ? "pill-toggle on dim" : allowed.includes(p.id) ? "pill-toggle on" : "pill-toggle"}
+                      aria-pressed={all || allowed.includes(p.id)}
+                      title={all ? `${p.name} (included in All; click to exclude it)` : allowed.includes(p.id) ? `${p.name}: searched (click to exclude)` : `${p.name}: not searched (click to include)`}
+                      onClick={() => toggle(p.id)}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                  {!all && allowed.length === 0 && <span className="warn-text small">none: credentials only by password or key</span>}
+                </>
+              )}
+            </div>
+            <div className="ctx-group">
+              <span className="ctx-label">Lists</span>
+              {lists.length === 0 && <span className="muted small">none</span>}
+              {lists.map((i) => (
+                <InventoryChip key={i.id} inv={i} reload={props.reload} toast={props.toast} />
+              ))}
+            </div>
             <button
-              className="icon"
-              title="Rename this context"
-              aria-label="Rename context"
+              className="icon ctx-delete"
+              title={lists.length ? "Delete its lists first" : `Delete context ${c.name}`}
+              aria-label={`Delete context ${c.name}`}
+              disabled={lists.length > 0}
               onClick={async () => {
-                const n = await askText("Rename context", c.name);
-                if (n && n !== c.name) upd(c.id, n, c.allowed_providers);
-              }}
-            >
-              <IconRename />
-            </button>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={c.allowed_providers === null}
-                onChange={(e) => upd(c.id, c.name, e.target.checked ? null : st.providers.map((p) => p.id))}
-              />
-              All configured managers
-            </label>
-            <button
-              className="danger"
-              onClick={() =>
+                if (!(await ask(`Delete context ${c.name}?`, { ok: "Delete", danger: true }))) return;
                 api
                   .contextDelete(c.id)
                   .then(props.reload)
-                  .catch((e) => props.toast("error", errorMessage(e)))
-              }
+                  .catch((e) => props.toast("error", errorMessage(e)));
+              }}
             >
-              Delete
+              <IconTrash />
             </button>
           </div>
-          {c.allowed_providers !== null && (
-            <div className="row">
-              {st.providers.map((p) => (
-                <label key={p.id} className="check">
-                  <input
-                    type="checkbox"
-                    checked={c.allowed_providers!.includes(p.id)}
-                    onChange={(e) =>
-                      upd(
-                        c.id,
-                        c.name,
-                        e.target.checked ? [...c.allowed_providers!, p.id] : c.allowed_providers!.filter((x) => x !== p.id),
-                      )
-                    }
-                  />
-                  {p.name}
-                </label>
-              ))}
-            </div>
-          )}
-          <div className="small muted">
-            Inventories:{" "}
-            {st.inventories
-              .filter((i) => i.context_id === c.id)
-              .map((i) => (
-                <span key={i.id} className="chip">
-                  {i.name}{" "}
-                  <button
-                    className="icon"
-                    title="Delete inventory"
-                    onClick={async () => {
-                      if (await ask(`Delete inventory ${i.name}? Hosts only in this inventory are removed.`, { ok: "Delete", danger: true }))
-                        api
-                          .inventoryDelete(i.id)
-                          .then(props.reload)
-                          .catch((e) => props.toast("error", errorMessage(e)));
-                    }}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-          </div>
-        </div>
-      ))}
+        );
+      })}
       <button
         onClick={async () => {
           const n = await askText("New context name");
@@ -409,6 +432,100 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
         + New context
       </button>
     </div>
+  );
+}
+
+/** A name shown as text: click it to edit in place (Enter or leaving the field saves, Esc
+ * cancels; an empty name is not saved). */
+function InlineName(props: {
+  value: string;
+  className: string;
+  label: string;
+  onSave: (name: string) => Promise<unknown>;
+  toast: ToastFn;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(props.value);
+  const done = useRef(false);
+  const finish = async (save: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    setEditing(false);
+    const n = name.trim();
+    if (!save || !n || n === props.value) {
+      setName(props.value);
+      return;
+    }
+    try {
+      await props.onSave(n);
+    } catch (e) {
+      setName(props.value);
+      props.toast("error", errorMessage(e));
+    }
+  };
+  if (editing)
+    return (
+      <input
+        className={`inline-name-input ${props.className}-input`}
+        aria-label={props.label}
+        autoFocus
+        value={name}
+        maxLength={120}
+        size={Math.max(4, [...name].length + 1)}
+        onChange={(e) => setName(e.target.value)}
+        onFocus={(e) => e.currentTarget.select()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") finish(true);
+          else if (e.key === "Escape") {
+            e.stopPropagation(); // do not close Settings
+            finish(false);
+          }
+        }}
+        onBlur={() => finish(true)}
+      />
+    );
+  return (
+    <button
+      className={`inline-name ${props.className}`}
+      title="Click to rename"
+      onClick={() => {
+        done.current = false;
+        setName(props.value);
+        setEditing(true);
+      }}
+    >
+      {props.value}
+    </button>
+  );
+}
+
+/** Inventory pill: click the name to rename it in place; × deletes the inventory. */
+function InventoryChip(props: { inv: Inventory; reload: () => void; toast: ToastFn }) {
+  const { inv } = props;
+  return (
+    <span className="chip">
+      <InlineName
+        value={inv.name}
+        className="chip-name"
+        label="Inventory name"
+        onSave={(n) => api.inventoryRename(inv.id, n).then(props.reload)}
+        toast={props.toast}
+      />
+      <button
+        className="icon"
+        title="Delete inventory"
+        aria-label={`Delete inventory ${inv.name}`}
+        onClick={async () => {
+          if (await ask(`Delete inventory ${inv.name}? Hosts only in this inventory are removed.`, { ok: "Delete", danger: true }))
+            api
+              .inventoryDelete(inv.id)
+              .then(props.reload)
+              .catch((e) => props.toast("error", errorMessage(e)));
+        }}
+      >
+        ×
+      </button>
+    </span>
   );
 }
 
@@ -443,7 +560,7 @@ function SourceFiles(props: { state: StateView; reload: () => void; toast: Toast
   return (
     <div className="settings-tab">
       <p className="muted small">
-        Files imported by path are kept in sync automatically while SSH Client is unlocked (checked every 15 s). New addresses are added;
+        Files imported by path are kept in sync automatically while Cernux is unlocked (checked every 15 s). New addresses are added;
         hosts no longer in any file of their list are marked (purple dot) for you to review. Files are only read, never modified.
       </p>
       {withFiles.length === 0 && <p>No synced files yet. Import files with the Import button or by dropping them on the window.</p>}
@@ -544,6 +661,15 @@ function Appearance() {
             ))}
           </select>
         </Field>
+        <Field label="App icon">
+          <div
+            className="row brand-preview"
+            title="The logo and the icons of the windows, taskbar, tray and Dock follow the theme (where the system allows it). Installers and shortcuts keep the official icon."
+          >
+            <CernuxMark size={32} background />
+            <CernuxMark size={16} background />
+          </div>
+        </Field>
         <Field label="Interface scale (Ctrl + / Ctrl - / Ctrl 0)">
           <div className="row">
             <button onClick={() => z(zoom - 0.1)} disabled={zoom <= ZOOM_MIN}>
@@ -560,7 +686,62 @@ function Appearance() {
         </Field>
         <TermFont />
       </div>
+      <TermFontFamily />
+      <Osc52Pref />
     </div>
+  );
+}
+
+/** Terminal font, with a preview in that font. */
+function TermFontFamily() {
+  const [id, setId] = useState(getTermFont());
+  return (
+    <div className="row">
+      <Field label="Terminal font">
+        <select
+          value={id}
+          onChange={(e) => {
+            setTermFont(e.target.value);
+            setId(e.target.value);
+          }}
+        >
+          {TERM_FONTS.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <div className="font-preview" style={{ fontFamily: termFontStack(id) }} aria-label="Font preview">
+        <div>
+          user@server:~$ ls -la <b>/var/log</b>
+        </div>
+        <div>0O 1lI |{"{}"}[]() =&gt; ção ─│╭╮█▓░</div>
+      </div>
+    </div>
+  );
+}
+
+function Osc52Pref() {
+  const [on, setOn] = useState(getOsc52());
+  return (
+    <>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => {
+            setOsc52(e.target.checked);
+            setOn(e.target.checked);
+          }}
+        />
+        Let programs on the server copy to the clipboard (OSC 52, e.g. Claude Code, tmux, vim)
+      </label>
+      <small className="hint">
+        Only right after you click, select or type in that terminal, and a notice shows each copy. Reading your clipboard is never allowed.
+        When off, the terminal asks each time. Holding Shift (Option on macOS) while selecting always uses the terminal's own selection.
+      </small>
+    </>
   );
 }
 
@@ -677,7 +858,7 @@ function KnownHosts(props: { state: StateView; reload: () => void; toast: ToastF
   );
 }
 
-function Security(props: { version: string; toast: ToastFn }) {
+function Security(props: { toast: ToastFn }) {
   const [cur, setCur] = useState("");
   const [n1, setN1] = useState("");
   const [n2, setN2] = useState("");
@@ -707,10 +888,33 @@ function Security(props: { version: string; toast: ToastFn }) {
       <button className="primary" disabled={busy || !cur || !n1} onClick={change}>
         {busy ? "Re-encrypting…" : "Change password"}
       </button>
-      <h3>About</h3>
+      <p className="small muted">
+        Encryption protects Cernux's data at rest while it is locked; it does not protect against malware or a compromised system while
+        unlocked. See SECURITY.md.
+      </p>
+    </div>
+  );
+}
+
+function About(props: { version: string }) {
+  return (
+    <div className="settings-tab about">
+      <CernuxLogo width={240} className="about-logo" />
+      <h3>
+        {BRAND.name} {props.version}
+      </h3>
       <p className="small">
-        SSH Client {props.version} — open source (Apache-2.0), local-first, no telemetry, no online account. Encryption protects data at rest
-        while locked; it does not protect against malware or a compromised system while unlocked. See SECURITY.md.
+        <b>{BRAND.tagline}</b> {BRAND.name} is an open-source SSH client that matches your hosts with the credentials of the password
+        managers you already use. Its name joins Cernunnos, the antlered figure of Celtic mythology, and Unix.
+      </p>
+      <p className="small muted">
+        In the logo, the left antler stands for your host sources and inventories, the right one for your password managers; they meet in
+        the head, the app.
+      </p>
+      <p className="small">Open source (Apache-2.0), local-first: no telemetry, no online account, no cloud.</p>
+      <p className="small muted">
+        Your passwords stay in your password managers; {BRAND.name} keeps references to their entries, and only the passwords you choose
+        to save in it (encrypted with your master password).
       </p>
     </div>
   );
@@ -732,7 +936,7 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
   const doExport = async () => {
     if (b1 !== b2) return props.toast("error", "The backup passwords do not match.");
     const day = new Date().toISOString().slice(0, 10);
-    const path = await save({ title: "Save encrypted backup", defaultPath: `ssh-client-backup-${day}.sshcbak`, filters: [{ name: "SSH Client backup", extensions: ["sshcbak"] }] });
+    const path = await save({ title: "Save encrypted backup", defaultPath: `cernux-backup-${day}.cernuxbak`, filters: [{ name: "Cernux backup", extensions: ["cernuxbak"] }] });
     if (!path) return;
     setBusy(true);
     try {
@@ -749,7 +953,7 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
   };
 
   const choose = async () => {
-    const r = await open({ multiple: false, directory: false, title: "Choose a backup file", filters: [{ name: "SSH Client backup", extensions: ["sshcbak", "json"] }] });
+    const r = await open({ multiple: false, directory: false, title: "Choose a backup file", filters: [{ name: "Cernux backup (also .sshcbak from SSH Client)", extensions: ["cernuxbak", "sshcbak", "json"] }] });
     if (typeof r === "string") {
       setFile(r);
       setSummary(null);
@@ -788,7 +992,7 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
     <div className="settings-tab">
       <h3>Export an encrypted backup</h3>
       <p className="muted small">
-        Everything SSH Client knows (hosts, lists, manual connections, password-manager settings, entry references, known server keys,
+        Everything Cernux knows (hosts, lists, manual connections, password-manager settings, entry references, known server keys,
         settings), encrypted with a backup password (Argon2id + XChaCha20-Poly1305). Your password managers' vaults are never included.
       </p>
       <SecretInput label="Master password (confirm it is you)" value={master} onChange={setMaster} />

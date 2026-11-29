@@ -50,7 +50,7 @@ jobs:
       - name: install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils webkit2gtk-driver xvfb dbus-x11 imagemagick
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils webkit2gtk-driver xvfb dbus-x11 imagemagick x11-utils
       - uses: actions/setup-node@v6
         with:
           node-version: lts/*
@@ -70,7 +70,7 @@ jobs:
           docker run -d --rm --name sshclient-it-sshd --network host -v "$PWD/.cache/it/keys:/keys:ro" sshclient-it-sshd
       - name: GUI tests
         env:
-          E2E_APP: ${{ github.workspace }}/src-tauri/target/release/ssh-client
+          E2E_APP: ${{ github.workspace }}/src-tauri/target/release/cernux
           E2E_OUT: ${{ runner.temp }}
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |

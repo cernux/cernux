@@ -523,7 +523,8 @@ async fn ssh_it_sftp() {
     let _ = crate::sftp::remove_remote(&c, &remote_dir).await;
     c.sftp.create_dir(remote_dir.as_str()).await.unwrap();
     let (ch, mut rx) = json_channel::<crate::sftp::TransferEvent>();
-    crate::sftp::upload(&c, vec![base.join("a.txt").display().to_string(), base.join("sub").display().to_string()], &remote_dir, false, &ch)
+    let go = std::sync::atomic::AtomicBool::new(false);
+    crate::sftp::upload(&c, vec![base.join("a.txt").display().to_string(), base.join("sub").display().to_string()], &remote_dir, false, &ch, &go)
         .await
         .unwrap();
     let mut evs = Vec::new();
@@ -540,23 +541,49 @@ async fn ssh_it_sftp() {
     // Again without overwrite: nothing replaced.
     std::fs::write(base.join("a.txt"), b"changed").unwrap();
     let (ch, mut rx) = json_channel::<crate::sftp::TransferEvent>();
-    crate::sftp::upload(&c, vec![base.join("a.txt").display().to_string()], &remote_dir, false, &ch).await.unwrap();
+    crate::sftp::upload(&c, vec![base.join("a.txt").display().to_string()], &remote_dir, false, &ch, &go).await.unwrap();
     let mut skipped = 0;
     while let Ok(v) = rx.try_recv() {
         skipped += (v["type"] == "skipped") as usize;
     }
     assert_eq!(skipped, 1);
 
+    // Cancelled while copying a large file: stops, says "cancelled", leaves no partial file.
+    let huge: Vec<u8> = (0..8 * 1024 * 1024).map(|i| (i % 253) as u8).collect();
+    std::fs::write(base.join("huge.bin"), &huge).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (ch, mut rx) = json_channel::<crate::sftp::TransferEvent>();
+    let flag = stop.clone();
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    crate::sftp::upload(&c, vec![base.join("huge.bin").display().to_string()], &remote_dir, false, &ch, &stop).await.unwrap();
+    canceller.await.unwrap();
+    let mut last = serde_json::Value::Null;
+    while let Ok(v) = rx.try_recv() {
+        last = v;
+    }
+    assert_eq!(last["type"], "cancelled", "{last:?}");
+    assert!(!c.sftp.try_exists(crate::sftp::remote_join(&remote_dir, "huge.bin").as_str()).await.unwrap(), "partial file removed");
+
     // Download the folder back (on the existing terminal session's connection).
     let shell = drive(&h, req(cred, None), vec![], false).await;
     let sid = shell.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
     let chan = h.app.sessions.get(&sid).unwrap().open_channel().await.unwrap();
-    let c2 = h.app.sftp.register("it".into(), chan, None).await.unwrap();
+    let c2 = h.app.sftp.register("it".into(), String::new(), chan, None).await.unwrap();
     let dst = tempfile::tempdir().unwrap();
     let (ch, _rx) = json_channel::<crate::sftp::TransferEvent>();
-    crate::sftp::download(&c2, vec![crate::sftp::remote_join(&remote_dir, "sub"), crate::sftp::remote_join(&remote_dir, "a.txt")], &dst.path().display().to_string(), false, &ch)
-        .await
-        .unwrap();
+    crate::sftp::download(
+        &c2,
+        vec![crate::sftp::remote_join(&remote_dir, "sub"), crate::sftp::remote_join(&remote_dir, "a.txt")],
+        &dst.path().display().to_string(),
+        false,
+        &ch,
+        &go,
+    )
+    .await
+    .unwrap();
     assert_eq!(std::fs::read(dst.path().join("a.txt")).unwrap(), b"hello sftp");
     assert_eq!(std::fs::read(dst.path().join("sub/b.bin")).unwrap(), big);
 
@@ -573,5 +600,84 @@ async fn ssh_it_sftp() {
     drop((c, c2));
     h.app.lock("test").await;
     assert!(h.app.sftp.get(&id1).is_err() && h.app.sftp.get(&id2).is_err());
+    h.app.sessions.close_all().await;
+}
+
+/// Server that wants the key AND a password (AuthenticationMethods publickey,password): the
+/// password is asked after the key; a manual connection with a password saved in Cernux
+/// (D34) asks nothing; a typed password is offered for saving, unless declined.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_key_then_password_and_saved_password() {
+    let Some((addr, port, key)) = env() else { return };
+    let h = harness(&addr, port, "dave").await;
+    let evs = drive(
+        &h,
+        req(CredentialChoice::KeyFile { path: key.clone(), passphrase_ref: None, entry: None }, None),
+        vec![("key_passphrase", Some("key-pass-123".into())), ("password", Some("dave-pass-123".into()))],
+        true,
+    )
+    .await;
+    let c = evs.iter().find(|e| e["type"] == "connected").unwrap_or_else(|| panic!("{evs:?}"));
+    assert!(c["summary"]["login"].as_str().unwrap().contains("+ password"), "{c:?}");
+    assert!(!has(&evs, "save_offer"), "hosts: no save offer");
+
+    // Manual connection: key + the password saved in Cernux.
+    h.app
+        .mutate(|s| {
+            s.profiles.push(crate::model::Profile {
+                id: "p-dave".into(),
+                name: "dave".into(),
+                context_id: Some("ctx".into()),
+                address: addr.clone(),
+                port,
+                username: "dave".into(),
+                auth: crate::model::ProfileAuth::KeyFile { path: key.clone(), passphrase_ref: None, entry: None },
+                sudo: Default::default(),
+                login_key: None,
+                list_id: None,
+                has_saved_password: false,
+                save_offer_declined: false,
+            });
+            s.profile_secrets.insert("p-dave".into(), crate::model::ProfileSecret { password: "dave-pass-123".into() });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let preq = |id: &str| ConnectRequest {
+        target: Target::Profile { profile_id: id.into() },
+        credential: None,
+        username: None,
+        sudo: None,
+        cols: 100,
+        rows: 30,
+        purpose: Default::default(),
+    };
+    let evs = drive(&h, preq("p-dave"), vec![("key_passphrase", Some("key-pass-123".into()))], false).await;
+    assert!(has(&evs, "connected"), "saved password used after the key: {evs:?}");
+    assert!(!has(&evs, "save_offer"), "nothing typed, nothing to offer");
+
+    // Manual connection with a typed password: offered for saving (token kept in memory).
+    h.app
+        .mutate(|s| {
+            let mut p = s.profiles[0].clone();
+            p.id = "p-alice".into();
+            p.username = "alice".into();
+            p.auth = crate::model::ProfileAuth::AskPassword;
+            s.profiles.push(p);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let evs = drive(&h, preq("p-alice"), vec![("password", Some("alice-pass-123".into()))], false).await;
+    let offer = evs.iter().find(|e| e["type"] == "save_offer").unwrap_or_else(|| panic!("{evs:?}"));
+    let token = offer["token"].as_str().unwrap();
+    let pending = h.app.take_save(token).expect("pending offer");
+    assert_eq!((pending.profile_id.as_str(), pending.username.as_str(), pending.password.as_str()), ("p-alice", "alice", "alice-pass-123"));
+    assert!(h.app.take_save(token).is_none(), "used once");
+    // Declined: not offered again.
+    h.app.mutate(|s| Ok(s.profiles.iter_mut().find(|p| p.id == "p-alice").unwrap().save_offer_declined = true)).await.unwrap();
+    let evs = drive(&h, preq("p-alice"), vec![("password", Some("alice-pass-123".into()))], false).await;
+    assert!(has(&evs, "connected") && !has(&evs, "save_offer"), "{evs:?}");
     h.app.sessions.close_all().await;
 }

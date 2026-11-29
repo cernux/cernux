@@ -20,7 +20,7 @@ esac
 # Cargo.toml: first `version =` line ([package]).
 sed -i "0,/^version = \"$CUR\"\$/s//version = \"$NEW\"/" src-tauri/Cargo.toml
 # Cargo.lock: the entry of this package.
-awk -v new="$NEW" '{ if (prev == "name = \"ssh-client\"" && $0 ~ /^version = /) { print "version = \"" new "\""; } else print; prev = $0 }' \
+awk -v new="$NEW" '{ if (prev == "name = \"cernux\"" && $0 ~ /^version = /) { print "version = \"" new "\""; } else print; prev = $0 }' \
   src-tauri/Cargo.lock > src-tauri/Cargo.lock.tmp && mv src-tauri/Cargo.lock.tmp src-tauri/Cargo.lock
 # tauri.conf.json and package.json: top-level "version".
 sed -i "0,/\"version\": \"$CUR\"/s//\"version\": \"$NEW\"/" src-tauri/tauri.conf.json package.json

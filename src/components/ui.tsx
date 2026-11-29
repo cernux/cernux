@@ -1,13 +1,29 @@
-import { ReactNode, useEffect, useRef } from "react";
+import { createContext, ReactNode, useContext, useEffect, useRef } from "react";
+
+/** True inside a dialog window (Settings, Import, editors): the top-level Modal is the whole
+ * window instead of an overlay; Modals nested in it are overlays again. */
+export const InWindow = createContext(false);
 
 export function Modal(props: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean }) {
+  const inWindow = useContext(InWindow);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && props.onClose) props.onClose();
+      if (e.key !== "Escape" || !props.onClose) return;
+      // A dialog window closes with Esc, but not while a confirmation is shown over it.
+      if (inWindow && document.querySelector(".modal-backdrop")) return;
+      props.onClose();
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [props.onClose]);
+  }, [props.onClose, inWindow]);
+  if (inWindow)
+    return (
+      <InWindow.Provider value={false}>
+        <div className="window-page" role="main" aria-label={props.title}>
+          <div className="modal-body">{props.children}</div>
+        </div>
+      </InWindow.Provider>
+    );
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={props.title}>
       <div className={props.wide ? "modal wide" : "modal"}>

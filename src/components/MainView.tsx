@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errorMessage } from "../api";
@@ -6,48 +6,70 @@ import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import { t } from "../i18n";
 import { compareAddress, filterHosts, hostBadge } from "../logic";
-import type { Host, Profile, SessionInfo, StateView, SyncReport } from "../types";
+import type { Host, Profile, SessionInfo, StateView, SyncReport, SaveOffer } from "../types";
 import ConnectFlow, { FlowSpec } from "./ConnectFlow";
-import ImportDialog from "./ImportDialog";
-import { HostEditor, ProfileEditor } from "./Editors";
-import SettingsDialog from "./SettingsDialog";
+import SavePasswordDialog from "./SavePasswordDialog";
 import TerminalView from "./TerminalView";
 import { Modal, Toast, Toasts } from "./ui";
-import { IconClose, IconDetach, IconFolder, IconImport, IconInfo, IconLock, IconPlus, IconSettings } from "./icons";
-import { getCollapsed, getSidebarWidth, setCollapsedPref, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN } from "../prefs";
+import { IconClose, IconDetach, IconFolder, IconGrid, IconImport, IconInfo, IconLock, IconPlus, IconSettings, IconWindows } from "./icons";
+import { CernuxMark } from "./Brand";
+import { clearLegacyCollapsed, getSidebarWidth, getZoom, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN, takeLegacyCollapsed } from "../prefs";
 
 interface Tab {
   sessionId: string;
   title: string;
   closed: boolean;
   hostKey?: string;
+  /** "web01 (2)": fixed when the tab opens (the lowest number free for that title), kept when
+   * tabs are reordered or others close. */
+  num: number;
+}
+
+/** Lowest number not used by an open tab with the same title. */
+function nextNum(ts: Tab[], title: string): number {
+  const used = new Set(ts.filter((t) => t.title === title).map((t) => t.num));
+  let n = 1;
+  while (used.has(n)) n++;
+  return n;
 }
 
 type Menu = { x: number; y: number; host?: Host; profile?: Profile };
 
-export default function MainView(props: { version: string }) {
+export default function MainView() {
   const [st, setSt] = useState<StateView | null>(null);
   const [query, setQuery] = useState("");
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [flows, setFlows] = useState<FlowSpec[]>([]);
   const [menu, setMenu] = useState<Menu | null>(null);
-  const [importPaths, setImportPaths] = useState<string[] | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
-  const [editHost, setEditHost] = useState<Host | null>(null);
-  const [editProfile, setEditProfile] = useState<Profile | "new" | null>(null);
-  const [collapsed, setCollapsedState] = useState<Record<string, boolean>>(getCollapsed);
-  const toggleGroup = (id: string) =>
-    setCollapsedState((x) => {
-      const n = { ...x, [id]: !x[id] };
-      setCollapsedPref(n);
-      return n;
-    });
+  // "Separate windows" mode: every terminal in its own window, this window shows the sidebar.
+  const [windowMode, setWindowMode] = useState(false);
+  // Hosts / manual connections with an open session in any window (sidebar dots).
+  const [liveKeys, setLiveKeys] = useState<string[]>([]);
+  // Typed passwords that worked: "save it?" questions, one at a time (D34).
+  const [saveOffers, setSaveOffers] = useState<SaveOffer[]>([]);
+  // Sessions running a root shell (sudo -i confirmed): "root" badge on their tab.
+  const [rootSids, setRootSids] = useState<string[]>([]);
+  // Collapsed sidebar groups: kept in the vault (written immediately, part of backups).
+  const [collapsed, setCollapsedState] = useState<Record<string, boolean>>({});
+  const collapsedLoaded = useRef(false);
+  const toggleGroup = (id: string) => {
+    const n = { ...collapsed, [id]: !collapsed[id] };
+    setCollapsedState(n);
+    api.uiSetCollapsed(Object.keys(n).filter((k) => n[k])).catch((e) => toast("error", errorMessage(e)));
+  };
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dragging, setDragging] = useState(false);
   const [info, setInfo] = useState<SessionInfo | null>(null);
   const [sideWidth, setSideWidth] = useState(getSidebarWidth());
   const termArea = useRef<HTMLDivElement>(null);
+  const tabsBar = useRef<HTMLDivElement>(null);
+  // Tab dragged away from the tab bar (opens in a new window when released there). Moved
+  // directly in the DOM: no re-render of the window (and its host list) on every mouse move.
+  const ghostRef = useRef<HTMLDivElement>(null);
+  // A detached window's tab handle is over this window: where its tab would go (index), or null.
+  // Only changes of the index re-render.
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
 
   const toast = useCallback((kind: Toast["kind"], text: string) => {
     const id = Date.now() + Math.random();
@@ -62,30 +84,105 @@ export default function MainView(props: { version: string }) {
       .catch((e) => toast("error", errorMessage(e)));
   }, [toast]);
 
+  // First state load: collapsed groups (migrating the per-computer choice of older versions).
+  useEffect(() => {
+    if (!st || collapsedLoaded.current) return;
+    collapsedLoaded.current = true;
+    setWindowMode(st.window_mode);
+    let ids = st.collapsed;
+    const legacy = takeLegacyCollapsed();
+    if (!ids.length && legacy.length) {
+      ids = legacy;
+      api.uiSetCollapsed(legacy).then(clearLegacyCollapsed, () => {});
+    } else if (legacy.length) clearLegacyCollapsed();
+    setCollapsedState(Object.fromEntries(ids.map((i) => [i, true])));
+  }, [st]);
+
+  /** Insertion index for a tab dropped at clientX (tabs other than `skip`), from layout
+   * positions (not the animated ones). */
+  const tabIndexAt = (clientX: number, skip?: string) => {
+    const bar = tabsBar.current;
+    if (!bar) return 0;
+    const origin = bar.getBoundingClientRect().left - bar.scrollLeft;
+    let i = 0;
+    for (const el of bar.querySelectorAll<HTMLElement>(".tab")) {
+      if (el.dataset.sid === skip) continue;
+      if (clientX > origin + el.offsetLeft + el.offsetWidth / 2) i++;
+    }
+    return i;
+  };
+
+  // Reordering animation: the dragged tab follows the mouse (lifted); the others slide to their
+  // new place (FLIP: from where they were to where they are now).
+  const dragTab = useRef<{ sid: string; grab: number; x: number; away: boolean } | null>(null);
+  const [draggingSid, setDraggingSid] = useState<string | null>(null);
+  const tabLefts = useRef(new Map<string, number>());
+  const placeDragged = () => {
+    const d = dragTab.current;
+    const bar = tabsBar.current;
+    const el = d && bar?.querySelector<HTMLElement>(`.tab[data-sid="${d.sid}"]`);
+    if (!d || !bar || !el) return;
+    const left = bar.getBoundingClientRect().left - bar.scrollLeft + el.offsetLeft;
+    el.style.transition = "none";
+    el.style.transform = d.away ? "" : `translateX(${d.x - d.grab - left}px)`;
+  };
+  const tabOrder = tabs.map((t) => t.sessionId).join(",");
+  useLayoutEffect(() => {
+    const bar = tabsBar.current;
+    if (!bar) return;
+    const next = new Map<string, number>();
+    for (const el of bar.querySelectorAll<HTMLElement>(".tab")) {
+      const sid = el.dataset.sid ?? "";
+      next.set(sid, el.offsetLeft);
+      const old = tabLefts.current.get(sid);
+      if (old === undefined || old === el.offsetLeft || sid === dragTab.current?.sid) continue;
+      el.style.transition = "none";
+      el.style.transform = `translateX(${old - el.offsetLeft}px)`;
+      requestAnimationFrame(() => {
+        el.style.transition = "transform 160ms ease";
+        el.style.transform = "";
+      });
+    }
+    tabLefts.current = next;
+    placeDragged();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabOrder]);
+
   // Initial load + sessions kept by the backend (e.g. after unlock).
   useEffect(() => {
     reload();
     api
       .sessionList()
       .then((list) => {
-        setTabs(
-          list
-            .filter((s) => !s.window || s.window === "main")
-            .map((s) => ({ sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined })),
-        );
+        const out: Tab[] = [];
+        for (const s of list.filter((x) => !x.window || x.window === "main"))
+          out.push({ sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined, num: nextNum(out, s.title) });
+        setTabs(out);
         if (list.length) setActive(list[0].id);
       })
       .catch(() => {});
-    const un = listen<{ session_id: string }>("session-reattach", (e) => {
+    // A detached window came back (its re-attach button, its tab handle dropped here at x, or
+    // the window was closed while locked).
+    const un = listen<{ session_id: string; x: number | null }>("session-reattach", (e) => {
+      const at = e.payload.x === null ? null : tabIndexAt(e.payload.x / getZoom());
+      setDropIndex(null);
       api.sessionList().then((list) => {
         const s = list.find((x) => x.id === e.payload.session_id);
         if (!s) return;
-        setTabs((tabs) =>
-          tabs.some((t) => t.sessionId === s.id) ? tabs : [...tabs, { sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined }],
-        );
+        setTabs((tabs) => {
+          if (tabs.some((t) => t.sessionId === s.id)) return tabs;
+          const n = [...tabs];
+          n.splice(at ?? n.length, 0, { sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined, num: nextNum(tabs, s.title) });
+          return n;
+        });
         setActive(s.id);
       });
     });
+    const unHover = listen<{ x: number | null }>("tab-drag-hover", (e) =>
+      setDropIndex(e.payload.x === null ? null : tabIndexAt(e.payload.x / getZoom())),
+    );
+    // Data changed (here or in a dialog window).
+    const unState = listen("state-changed", () => reload());
     // Source files changed on disk and were synced in the background.
     const unSync = listen<SyncReport[]>("sources-synced", (e) => {
       reload();
@@ -102,11 +199,13 @@ export default function MainView(props: { version: string }) {
       else if (p.type === "leave") setDragging(false);
       else if (p.type === "drop") {
         setDragging(false);
-        if (p.paths.length) setImportPaths((cur) => [...(cur ?? []), ...p.paths.filter((x) => !(cur ?? []).includes(x))]);
+        if (p.paths.length) api.dialogOpen("import", null, p.paths).catch((e) => toast("error", errorMessage(e)));
       }
     });
     return () => {
       un.then((f) => f());
+      unHover.then((f) => f());
+      unState.then((f) => f());
       unSync.then((f) => f());
       unDrop.then((f) => f());
     };
@@ -114,6 +213,27 @@ export default function MainView(props: { version: string }) {
 
   // Activity heartbeat for the backend inactivity lock (throttled).
   useActivityPing();
+
+  const openDialog = (kind: "settings" | "import" | "host" | "profile", id: string | null = null) =>
+    api.dialogOpen(kind, id).catch((e) => toast("error", errorMessage(e)));
+
+  // Sessions open in any window (detached windows too), for the sidebar dots.
+  const refreshLive = useCallback(() => {
+    api
+      .sessionList()
+      .then((l) => {
+        const next = l.filter((s) => !s.closed && s.subject).map((s) => s.subject as string);
+        setLiveKeys((prev) => (prev.join() === next.join() ? prev : next));
+        const roots = l.filter((s) => !s.closed && s.summary.elevated).map((s) => s.id);
+        setRootSids((prev) => (prev.join() === roots.join() ? prev : roots));
+      })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    const t = window.setInterval(refreshLive, 4000);
+    return () => window.clearInterval(t);
+  }, [refreshLive]);
+  useEffect(refreshLive, [tabs, refreshLive]);
 
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -139,6 +259,16 @@ export default function MainView(props: { version: string }) {
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, []);
+  // The context menu always fits in the window (moved left/up; in the narrow "separate windows"
+  // layout it is also narrowed and its items wrap), before it is painted.
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!menu || !el) return;
+    const r = el.getBoundingClientRect();
+    el.style.left = `${Math.max(4, Math.min(menu.x, window.innerWidth - r.width - 4))}px`;
+    el.style.top = `${Math.max(4, Math.min(menu.y, window.innerHeight - r.height - 4))}px`;
+  }, [menu]);
 
   const termSize = () => {
     const el = termArea.current;
@@ -195,9 +325,74 @@ export default function MainView(props: { version: string }) {
     });
   };
 
-  const detach = async (tab: Tab) => {
+  // Separate windows mode: every tab goes to its own window (on entering the mode, after unlock,
+  // for new connections and for sessions coming back); ended sessions are just closed.
+  // Then the new windows are arranged (D33): remembered places win, the others go to free cells.
+  const detaching = useRef(new Set<string>());
+  // Terminal windows in tab order (for arranging), and the main window's layout change.
+  const windowOrder = useRef<string[]>([]);
+  const layoutReady = useRef<Promise<unknown>>(Promise.resolve());
+  const sidebarLogical = () => Math.round(sideWidth * getZoom());
+  useEffect(() => {
+    if (!windowMode) return;
+    const started: Promise<unknown>[] = [];
+    for (const t of tabs) {
+      if (detaching.current.has(t.sessionId)) continue;
+      detaching.current.add(t.sessionId);
+      if (!t.closed && !windowOrder.current.includes(t.sessionId)) windowOrder.current.push(t.sessionId);
+      started.push((t.closed ? closeTab(t) : detach(t)).finally(() => detaching.current.delete(t.sessionId)));
+    }
+    if (started.length)
+      Promise.allSettled(started)
+        .then(() => layoutReady.current)
+        .then(() => api.windowsArrange(false, windowOrder.current, sidebarLogical()))
+        .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowMode, tabs]);
+  const organizeWindows = () => api.windowsArrange(true, windowOrder.current, sidebarLogical()).catch((e) => toast("error", errorMessage(e)));
+  // Tell the backend where the tab bar is: a detached window dragged by its title bar and released
+  // over it comes back as a tab there.
+  useEffect(() => {
+    const el = tabsBar.current;
+    if (windowMode || !el) return;
+    const report = () => {
+      const r = el.getBoundingClientRect();
+      const z = getZoom();
+      api.mainTabbarRect([r.x * z, r.y * z, r.width * z, r.height * z]).catch(() => {});
+    };
+    report();
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    window.addEventListener("resize", report);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", report);
+      api.mainTabbarRect(null).catch(() => {});
+    };
+  }, [windowMode]);
+  // Main window size follows the mode (the sidebar keeps its width).
+  useEffect(() => {
+    layoutReady.current = api.mainWindowLayout(windowMode, Math.round(sideWidth * getZoom()) + 1).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowMode]);
+  const toggleWindowMode = async () => {
+    const on = !windowMode;
     try {
-      await api.windowDetach(tab.sessionId, tab.title);
+      await api.uiSetWindowMode(on);
+    } catch (e) {
+      return toast("error", errorMessage(e));
+    }
+    setWindowMode(on);
+    // Leaving the mode: the terminal windows come back as tabs.
+    if (!on) {
+      windowOrder.current = [];
+      api.windowsReattachAll().catch((e) => toast("error", errorMessage(e)));
+    }
+  };
+
+  const detach = async (tab: Tab, atCursor = false) => {
+    try {
+      await api.windowDetach(tab.sessionId, tab.title, atCursor);
       setTabs((ts) => {
         const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
         if (active === tab.sessionId) setActive(rest[rest.length - 1]?.sessionId ?? null);
@@ -208,8 +403,90 @@ export default function MainView(props: { version: string }) {
     }
   };
 
+  // Drag a tab: along the tab bar reorders, released away from it (below it, or outside the
+  // window) opens it in a new window at that place. Pointer events, not HTML drag and drop
+  // (the window's native file drop owns HTML drag and drop).
+  const onTabPointerDown = (e: React.PointerEvent, tab: Tab) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    const grab = x0 - (e.currentTarget as HTMLElement).getBoundingClientRect().left;
+    let on = false;
+    const ghost = ghostRef.current;
+    const showGhost = (ev: PointerEvent | null) => {
+      if (!ghost) return;
+      ghost.style.display = ev ? "flex" : "none";
+      if (ev) ghost.style.transform = `translate(${ev.clientX + 14}px, ${ev.clientY + 10}px)`;
+    };
+    const away = (ev: PointerEvent) => {
+      const r = tabsBar.current?.getBoundingClientRect();
+      if (!r) return false;
+      return ev.clientY < r.top - 24 || ev.clientY > r.bottom + 40 || ev.clientX < 0 || ev.clientX > window.innerWidth;
+    };
+    const move = (ev: PointerEvent) => {
+      if (!on) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+        on = true;
+        document.body.classList.add("tab-dragging");
+        dragTab.current = { sid: tab.sessionId, grab, x: ev.clientX, away: false };
+        setDraggingSid(tab.sessionId);
+        const label = ghost?.querySelector(".tab-ghost-text");
+        if (label) label.textContent = `${tabLabel(tab)} — release to open in a new window`;
+        // Captured only once dragging (a plain click must still reach the tab), so the drag
+        // goes on when the mouse leaves the window.
+        try {
+          tabsBar.current?.setPointerCapture(ev.pointerId);
+        } catch {
+          /* synthetic pointer */
+        }
+      }
+      const d = dragTab.current;
+      if (d) {
+        d.x = ev.clientX;
+        d.away = away(ev);
+        placeDragged();
+      }
+      if (away(ev)) {
+        showGhost(ev);
+        return;
+      }
+      showGhost(null);
+      const to = tabIndexAt(ev.clientX, tab.sessionId);
+      setTabs((ts) => {
+        const from = ts.findIndex((t) => t.sessionId === tab.sessionId);
+        if (from < 0 || from === to) return ts;
+        const n = [...ts];
+        const [x] = n.splice(from, 1);
+        n.splice(to, 0, x);
+        return n;
+      });
+    };
+    const end = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      document.body.classList.remove("tab-dragging");
+      showGhost(null);
+      // The dragged tab settles into its place.
+      const el = tabsBar.current?.querySelector<HTMLElement>(`.tab[data-sid="${tab.sessionId}"]`);
+      dragTab.current = null;
+      setDraggingSid(null);
+      if (el) {
+        el.style.transition = "transform 160ms ease";
+        el.style.transform = "";
+      }
+      if (on && ev.type === "pointerup" && away(ev)) {
+        const t = tabsRef.current.find((x) => x.sessionId === tab.sessionId);
+        if (t) detach(t, true);
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  };
+
   const filtered = useMemo(() => (st ? filterHosts(st.hosts, st.inventories, query) : []), [st, query]);
-  const connectedTitles = new Set(tabs.filter((t) => !t.closed).map((t) => t.hostKey));
+  const connectedTitles = new Set<string | undefined>([...tabs.filter((t) => !t.closed).map((t) => t.hostKey), ...liveKeys]);
   const profilesShown = (st?.profiles ?? []).filter(
     (p) => !query || `${p.name} ${p.address} ${p.username}`.toLowerCase().includes(query.toLowerCase()),
   );
@@ -269,10 +546,11 @@ export default function MainView(props: { version: string }) {
     .map((r) => (r.startsWith("p:") ? st?.profiles.find((p) => `p:${p.id}` === r) : st?.hosts.find((h) => h.id === r)))
     .filter((x): x is Host | Profile => !!x);
 
-  // Same host open twice: "web01", "web01 (2)", ...
+  // Same host open twice: "web01 (1)", "web01 (2)"... Each tab keeps its number: with 1 2 3 4
+  // open, closing 3 leaves 1 2 4 (the next one opened gets 3).
   const tabLabel = (tab: Tab) => {
-    const same = tabs.filter((t) => t.title === tab.title);
-    return same.length > 1 ? `${tab.title} (${same.indexOf(tab) + 1})` : tab.title;
+    const same = tabs.filter((t) => t.title === tab.title).length;
+    return same > 1 || tab.num > 1 ? `${tab.title} (${tab.num})` : tab.title;
   };
 
   const hostAction = async (fn: () => Promise<unknown>) => {
@@ -287,8 +565,8 @@ export default function MainView(props: { version: string }) {
   if (!st) return <div className="center muted">Loading…</div>;
 
   return (
-    <div className={dragging ? "layout dragging" : "layout"}>
-      <aside className="sidebar" style={{ width: sideWidth }}>
+    <div className={"layout" + (dragging ? " dragging" : "") + (windowMode ? " sidebar-only" : "")}>
+      <aside className="sidebar" style={windowMode ? undefined : { width: sideWidth }}>
         <input className="search" placeholder={t("main.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="tree">
           {!query && recentItems.length > 0 && (
@@ -330,13 +608,36 @@ export default function MainView(props: { version: string }) {
           {!st.hosts.length && !st.profiles.length && <p className="muted small pad">{t("main.empty")}</p>}
         </div>
         <div className="side-actions">
-          <button className="icon-btn" title="Add a manual connection" aria-label={t("main.add")} onClick={() => setEditProfile("new")}>
+          <button className="icon-btn" title="Add a manual connection" aria-label={t("main.add")} onClick={() => openDialog("profile", "new")}>
             <IconPlus />
           </button>
-          <button className="icon-btn" title="Import hosts from files" aria-label={t("main.import")} onClick={() => setImportPaths([])}>
+          <button className="icon-btn" title="Import hosts from files" aria-label={t("main.import")} onClick={() => openDialog("import")}>
             <IconImport />
           </button>
-          <button className="icon-btn" title="Settings" aria-label={t("main.settings")} onClick={() => setShowSettings(true)}>
+          <button
+            className={windowMode ? "icon-btn on" : "icon-btn"}
+            title={
+              windowMode
+                ? "Separate windows is on: every terminal opens in its own window. Click to go back to tabs."
+                : "Separate windows: every terminal in its own window, only this list stays here"
+            }
+            aria-label="Separate windows"
+            aria-pressed={windowMode}
+            onClick={toggleWindowMode}
+          >
+            <IconWindows />
+          </button>
+          {windowMode && (
+            <button
+              className="icon-btn"
+              title="Organize windows: the list on the left, the terminal windows filling the screen(s)"
+              aria-label="Organize windows"
+              onClick={organizeWindows}
+            >
+              <IconGrid />
+            </button>
+          )}
+          <button className="icon-btn" title="Settings" aria-label={t("main.settings")} onClick={() => openDialog("settings")}>
             <IconSettings />
           </button>
           <button className="icon-btn" title="Lock now" aria-label={t("main.lock")} onClick={() => api.vaultLock()}>
@@ -344,14 +645,24 @@ export default function MainView(props: { version: string }) {
           </button>
         </div>
       </aside>
-      <div className="splitter" onMouseDown={startResize} onDoubleClick={() => (setSideWidth(280), setSidebarWidth(280))} title="Drag to resize" />
+      {!windowMode && (
+        <div className="splitter" onMouseDown={startResize} onDoubleClick={() => (setSideWidth(280), setSidebarWidth(280))} title="Drag to resize" />
+      )}
 
+      {!windowMode && (
       <main className="content">
-        <div className="tabs">
-          {tabs.map((tab) => (
+        <div className={dropIndex !== null ? "tabs drop-target" : "tabs"} ref={tabsBar}>
+          {tabs.map((tab, i) => (
             <div
               key={tab.sessionId}
-              className={tab.sessionId === active ? "tab active" : "tab"}
+              data-sid={tab.sessionId}
+              className={
+                (tab.sessionId === active ? "tab active" : "tab") +
+                (tab.sessionId === draggingSid ? " dragging" : "") +
+                (dropIndex === i ? " drop-before" : "") +
+                (dropIndex !== null && dropIndex >= tabs.length && i === tabs.length - 1 ? " drop-after" : "")
+              }
+              onPointerDown={(e) => onTabPointerDown(e, tab)}
               onClick={() => setActive(tab.sessionId)}
               // Middle click closes the tab immediately.
               onMouseDown={(e) => e.button === 1 && e.preventDefault()}
@@ -362,7 +673,17 @@ export default function MainView(props: { version: string }) {
                 }
               }}
             >
-              <span className={tab.closed ? "muted" : ""}>{tabLabel(tab)}</span>
+              <span
+                className={tab.closed ? "dot never" : "dot connected"}
+                title={tab.closed ? "Disconnected" : "Connected"}
+                aria-label={tab.closed ? "Disconnected" : "Connected"}
+              />
+              <span className="tab-title">{tabLabel(tab)}</span>
+              {rootSids.includes(tab.sessionId) && !tab.closed && (
+                <span className="tab-root" title="Root shell (sudo -i)">
+                  root
+                </span>
+              )}
               <button
                 className="icon"
                 title="Connection details"
@@ -388,9 +709,6 @@ export default function MainView(props: { version: string }) {
                   <IconFolder />
                 </button>
               )}
-              <button className="icon" title="Open in a new window" onClick={(e) => (e.stopPropagation(), detach(tab))}>
-                <IconDetach />
-              </button>
               <button className="icon" title="Disconnect and close (also middle click)" onClick={(e) => (e.stopPropagation(), closeTab(tab))}>
                 <IconClose />
               </button>
@@ -398,7 +716,14 @@ export default function MainView(props: { version: string }) {
           ))}
         </div>
         <div className="term-area" ref={termArea}>
-          {tabs.length === 0 && <div className="center muted">{t("main.noTabs")}</div>}
+          {tabs.length === 0 && (
+            <div className="center empty-brand">
+              <CernuxMark size={112} />
+              <div className="empty-brand-name">{t("appName")}</div>
+              <div className="empty-brand-tagline">{t("tagline")}</div>
+              <div className="muted">{t("main.noTabs")}</div>
+            </div>
+          )}
           {tabs.map((tab) => (
             <TerminalView
               key={tab.sessionId}
@@ -409,9 +734,10 @@ export default function MainView(props: { version: string }) {
           ))}
         </div>
       </main>
+      )}
 
       {menu && (
-        <div className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
+        <div className="context-menu" ref={menuRef} style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
           {menu.host && (
             <>
               <button onClick={() => (setMenu(null), connectHost(menu.host!))}>{t("menu.connect")}</button>
@@ -428,13 +754,13 @@ export default function MainView(props: { version: string }) {
                 </button>
               )}
               <button onClick={() => (setMenu(null), hostAction(() => api.hostClearAssociations(menu.host!.id)))}>{t("menu.clear")}</button>
-              <button onClick={() => (setMenu(null), setEditHost(menu.host!))}>{t("menu.edit")}</button>
+              <button onClick={() => (setMenu(null), openDialog("host", menu.host!.id))}>{t("menu.edit")}</button>
               <button
                 className="danger"
                 onClick={async () => {
                   const h = menu.host!;
                   setMenu(null);
-                  if (await ask(`Remove ${h.address} from SSH Client? (The source file is never modified.)`, { ok: "Remove", danger: true }))
+                  if (await ask(`Remove ${h.address} from Cernux? (The source file is never modified.)`, { ok: "Remove", danger: true }))
                     hostAction(() => api.hostRemove(h.id));
                 }}
               >
@@ -456,7 +782,7 @@ export default function MainView(props: { version: string }) {
                 {t("menu.sftp")}
               </button>
               <hr />
-              <button onClick={() => (setMenu(null), setEditProfile(menu.profile!))}>{t("menu.edit")}</button>
+              <button onClick={() => (setMenu(null), openDialog("profile", menu.profile!.id))}>{t("menu.edit")}</button>
               <button onClick={() => (setMenu(null), hostAction(() => api.profileDuplicate(menu.profile!.id)))}>{t("menu.duplicate")}</button>
               <button
                 className="danger"
@@ -473,6 +799,10 @@ export default function MainView(props: { version: string }) {
         </div>
       )}
 
+      <div className="tab-ghost" ref={ghostRef} style={{ display: "none" }} aria-hidden="true">
+        <IconDetach /> <span className="tab-ghost-text" />
+      </div>
+
       {flows.map((f) => (
         <ConnectFlow
           key={f.key}
@@ -480,10 +810,12 @@ export default function MainView(props: { version: string }) {
           toast={toast}
           reload={reload}
           providerName={(id) => st.providers.find((p) => p.id === id)?.name ?? "a password manager"}
+          onSessionChanged={refreshLive}
           onConnected={(sid, title) => {
-            setTabs((ts) => [...ts, { sessionId: sid, title, closed: false, hostKey: f.host?.id ?? (f.profile ? `p:${f.profile.id}` : undefined) }]);
+            setTabs((ts) => [...ts, { sessionId: sid, title, closed: false, hostKey: f.host?.id ?? (f.profile ? `p:${f.profile.id}` : undefined), num: nextNum(ts, title) }]);
             setActive(sid);
           }}
+          onSaveOffer={(o) => setSaveOffers((x) => [...x, o])}
           onDone={() => setFlows((fs) => fs.filter((x) => x.key !== f.key))}
         />
       ))}
@@ -528,23 +860,15 @@ export default function MainView(props: { version: string }) {
           <p className="muted small">Passwords and keys are never shown or stored; only where they came from.</p>
         </Modal>
       )}
-      {importPaths && (
-        <ImportDialog
-          state={st}
-          paths={importPaths}
-          setPaths={setImportPaths}
-          onClose={() => (setImportPaths(null), reload())}
+      {saveOffers.length > 0 && flows.length === 0 && (
+        <SavePasswordDialog
+          key={saveOffers[0].token}
+          offer={saveOffers[0]}
           toast={toast}
-        />
-      )}
-      {showSettings && <SettingsDialog state={st} version={props.version} reload={reload} toast={toast} onClose={() => setShowSettings(false)} />}
-      {editHost && <HostEditor host={editHost} state={st} onClose={() => (setEditHost(null), reload())} toast={toast} />}
-      {editProfile && (
-        <ProfileEditor
-          profile={editProfile === "new" ? null : editProfile}
-          state={st}
-          onClose={() => (setEditProfile(null), reload())}
-          toast={toast}
+          onDone={() => {
+            setSaveOffers((x) => x.slice(1));
+            reload();
+          }}
         />
       )}
       <Toasts toasts={toasts} dismiss={(id) => setToasts((x) => x.filter((y) => y.id !== id))} />
