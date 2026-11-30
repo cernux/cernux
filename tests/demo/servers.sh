@@ -5,8 +5,9 @@
 # servers' process list (htop in the demo) shows nothing of the recorder.
 set -euo pipefail
 ip link set lo up
-# 10.20.0.8 is the simulated Proxmox VE node (tests/demo/mock-proxmox.mjs, in the GUI container).
-for a in 10.20.0.5 10.20.0.8 10.20.0.11 10.20.0.12 10.20.0.13 10.20.0.21 10.20.0.22 10.20.0.31 10.30.0.11 10.30.0.21 10.30.0.31; do
+# 10.20.0.7: the simulated Zabbix (below); 10.20.0.8: the simulated Proxmox VE node
+# (tests/demo/mock-proxmox.mjs, in the GUI container).
+for a in 10.20.0.5 10.20.0.7 10.20.0.8 10.20.0.11 10.20.0.12 10.20.0.13 10.20.0.21 10.20.0.22 10.20.0.31 10.30.0.11 10.30.0.21 10.30.0.31; do
   ip addr add "$a/32" dev lo
 done
 # sudo looks up the machine's own name (no DNS here).
@@ -21,5 +22,6 @@ for u in deploy admin; do
   printf 'nginx 1.26\npostgresql 16\nredis 7\n' > "/home/$u/README.txt"
   chown -R "$u:$u" "/home/$u"
 done
+node /work/tests/demo/mock-zabbix.mjs >/tmp/zabbix.log 2>&1 &
 touch /run/demo-ready
 exec /usr/sbin/sshd -D -e -f /etc/ssh/demo_sshd_config

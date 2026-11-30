@@ -3,16 +3,22 @@
 # scripts/record-demo.sh): one short video per feature, each with a caption, plus:
 #   final/clips/<name>.mp4  1280x800 H.264, one feature each (website)
 #   final/clips/<name>.jpg  poster image of each clip (its last moment, without the caption)
+#   final/clips/hero.mp4    the website's first video: Zabbix, two password managers, five tabs,
+#                           separate windows (the first four clips, with cross-fades)
 #   final/cernux-tour.mp4   all the clips in a row, with cross-fades
-#   final/cernux-demo.gif   the connection clip as a short loop (README)
+#   final/cernux-demo.gif   the "two password managers" clip as a short loop (README)
 set -euo pipefail
 IN=/out/clips OUT=/out/final TMP=/tmp/video
 mkdir -p "$OUT/clips" "$TMP"
 FONT=/usr/share/fonts/opentype/inter/Inter-SemiBold.otf
-NAMES=(import connect root sftp sources themes lock)
+NAMES=(zabbix pick tabs windows root sftp sources import themes lock)
+HERO=(zabbix pick tabs windows)
 declare -A CAP=(
+  [zabbix]="Add Zabbix: your hosts appear, with their names"
+  [pick]="Two password managers know this server: pick one, it is remembered"
+  [tabs]="Five servers, five tabs"
+  [windows]="Or every terminal in its own window, and back"
   [import]="Paste or drop any inventory or log: the IPs become your host list"
-  [connect]="The credentials come from KeePassXC: choose one and connect"
   [root]="Root in one step: sudo -i with the same credential"
   [sftp]="SFTP on the same connection, without logging in again"
   [sources]="Proxmox VE or Zabbix: your list keeps itself up to date"
@@ -35,20 +41,28 @@ for n in "${NAMES[@]}"; do
   # High-quality intermediate for the tour and the GIF.
   ffmpeg -loglevel error -y -i "$IN/$n.mkv" -vf "$(caption 1920 1200 "$n" 40 24 160)" -c:v libx264 -preset medium -crf 14 -an "$TMP/$n.mp4"
 done
-# The whole tour, with cross-fades.
-FADE=0.4
-inputs=() filter="" prev="0:v" offset=0
-for i in "${!NAMES[@]}"; do inputs+=(-i "$TMP/${NAMES[$i]}.mp4"); done
-for i in $(seq 1 $((${#NAMES[@]} - 1))); do
-  offset=$(awk -v o="$offset" -v d="$(dur "$TMP/${NAMES[$((i - 1))]}.mp4")" -v f="$FADE" 'BEGIN { printf "%.3f", o + d - f }')
-  filter+="[$prev][$i:v]xfade=transition=fade:duration=$FADE:offset=$offset[x$i];"
-  prev="x$i"
-done
-total=$(awk -v o="$offset" -v d="$(dur "$TMP/${NAMES[-1]}.mp4")" 'BEGIN { printf "%.3f", o + d }')
-filter+="[$prev]fade=t=in:st=0:d=0.5,fade=t=out:st=$(awk -v t="$total" 'BEGIN { printf "%.3f", t - 0.8 }'):d=0.8,format=yuv420p[v]"
-ffmpeg -loglevel error -y "${inputs[@]}" -filter_complex "$filter" -map "[v]" \
-  -c:v libx264 -preset slow -crf 24 -profile:v high -pix_fmt yuv420p -movflags +faststart -an "$OUT/cernux-tour.mp4"
-# README loop: the connection clip, 960 px wide, 12 fps, optimised palette.
-ffmpeg -loglevel error -y -ss 0.8 -t 13 -i "$TMP/connect.mp4" -vf "fps=12,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff:max_colors=128[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" "$OUT/cernux-demo.gif"
+# Join clips with cross-fades: join <output> <crf> <dir> <names...> (prints the duration).
+join() {
+  local out="$1" crf="$2" dir="$3"; shift 3
+  local names=("$@") FADE=0.4 inputs=() filter="" prev="0:v" offset=0 total
+  for n in "${names[@]}"; do inputs+=(-i "$dir/$n.mp4"); done
+  for i in $(seq 1 $((${#names[@]} - 1))); do
+    offset=$(awk -v o="$offset" -v d="$(dur "$dir/${names[$((i - 1))]}.mp4")" -v f="$FADE" 'BEGIN { printf "%.3f", o + d - f }')
+    filter+="[$prev][$i:v]xfade=transition=fade:duration=$FADE:offset=$offset[x$i];"
+    prev="x$i"
+  done
+  total=$(awk -v o="$offset" -v d="$(dur "$dir/${names[-1]}.mp4")" 'BEGIN { printf "%.3f", o + d }')
+  filter+="[$prev]fade=t=in:st=0:d=0.5,fade=t=out:st=$(awk -v t="$total" 'BEGIN { printf "%.3f", t - 0.8 }'):d=0.8,format=yuv420p[v]"
+  ffmpeg -loglevel error -y "${inputs[@]}" -filter_complex "$filter" -map "[v]" \
+    -c:v libx264 -preset slow -crf "$crf" -profile:v high -pix_fmt yuv420p -movflags +faststart -an "$out"
+  echo "$total"
+}
+# The website's first video: the four parts of the story; its poster, the five separate windows.
+echo "hero: $(join "$OUT/clips/hero.mp4" 26 "$OUT/clips" "${HERO[@]}")s"
+ffmpeg -loglevel error -y -i /out/shots/windows.png -vf "scale=1280:800:flags=lanczos" -q:v 4 "$OUT/clips/hero.jpg"
+# The whole tour.
+total=$(join "$OUT/cernux-tour.mp4" 24 "$TMP" "${NAMES[@]}")
+# README loop: two password managers, 960 px wide, 12 fps, optimised palette.
+ffmpeg -loglevel error -y -ss 0.4 -t 14 -i "$TMP/pick.mp4" -vf "fps=12,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff:max_colors=128[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" "$OUT/cernux-demo.gif"
 ls -la "$OUT" "$OUT/clips"
 echo "tour: ${total}s"

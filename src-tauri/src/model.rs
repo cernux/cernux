@@ -463,7 +463,8 @@ impl ProviderInstance {
             && self.key_path == o.key_path
     }
 
-    /// A new, empty configuration of this kind.
+    /// A new, empty configuration of this kind (tests).
+    #[cfg(test)]
     pub fn new_kind(kind: ProviderKind, name: &str) -> ProviderInstance {
         ProviderInstance {
             id: new_id(),

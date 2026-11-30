@@ -11,7 +11,7 @@ Zabbix, Proxmox VE) and takes their passwords from the password manager you alre
 nothing goes to a cloud.
 
 <p align="center">
-  <img src="docs/media/cernux-demo.gif" width="720" alt="Click a host, choose the credential found in KeePassXC, trust the server key: connected">
+  <img src="docs/media/cernux-demo.gif" width="720" alt="Connecting to web01: KeePassXC and Vaultwarden both have a credential for it; pick one, Cernux remembers the choice, trust the server key: connected">
 </p>
 
 Website, video and downloads: **https://cernux.github.io**

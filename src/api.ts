@@ -192,7 +192,9 @@ export const api = {
   sessionClose: (sessionId: string) => invoke<void>("session_close", { sessionId }),
   sessionList: () => invoke<SessionInfo[]>("session_list"),
 
-  windowDetach: (sessionId: string, title: string, atCursor = false) => invoke<void>("window_detach", { sessionId, title, atCursor }),
+  /** `background`: the terminal's "#rrggbb" background, shown while the new window loads. */
+  windowDetach: (sessionId: string, title: string, atCursor = false, background?: string) =>
+    invoke<void>("window_detach", { sessionId, title, atCursor, background: /^#[0-9a-f]{6}$/i.test(background ?? "") ? background : null }),
   /** Detached window: its tab handle is dragged ("move"), dropped ("drop": true = re-attached) or not ("cancel"). */
   windowTabDrag: (phase: "move" | "drop" | "cancel") => invoke<boolean>("window_tab_drag", { phase }),
   windowSession: () => invoke<string | null>("window_session"),

@@ -1889,6 +1889,7 @@ pub async fn window_detach(
     session_id: String,
     title: String,
     at_cursor: Option<bool>,
+    background: Option<crate::brand::Rgb>,
 ) -> AppResult<()> {
     main_only(&w)?;
     st.require_unlocked()?;
@@ -1913,6 +1914,10 @@ pub async fn window_detach(
         .title(format!("{title} - Cernux"))
         .inner_size(960.0, 600.0)
         .min_inner_size(400.0, 240.0);
+    // The terminal's background from the first frame (no white or black flash while it loads).
+    if let Some(crate::brand::Rgb([r, g, b2])) = background {
+        b = b.background_color(tauri::window::Color(r, g, b2, 255));
+    }
     // Tab dragged out of the main window: open the window where the tab was dropped (not
     // possible on Wayland, where the window manager places it), with the remembered size.
     // Otherwise where this host's window was last time.
