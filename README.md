@@ -48,6 +48,10 @@ and the head is Cernux, where they meet.
 * **Careful by default:** your own master password protects everything Cernux stores
   (Argon2id + XChaCha20-Poly1305). Server keys are checked first, pasted text cannot carry hidden
   commands, and the server cannot touch your clipboard without asking.
+* **Locks itself when you step away:** after the minutes you choose without using it (15 by
+  default, set in Settings › General), Cernux locks and asks for your master password again.
+  Your password managers are locked with it; your SSH sessions keep running in the background,
+  or close, if you prefer.
 * **Private:** no account, no telemetry, no cloud. Free and open source.
 
 Windows and Linux are used every day. macOS builds are made by the CI but have not been tried on a

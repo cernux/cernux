@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       webkit2gtk-driver xvfb xauth dbus-x11 nodejs ca-certificates imagemagick x11-utils xdotool \
       libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2 adwaita-icon-theme \
       fonts-inter fonts-dejavu-core keepassxc ffmpeg \
-      openssh-server sudo iproute2 htop procps less \
+      openssh-server sudo iproute2 htop procps less openssl \
  && rm -rf /var/lib/apt/lists/*
 # Demo user that runs the GUI: the uid of the repository owner (scripts/record-demo.sh passes it),
 # so the recordings it writes to the mounted output directory need no world-writable mode.

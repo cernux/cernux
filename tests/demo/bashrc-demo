@@ -5,7 +5,7 @@ if [ -n "${SSH_CONNECTION:-}" ]; then
   case "$3" in
     10.20.0.11) DEMO_HOST=web01 ;; 10.20.0.12) DEMO_HOST=web02 ;; 10.20.0.13) DEMO_HOST=web03 ;;
     10.20.0.21) DEMO_HOST=db01 ;; 10.20.0.22) DEMO_HOST=db02 ;; 10.20.0.31) DEMO_HOST=cache01 ;;
-    10.20.0.5) DEMO_HOST=bastion ;; 10.30.0.11) DEMO_HOST=stg-web01 ;; 10.30.0.21) DEMO_HOST=stg-db01 ;;
+    10.20.0.5) DEMO_HOST=bastion ;; 10.30.0.11) DEMO_HOST=stg-web01 ;; 10.30.0.21) DEMO_HOST=stg-db01 ;; 10.30.0.31) DEMO_HOST=stg-cache01 ;;
     *) DEMO_HOST=demo ;;
   esac
   export DEMO_HOST

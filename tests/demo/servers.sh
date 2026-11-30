@@ -5,7 +5,8 @@
 # servers' process list (htop in the demo) shows nothing of the recorder.
 set -euo pipefail
 ip link set lo up
-for a in 10.20.0.5 10.20.0.11 10.20.0.12 10.20.0.13 10.20.0.21 10.20.0.22 10.20.0.31 10.30.0.11 10.30.0.21; do
+# 10.20.0.8 is the simulated Proxmox VE node (tests/demo/mock-proxmox.mjs, in the GUI container).
+for a in 10.20.0.5 10.20.0.8 10.20.0.11 10.20.0.12 10.20.0.13 10.20.0.21 10.20.0.22 10.20.0.31 10.30.0.11 10.30.0.21 10.30.0.31; do
   ip addr add "$a/32" dev lo
 done
 # sudo looks up the machine's own name (no DNS here).
