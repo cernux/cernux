@@ -16,3 +16,5 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+# Website (its own repository: cernux/cernux.github.io).
+/website/

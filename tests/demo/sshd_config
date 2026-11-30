@@ -1,0 +1,11 @@
+# Demo OpenSSH server: listens on every address of the container's private network namespace, so
+# each fictitious host (10.20.0.x, 10.30.0.x on the loopback interface) answers on port 22.
+Port 22
+ListenAddress 0.0.0.0
+UsePAM yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PermitRootLogin no
+PrintMotd no
+PrintLastLog no
+Subsystem sftp internal-sftp

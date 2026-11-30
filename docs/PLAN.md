@@ -27,7 +27,7 @@ Legend: ✅ done and tested · 🧪 implemented, tested with mocks only · ⏳ p
 | SSH: host-key TOFU/change blocking, password, key (+passphrase), agent, keyboard-interactive, PTY, resize, keepalive | ✅ password/key/hostkey on Linux · agent/KI implemented, not yet integration-tested | `it_tests.rs` (A21, A22) |
 | Sudo opt-in with controlled prompt, NOPASSWD, rejection | ✅ | `it_tests.rs` (A23, A24, A25 unit) |
 | On-demand credential resolution algorithm (§4.1), scope per context, skip/cancel, incomplete flags, associations kept | ✅ | backend logic + `autoPick` tests (A09–A11, A18–A20) |
-| KeePassXC connector | 🧪 mock server over a real socket | `keepass.rs` tests (A12, A13 behaviour) |
+| KeePassXC connector | ✅ real KeePassXC 2.7.4 on Linux (demo recorder) · mock server over a real socket | `keepass.rs` tests (A12, A13 behaviour), `tests/demo/` |
 | KeePass 2 (KeePassNatMsg) connector | 🧪 experimental | same protocol tests |
 | Bitwarden/Vaultwarden connector (API key + external master password) | 🧪 fake `bw` CLI | `bitwarden.rs` tests (A14–A17, A30) |
 | Multi-instance providers | ✅ | — |
