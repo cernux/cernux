@@ -4,9 +4,11 @@
 
 # Cernux
 
-> **Where hosts meet credentials.** An open-source SSH client that discovers hosts from text
-> files and retrieves credentials from your existing password managers, without duplicating your
-> secrets.
+**Where hosts meet credentials.** Cernux is a desktop SSH client for people who look after a lot
+of servers. It finds your servers in the places you already keep them (inventories, logs,
+Zabbix, Proxmox VE) and takes their passwords from the password manager you already use
+(KeePassXC, Bitwarden, Vaultwarden, 1Password, Passbolt). Nothing is copied into Cernux, and
+nothing goes to a cloud.
 
 <p align="center">
   <img src="docs/media/cernux-demo.gif" width="720" alt="Click a host, choose the credential found in KeePassXC, trust the server key: connected">
@@ -14,66 +16,118 @@
 
 Website, video and downloads: **https://cernux.github.io**
 
-*Cernux* = **Cernunnos** (the antlered figure of Celtic mythology) + **Unix**. In the logo, the
-left antler stands for your host sources and inventories, the right one for your password
-managers; they meet in the head: the app. Formerly "SSH Client" (provisional name).
+## How it works
 
-Drop an inventory, a YAML/JSON/CSV file or a log → the IP addresses appear on the left →
-click one → choose the credential found in **KeePassXC**, **KeePass 2** (KeePassNatMsg) or
-**Bitwarden/Vaultwarden** → you are in an SSH terminal, optionally already `sudo -i`.
-Cernux remembers *where* it found a credential, never the server password.
+1. **Your servers appear on the left.** Drop an Ansible inventory, a YAML, JSON or CSV file, a log,
+   anything with IP addresses. Or connect Cernux to Zabbix or Proxmox VE, and the list stays up to
+   date by itself.
+2. **Click one.** Cernux asks your password managers which entries belong to that server and shows
+   them. You choose; nothing is tried behind your back.
+3. **You are in.** The server's key is checked before any password is sent. If you want, Cernux
+   becomes root with `sudo -i` using the same credential.
 
-* Desktop app for **Linux, Windows** (macOS builds via CI, not yet verified)
-* Free and open source (GPL-3.0-or-later); no account, no telemetry, no cloud, local-first
-* Own master password, required at every start; local data encrypted with Argon2id +
-  XChaCha20-Poly1305
-* Host-key verification before any credential is sent; changed keys block the connection
-* Tabs (drag to reorder, or out of the window to detach) and detachable terminal windows
-  (sessions survive moving between windows); "separate windows" mode (every terminal in its own
-  window, main window = sidebar); window positions remembered; 12 colour themes; 5 bundled terminal fonts
-* Logo and app icon (window, taskbar, tray, Dock) in the colours of the chosen theme
+Cernux remembers *where* it found the credential (which entry, in which manager), never the
+password itself.
 
-> ⚠️ **Status: alpha (0.1.x).** Not security-audited. KeePassXC was verified against a real
-> KeePassXC 2.7 on Linux; the other password-manager connectors only against protocol mocks.
-> Read [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) first.
+The name joins **Cernunnos**, the antlered figure of Celtic mythology, and **Unix**. In the logo,
+the left antler is where your servers come from, the right one is where their passwords live,
+and the head is Cernux, where they meet.
 
-## Quick start
-1. Install from the [Releases page](https://github.com/cernux/cernux/releases) (verify
-   `SHA256SUMS.txt`), or build from source (`docs/BUILDING.md`).
-2. First start: create Cernux's **own** master password (not your KeePass/Bitwarden one).
-   Coming from SSH Client? Your data is copied on the first start: unlock with the same master
-   password, then uninstall SSH Client.
-3. Settings → Password managers: add KeePassXC (enable Browser Integration in KeePassXC, then
-   *Pair*) and/or Bitwarden/Vaultwarden (personal API key + `bw` CLI installed).
-4. Drag text files onto the window (or *Import*). Only IP addresses are kept; nothing is executed
-   or sent anywhere; CIDR ranges are shown but never expanded.
-5. Click an IP. The first time, choose which credential to use; next time it connects directly
-   if exactly one confirmed credential matches.
+## What you get
 
-Tip: in KeePassXC put `ssh://<ip>` in the entry URL.
+* **Hosts from what you already have:** text files of any kind (kept in sync when they change),
+  pasted text, Zabbix and Proxmox VE (read-only API tokens, synced on a schedule).
+* **Credentials from your password manager:** KeePassXC, KeePass 2 (through KeePassNatMsg),
+  Bitwarden and Vaultwarden, 1Password, Passbolt. Several at once, limited per context if you
+  like (only the client's vault for the client's servers).
+* **A terminal you can live in:** tabs you can drag and detach into their own windows (the session
+  keeps running), a "separate windows" mode, search in the scrollback, 12 colour themes and 5
+  bundled terminal fonts.
+* **SFTP on the same connection:** two panes, driven from the keyboard, with filters and a
+  transfer queue.
+* **Careful by default:** your own master password protects everything Cernux stores
+  (Argon2id + XChaCha20-Poly1305). Server keys are checked first, pasted text cannot carry hidden
+  commands, and the server cannot touch your clipboard without asking.
+* **Private:** no account, no telemetry, no cloud. Free and open source.
 
-## What is stored
+Windows and Linux are used every day. macOS builds are made by the CI but have not been tried on a
+real Mac yet.
+
+## What works, and how well it was tested
+
+| Integration | Status |
+|---|---|
+| KeePassXC | Tested against a real KeePassXC 2.7 (Linux) |
+| Bitwarden / Vaultwarden | Used every day with Vaultwarden on Windows; automated tests with a simulated `bw` |
+| Zabbix | Tested against real Zabbix 7.0 and 6.0 servers |
+| Proxmox VE | Tested against a simulated API only, please report how it works for you |
+| 1Password | Tested against a simulated `op` CLI only, please report how it works for you |
+| Passbolt | Tested against a simulated `passbolt` CLI only; accounts with MFA not supported yet |
+| KeePass 2 + KeePassNatMsg | Experimental, tested against a simulated plugin |
+
+> ⚠️ **Cernux is alpha software (0.2).** It has not been independently audited yet. Please read
+> [what it does not do yet](docs/LIMITATIONS.md) before you rely on it.
+
+## Getting started
+
+1. **Install it** from the [Releases page](https://github.com/cernux/cernux/releases). Check the
+   download with `SHA256SUMS.txt` (see [Verifying a release](SECURITY.md#verifying-a-release)),
+   or [build it yourself](docs/BUILDING.md).
+2. **Choose a master password.** It is Cernux's own password, not your KeePass or Bitwarden one,
+   and it is asked every time Cernux starts. If you lose it, Cernux's data cannot be recovered
+   (your password managers are not affected).
+3. **Add your password manager** in Settings › Password managers. Each one has a short guide:
+   [KeePassXC and KeePass 2](docs/integrations/KEEPASS.md) ·
+   [Bitwarden and Vaultwarden](docs/integrations/BITWARDEN.md) ·
+   [1Password](docs/integrations/ONEPASSWORD.md) · [Passbolt](docs/integrations/PASSBOLT.md).
+4. **Add your servers.** Drop files on the window or use *Import*. Or add
+   [Zabbix](docs/integrations/ZABBIX.md) or [Proxmox VE](docs/integrations/PROXMOX.md) in
+   Settings › Sources. From files Cernux keeps only IP addresses: nothing in them is run, and
+   CIDR ranges are listed but never expanded.
+5. **Click a server.** The first time, choose which credential to use. Next time Cernux connects
+   straight away.
+
+Tip: in your password manager, put `ssh://<ip>` in the entry's URL or website field. That is
+how Cernux finds it.
+
+Coming from "SSH Client" (Cernux's earlier name)? Your data is copied on the first start: unlock
+with the same master password, then uninstall SSH Client.
+
+## What Cernux stores
+
+Everything below is kept on your computer, encrypted with your master password.
+
 | Stored (encrypted) | Never stored |
 |---|---|
-| hosts, inventories, contexts, settings | SSH and sudo passwords |
-| references to password-manager entries | your password managers' master passwords |
-| Bitwarden personal API key, KeePass pairing id | private keys, key passphrases |
-| Bitwarden master password **only if you opt in** | KeePass master passwords |
-| trusted host keys, key-file *paths* | session keys (`BW_SESSION`), terminal output |
+| your lists of hosts, contexts and settings | server and sudo passwords (unless you ask, see below) |
+| *references* to password-manager entries | your password managers' master passwords and passphrases |
+| Bitwarden API key, KeePassXC pairing | private keys and their passphrases |
+| Zabbix and Proxmox API tokens | 1Password sign-ins (the 1Password app handles them) |
+| server keys you trusted, the *paths* of key files | terminal output |
 
-## Documentation
-* [`docs/PLAN.md`](docs/PLAN.md) – phases, status and acceptance criteria
-* [`DECISIONS.md`](DECISIONS.md) – technical decisions and deviations from the spec
-* [`SECURITY.md`](SECURITY.md) · [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) · [`docs/VAULT_FORMAT.md`](docs/VAULT_FORMAT.md)
-* [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md) · [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md)
-* Integrations: [`KeePass`](docs/integrations/KEEPASS.md) · [`Bitwarden/Vaultwarden`](docs/integrations/BITWARDEN.md)
-* [`docs/BUILDING.md`](docs/BUILDING.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CHANGELOG.md`](CHANGELOG.md)
-* Brand: [`brand/`](brand/) – official logo, icons, palette and usage rules (DECISIONS D35)
+Two things are stored only if you choose them: the Bitwarden master password ("Remember"), and
+the password of a manual connection after it worked. Cernux offers to save that one in your
+password manager first.
 
 ## Keyboard
-`Ctrl+Shift+C` copy selection · `Ctrl+Shift+V` paste · right-click a host for more actions.
+
+`Ctrl+Shift+C` copy · `Ctrl+Shift+V` paste · `Ctrl+Shift+F` search the terminal ·
+`Ctrl+PageUp/PageDown` switch tabs · right-click a host for more.
+
+## Documentation
+
+* [Limitations](docs/LIMITATIONS.md) · [Support matrix](docs/SUPPORT_MATRIX.md) ·
+  [Security policy](SECURITY.md) · [Threat model](docs/THREAT_MODEL.md)
+* Integrations: [KeePass](docs/integrations/KEEPASS.md) · [Bitwarden](docs/integrations/BITWARDEN.md) ·
+  [1Password](docs/integrations/ONEPASSWORD.md) · [Passbolt](docs/integrations/PASSBOLT.md) ·
+  [Zabbix](docs/integrations/ZABBIX.md) · [Proxmox VE](docs/integrations/PROXMOX.md)
+* For developers: [Building](docs/BUILDING.md) · [Contributing](CONTRIBUTING.md) ·
+  [Plan and status](docs/PLAN.md) · [Technical decisions](DECISIONS.md) ·
+  [Vault format](docs/VAULT_FORMAT.md) · [Changelog](CHANGELOG.md)
+* Brand: [`brand/`](brand/), the official logo, icons and palette.
 
 ## Licence
+
 Copyright (C) 2026 The Cernux authors.
 
 Cernux is free software: you can redistribute it and/or modify it under the terms of the GNU
@@ -87,4 +141,5 @@ with the copyright holder.
 The licence does not cover the name "Cernux" or its logo (`brand/`): modified versions
 distributed by others must use a different name and logo.
 
-Not affiliated with KeePass, KeePassXC, Bitwarden or Vaultwarden.
+Not affiliated with KeePass, KeePassXC, Bitwarden, Vaultwarden, 1Password, Passbolt, Zabbix or
+Proxmox.

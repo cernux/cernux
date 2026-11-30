@@ -2,58 +2,78 @@
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue**. Use GitHub's private vulnerability reporting
-("Security" tab → "Report a vulnerability") on the project repository. Include a description,
-affected version/OS, and reproduction steps with fictitious data only. We aim to acknowledge
-reports within 7 days.
+Please **do not open a public issue**. Report it privately on GitHub: open the
+[Security tab](https://github.com/cernux/cernux/security) and click **Report a vulnerability**.
+Tell us what you found, which version and system, and how to reproduce it, using made-up data
+only. We aim to answer within 7 days.
 
-## Status
+## Where Cernux stands
 
-This project has **not been independently audited**. Being open source does not make it
-secure by itself. A security review is planned before the first public 1.0 release.
+Cernux has **not been independently audited yet**. Being open source does not make it secure by
+itself; it only lets anyone check. A security review is planned before version 1.0. Please read
+[the limitations](docs/LIMITATIONS.md), and for the details [the threat model](docs/THREAT_MODEL.md).
 
 ## What Cernux protects
 
-* Local data at rest while the app is locked: inventories, hosts, credential references,
-  provider API keys, pairings and known host keys are encrypted with a key derived from your
-  master password (Argon2id + XChaCha20-Poly1305, see `docs/VAULT_FORMAT.md`).
-* SSH passwords, sudo passwords and password-manager master passwords are **not stored** unless
-  you choose so: the Bitwarden/Vaultwarden master password if you enable "Remember the master
-  password" (DECISIONS D18), and the password of a manual connection if you choose to save it in
-  Cernux (DECISIONS D34; saving it in your password manager is offered first). Those are kept
-  encrypted in the app vault. Otherwise they are fetched or typed at connection time and wiped
-  from memory on a best-effort basis.
-* Server identity is verified before any credential is sent; unexpected key changes block.
-* The UI (WebView) never receives secrets; it has no generic file/shell access, a strict CSP,
-  and every backend command checks the lock state and the calling window.
+* **Your data at rest, while Cernux is locked.** Your lists of hosts, the references to your
+  password-manager entries, API keys and tokens, pairings and trusted server keys are encrypted
+  with a key derived from your master password (Argon2id + XChaCha20-Poly1305, see the
+  [vault format](docs/VAULT_FORMAT.md)).
+* **Server passwords.** They stay in your password manager. Cernux fetches one when you connect and
+  wipes it from memory afterwards (as far as the system allows). It stores a server password only
+  if you explicitly ask for it, and then preferably in your password manager.
+* **Your password managers' own passwords.** Cernux never stores them, with one exception you have
+  to switch on yourself: "Remember the Bitwarden master password". 1Password approvals happen in
+  the 1Password app; the Passbolt passphrase stays in memory only until Cernux locks.
+* **The server's identity.** Cernux checks the server's key before sending anything. A key that
+  changed blocks the connection.
+* **Connections to Zabbix and Proxmox VE.** HTTPS only, with the operating system's certificates,
+  your CA file, or a server certificate you confirmed after comparing its fingerprint. A changed
+  certificate is refused with a warning. Tokens are read-only, sent only to the server they were
+  entered for, and forgotten if you point the source at another server.
+* **The interface.** The window (WebView) never receives secrets, has no access to your files or
+  to a shell, and runs under a strict content policy. Every action is checked in the backend:
+  is Cernux unlocked, and is the window allowed to do this?
 
-## What it does NOT protect against (see `docs/THREAT_MODEL.md`)
+## What Cernux cannot protect against
 
-* Malware, keyloggers, or an administrator/root on your machine.
-* A compromised process while the app is unlocked (memory can be read).
-* A malicious or compromised SSH server: it can capture any password you send to it,
-  including sudo passwords.
-* Compromise of your password managers or their servers.
-* It is not a second factor (MFA).
+* Malware, a keylogger, or an administrator on your computer, especially while Cernux is unlocked.
+* A malicious or compromised SSH server: it sees any password you send it, sudo passwords
+  included.
+* A compromised password manager, or its server.
+* Cernux is not a second factor (MFA).
 
-## Secure development rules
+## How Cernux is built
 
-* No hand-written cryptography; maintained libraries only.
-* Never disable host-key verification; never pass secrets on command lines, in logs, events,
-  URLs, environment of the app itself or files.
-* Secrets in memory use zeroizing types where possible (best effort in Rust; copies made by
-  libraries or the OS cannot always be erased).
-* Secrets are serialized into buffers allocated once and wiped; no core dumps; release builds
-  unwind on panic so the wiping still runs.
-* Stored credentials are bound to what they were given for (server, program, CA, socket, SSH
-  account) and forgotten when that changes.
-* Run `cargo test`, `npm test` and the SSH integration tests before every release; `cargo audit`
-  (accepted advisories with reasons in `src-tauri/.cargo/audit.toml`) and `npm audit` run in CI
-  on every push and weekly.
+* No home-made cryptography: only maintained libraries.
+* Server-key checks are never switched off; TLS certificate checks are never switched off either.
+* Secrets never go on a command line, in logs, events, URLs, Cernux's own environment, or files.
+  Password-manager programs get them on standard input, or in their own environment when they
+  have no other way.
+* Secrets in memory live in buffers that are wiped when no longer needed (best effort); core dumps
+  are disabled; release builds unwind on panic so the wiping still happens.
+* Stored credentials belong to what they were given for (a server, a program, a certificate, an
+  SSH account) and are forgotten when that changes.
+* Every change runs the unit tests, the SSH integration tests and the GUI tests in the CI;
+  `cargo audit` and `npm audit` run on every push and every week, with any accepted advisory
+  explained in `src-tauri/.cargo/audit.toml`. Dependabot proposes updates, waiting a week before
+  suggesting a new version (to give the community time to spot a compromised release).
 
 ## Verifying a release
 
-Every release lists `SHA256SUMS.txt` and has a build provenance attestation made by the release
-workflow. Check a downloaded file with `sha256sum --check SHA256SUMS.txt --ignore-missing`, and
-its provenance with `gh attestation verify <file> --repo <owner>/<repo>`. Installers are not
-code-signed yet.
+Each release comes with `SHA256SUMS.txt`, an SBOM (the list of everything inside), and a signed
+build provenance made by GitHub Actions.
+
+Check that a download is intact (put `SHA256SUMS.txt` next to it):
+
+```sh
+sha256sum --check SHA256SUMS.txt --ignore-missing
+```
+
+Check that it was built by this repository's release workflow, from its source:
+
+```sh
+gh attestation verify Cernux_0.2.0_x64-setup.exe --repo cernux/cernux
+```
+
+The installers are not code-signed yet, so Windows and macOS warn the first time you open them.

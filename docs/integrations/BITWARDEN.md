@@ -1,4 +1,12 @@
-# Bitwarden / Vaultwarden integration
+# Bitwarden and Vaultwarden
+
+Cernux uses the official Bitwarden command-line tool (`bw`), in its own private folder, so your
+own `bw` login is never touched. Your personal API key lets the tool log in; your master password
+is asked when the vault must be opened, and it is not stored unless you switch on "Remember".
+Everything works the same with a self-hosted Vaultwarden.
+
+**Tested with:** Vaultwarden on Windows, in daily use (self-signed certificate, `bw` CLI); the
+automated tests use a simulated `bw`. The Bitwarden cloud itself was not tried yet.
 
 ## Requirements
 * Official Bitwarden CLI (`bw`) installed (native binary or `npm i -g @bitwarden/cli`), or its
@@ -61,8 +69,9 @@ Not documented by Bitwarden and therefore handled defensively: exact output of `
 (we classify stderr: "Not found." ⇒ authoritative absence only for `get item` on an unlocked,
 synced vault).
 
-## Manual validation checklist
-- [ ] Bitwarden cloud (US/EU) and Vaultwarden (self-hosted, custom CA via `NODE_EXTRA_CA_CERTS`)
+## Validation checklist
+- [x] Vaultwarden (self-hosted, self-signed CA) on Windows: daily use by the maintainer
+- [ ] Bitwarden cloud (US/EU)
 - [ ] Wrong master password; unlock after app lock (A15)
 - [ ] Password changed in vault → next connection uses new value (A16)
 - [ ] Item deleted → "no longer exists" + new search offered (A17)

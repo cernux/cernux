@@ -2,8 +2,30 @@
 
 ## Unreleased
 
-## 0.1.41 — 2026-11-30
-First public release, published at https://github.com/cernux/cernux.
+## 0.2.0 — 2026-11-30
+The first public release, at https://github.com/cernux/cernux and https://cernux.github.io.
+
+**New: your servers from Zabbix and Proxmox VE** (Settings › Sources, DECISIONS D38)
+* Zabbix (5.4 or later): monitored hosts with the address of their main interface, optionally
+  only some host groups. Tested against real Zabbix 7.0 and 6.0 servers.
+* Proxmox VE: virtual machines and containers with their IP address (QEMU guest agent, container
+  interfaces, or the static address in their configuration), optionally only some tags or a pool.
+* Each source feeds a sidebar list and stays in sync on the schedule you choose. Hosts get their
+  name from the source; hosts that disappear are marked for review, never deleted.
+* Read-only API tokens, encrypted with everything else, sent only to their server. Self-signed
+  certificates (a fresh Proxmox install) are trusted only after you compare and confirm their
+  fingerprint, like an SSH server key; a certificate that changes is refused.
+
+**New password managers** (DECISIONS D39)
+* 1Password, through the official `op` CLI and the 1Password app, which asks you to approve
+  Cernux. Cernux never sees your 1Password password.
+* Passbolt, through the official `passbolt` CLI: your passphrase is asked when needed, kept in
+  memory until Cernux locks, and never stored. Accounts with MFA are not supported yet.
+
+**Everything else**
+* Settings › "Source files" is now "Sources" (files and servers together).
+* A host's name from its source shows before the title of its password-manager entry.
+* Documentation rewritten to be easier to read, with a guide per integration.
 * **Licence: GPL-3.0-or-later** (was Apache-2.0, never published; DECISIONS D37). Settings →
   About shows the copyright, licence and source location, and the full licence text.
 * Outside code contributions are not accepted for now; issues are welcome (`CONTRIBUTING.md`).

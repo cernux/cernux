@@ -1,4 +1,13 @@
-# KeePassXC and KeePass 2 integration
+# KeePassXC and KeePass 2
+
+Cernux talks to KeePassXC the same way its browser extension does: through KeePassXC's own
+browser-integration channel, on your computer. You approve Cernux once in KeePassXC, and from then
+on Cernux can ask for the entries that belong to a server. KeePassXC stays in charge: it can ask
+you before giving anything, and you can revoke Cernux at any time.
+
+**Tested with:** a real KeePassXC 2.7.4 on Linux (pairing, search, several matches, connecting,
+sudo). Windows and macOS: tested against a simulation only. KeePass 2 with KeePassNatMsg:
+experimental, simulation only.
 
 ## Setup — KeePassXC
 1. KeePassXC ≥ 2.7 running, database unlocked.
@@ -48,8 +57,10 @@ Install the KeePassNatMsg plugin in KeePass 2.x, unlock the database, then add
   maintenance mode — read for interoperability only, no code copied)
 * KeePassRPC README and `KeePassRPCExt.cs` (evaluated, not implemented)
 
-## Manual validation checklist (to complete before calling it stable)
-- [ ] Linux/Windows/macOS: pair, approve, search by `ssh://ip`, connect
+## Validation checklist
+- [x] Linux, real KeePassXC 2.7.4: pair, approve, search by `ssh://ip`, several matches, connect,
+  sudo (`scripts/record-demo.sh`)
+- [ ] Windows and macOS: pair, approve, search by `ssh://ip`, connect
 - [ ] Locked database → "unlock in KeePassXC" state, association kept (A12)
 - [ ] Deny access → no secret, no stale marking (A13)
 - [ ] Revoke key in KeePassXC → re-pair requested

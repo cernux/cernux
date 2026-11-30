@@ -1,74 +1,89 @@
-# Known limitations (0.1.x)
+# What Cernux does not do (yet)
 
-Honest list of what is not done or not verified. Please read before relying on the app.
+An honest list of what is missing, what was not tested for real, and what you should know
+before relying on Cernux. If something here bothers you, please open an issue.
 
-## Validation
-* **KeePassXC** was verified on Linux against a real KeePassXC 2.7.4 (pairing approved in
-  KeePassXC, search by the `ssh://<ip>` entry URL, several matches, connect, sudo) by the demo
-  recorder (`scripts/record-demo.sh`, `tests/demo/`); on Windows and macOS it is unverified.
-  **KeePass 2 (KeePassNatMsg) and Bitwarden/Vaultwarden were tested only against mocks** (a
-  protocol-level mock server and a fake `bw` executable). Treat them as beta until the manual
-  test checklist in `docs/integrations/` is completed.
-* The SSH integration tests (real OpenSSH 9.2 server) run on Linux only; on Windows and macOS
-  CI runs the unit tests.
-* The KeePassXC **Windows named-pipe name** is inferred from KeePassXC's source; three candidates
-  are tried and an override exists, but it is unverified.
-* KeePassXC returns "no logins found" both for "no match" and for "access denied"; the app
-  cannot distinguish them and therefore never marks such references as stale.
-* Bare-IP URL matching rules in KeePassXC were not verified; use `ssh://<ip>` in the entry URL.
-* `bw list items --search` behaviour (which fields are searched) is not documented by Bitwarden;
-  the app filters results itself, but entries where the IP is only in a field the CLI does not
-  search may be missed.
-* Bitwarden CLI and OS certificate store: on Windows/macOS, `NODE_USE_SYSTEM_CA` only works if the
-  `bw` binary embeds Node.js ≥ 22.19 (undocumented); select the CA PEM file if needed.
+## Not tested against the real thing yet
 
-* Private keys: PKCS#8 keys encrypted with PKCS#12 PBE or PBES1 (e.g. `openssl pkcs8 -v1 PBE-SHA1-3DES`) and
-  hardware/FIDO keys (`sk-*`) are not supported. Convert with `ssh-keygen -p -f <key>`.
+| | How far it was tested |
+|---|---|
+| **Proxmox VE** | Only against a simulated API. The real API is well documented, but please report how it works. |
+| **1Password** | Only against a simulated `op` CLI. |
+| **Passbolt** | Only against a simulated `passbolt` CLI. Accounts with MFA are not supported. |
+| **KeePass 2 + KeePassNatMsg** | Only against a simulated plugin. Experimental. |
+| **KeePassXC on Windows and macOS** | Tested for real on Linux only. On Windows the name of KeePassXC's named pipe comes from its source code; three variants are tried, and you can set it yourself. |
+| **Bitwarden cloud** | Vaultwarden is used every day on Windows; the Bitwarden cloud itself was not tried. |
+| **macOS** | Installers are built by the CI, but nobody has run Cernux on a real Mac yet. |
+| **SSH on Windows and macOS** | The automated SSH tests (against a real OpenSSH server) run on Linux; on Windows and macOS the CI runs the unit tests. Windows is used every day against real servers. |
 
-* Bitvise `.tlp` import is experimental (format undocumented, not validated with a real file):
-  only IP addresses written in the profile are found; hostnames, ports and usernames are not.
+What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (daily use), Zabbix
+7.0 and 6.0 servers, OpenSSH servers, and the whole app through 30 automated GUI steps on Linux.
+
+## Finding the right password
+
+* **KeePassXC only searches URLs.** Put `ssh://<ip>` in the entry's URL (or an extra URL). An IP
+  written only in the title or notes cannot be found, and KeePassXC's rules for a bare IP in the
+  URL were not checked.
+* KeePassXC answers "nothing found" both when there is no match and when you denied access, so
+  Cernux never marks such an entry as gone.
+* The Bitwarden CLI does not document which fields `--search` looks at. Cernux filters the results
+  itself, but an entry whose IP is only in a field the CLI does not search may be missed.
+
+## Hosts
+
+* From files, Cernux keeps **IP addresses only**: no host names from Ansible or SSH config files
+  (you can give hosts a name yourself, or use Zabbix or Proxmox VE, which bring their names).
+* Files are read into memory as a whole (20 MiB by default, adjustable). An import can be stopped
+  between files, not in the middle of one.
+* Bitvise `.tlp` files: experimental (the format is not documented); only IP addresses written in
+  the profile are found.
+* Zabbix and Proxmox VE are reached **directly**: a proxy (`HTTPS_PROXY`) is not used.
+* Proxmox VE: a virtual machine's address comes from the QEMU guest agent; without it, only a
+  static cloud-init address can be read.
 
 ## Security
-* Memory wiping is best effort (Rust/serde/OS copies, WebView input fields, child processes).
-* The SSH password is passed to `russh` as a `String` that the library does not zeroize.
-* `bw` keeps tokens and an encrypted vault cache in its isolated data directory while the app is
-  unlocked; after a crash it stays on disk until the next start (then deleted).
-* Child-process environment variables (`BW_SESSION`, master password during `bw unlock`) are
-  readable by the same user/administrators while the child runs.
-* Suspend detection relies on the monotonic clock not advancing during sleep (true on Linux and
-  macOS; best effort on Windows). There is no OS screen-lock hook yet.
-* No code signing / notarization yet: Windows SmartScreen and macOS Gatekeeper will warn.
-* Inactivity is measured by keyboard/mouse in the app windows and typing in terminals only.
-  Background work (source-file sync, terminal output, an SFTP transfer in progress) does not keep
-  the app unlocked: a long transfer without user input is stopped by the inactivity lock.
-  (Before 0.1.21 the source-file watcher wrongly kept resetting the timer, so the inactivity lock
-  never fired.)
-* Ctrl+Shift+P trusts what the server shows as the last terminal line; the detected prompt is
-  displayed in the chooser — check it (e.g. a nested `ssh` asking for another server's password).
-* Files downloaded with SFTP do not get the Windows "downloaded from the Internet" mark
-  (Mark-of-the-Web).
-* Tray icon on Linux uses AppIndicator (libayatana-appindicator, a package dependency). GNOME
-  shows it only with the "AppIndicator and KStatusNotifierItem Support" extension (installed by
-  default on Ubuntu); without it, open the hidden window by launching Cernux again.
-* Bitwarden/Vaultwarden must use https:// (plain http only for a server on the same computer).
 
-## Functionality
-* Not implemented (roadmap): 1Password, Passbolt, HashiCorp Vault, Azure Key Vault, AWS Secrets
-  Manager, KeePassRPC, SSH certificates, encrypted export/backup.
-* No hostname parsing from Ansible/SSH config files (IPs only; hostnames can be added manually
-  as display names or in manual connections).
-* Imports are read fully in memory (size limit configurable, default 20 MiB) and can be
-  cancelled between files, not in the middle of one file.
-* Host certificates (`*-cert-v01`) are pinned by the host key, not validated against a CA.
-* Agent forwarding, port forwarding, X11: not supported (by design for the MVP).
-* SFTP is deliberately simple (D22): no resume of interrupted transfers, no permission editing,
-  one transfer at a time per window, no remote-to-remote copy. Remote symbolic links are not
-  followed (skipped and listed); local folders reached through a link are not uploaded.
-* Ctrl+Shift+P relies on recognising the password prompt from the last terminal line; prompts
-  that do not end with `:` or use other wording are refused (nothing is typed) — answer them
-  manually.
-* The sudo flow types `sudo -p … true && … && sudo -i` in the shell; it assumes a POSIX-like
-  shell (bash, zsh, sh, fish ≥ 3) and that sudo caches credentials per TTY. With
-  `timestamp_timeout=0` the final `sudo -i` prompts again and must be answered manually.
-* Translation: English only for now (infrastructure ready).
-* macOS bundles can only be built on macOS (GitHub Actions workflow provided).
+* Wiping secrets from memory is best effort: Rust libraries, the operating system and the WebView
+  may keep copies Cernux cannot erase. The SSH password is handed to the SSH library as a string
+  it does not wipe.
+* While a password manager's program runs (`bw`, `op`, `passbolt`), other programs of the same user
+  (or an administrator) could read what is in its environment, for example Bitwarden's session
+  key. That is why Cernux gives secrets on standard input whenever the program allows it.
+* `bw` keeps its tokens and an encrypted copy of the vault in Cernux's private folder while Cernux
+  is unlocked. After a crash they stay there until the next start, when they are deleted.
+* Cernux locks after inactivity, measured by your keys and clicks in its windows. Background work
+  (syncing sources, terminal output, an SFTP transfer) does not keep it unlocked, so a long
+  transfer with nobody at the keyboard is stopped by the inactivity lock.
+* Detecting that the computer went to sleep relies on the system clock (reliable on Linux and
+  macOS, best effort on Windows). Cernux does not follow the system's screen lock yet.
+* The installers are **not code-signed yet**: Windows SmartScreen and macOS Gatekeeper warn the
+  first time.
+* Ctrl+Shift+P types a password into the prompt shown on the last terminal line. Cernux shows you
+  which prompt it detected: check it (for example a nested `ssh` asking for another server's
+  password).
+* Files downloaded with SFTP do not get Windows' "downloaded from the Internet" mark.
+
+## SSH and the terminal
+
+* Not supported: agent forwarding, port forwarding, X11 forwarding, SSH certificates (host
+  certificates are trusted by their key, not checked against a CA), hardware/FIDO keys (`sk-*`),
+  and PKCS#8 keys encrypted with old schemes (PKCS#12 PBE, PBES1). Convert such keys with
+  `ssh-keygen -p -f <key>`.
+* "Become root" types `sudo -p … true && … && sudo -i` in the shell. It needs a POSIX-like shell
+  (bash, zsh, sh, fish 3+) and sudo caching credentials per terminal; with `timestamp_timeout=0`
+  the final `sudo -i` asks again and you answer it yourself.
+* Ctrl+Shift+P only recognises prompts that end with `:`; anything else is refused (nothing is
+  typed).
+* SFTP is deliberately simple: no resuming interrupted transfers, no permission editing, one
+  transfer at a time per window, no server-to-server copy. Remote symbolic links are not
+  followed (they are skipped and listed).
+
+## Everything else
+
+* English only for now (the translation support is in place).
+* On Linux the tray icon uses AppIndicator. GNOME shows it only with the "AppIndicator and
+  KStatusNotifierItem Support" extension (installed by default on Ubuntu); without it, open the
+  hidden window by starting Cernux again.
+* macOS installers can only be built on macOS (the CI does it).
+* Not on the roadmap yet but possible later: HashiCorp Vault, Azure Key Vault, AWS Secrets
+  Manager, KeePassRPC, SSH certificates.

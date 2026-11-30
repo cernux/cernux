@@ -55,6 +55,11 @@ jobs:
       - name: SSH integration tests (disposable OpenSSH container)
         if: matrix.platform == 'ubuntu-22.04'
         run: bash scripts/test-ssh-integration.sh
+      - name: Zabbix integration tests (real Zabbix 7.0 and 6.0 in containers)
+        if: matrix.platform == 'ubuntu-22.04'
+        env:
+          ZBX_HOST_NETWORK: "1"
+        run: bash scripts/test-sources-integration.sh
       - name: third-party notices up to date (blocking in release.yml only)
         if: matrix.platform == 'ubuntu-22.04'
         continue-on-error: true

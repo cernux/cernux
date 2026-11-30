@@ -4,6 +4,8 @@
 # private network namespace with no outside network. The web interface serves HTTPS with a
 # self-signed certificate, so the "confirm the certificate" path is tested too.
 # Fictitious hosts only. Requirements: docker, the build image (docs/BUILDING.md).
+# ZBX_HOST_NETWORK=1 (CI): the containers use the host's network and the test runs with the
+# host's own node and cargo (ports 5432, 8080, 8443 and 10051 must be free).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$ROOT/.cache/zbx-it"
@@ -28,16 +30,27 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=localhost" -addext 
 openssl dhparam -out "$WORK/ssl/dhparam.pem" 2048 2>/dev/null
 chmod 644 "$WORK/ssl/"*
 DB_ENV=(-e POSTGRES_USER=zabbix -e POSTGRES_PASSWORD=zabbix-it-pass -e POSTGRES_DB=zabbix)
+if [ "${ZBX_HOST_NETWORK:-0}" = 1 ]; then
+  FIRST=(--network host) REST=(--network host)
+else
+  FIRST=(--network none) REST=(--network "container:$NET-db")
+fi
+IT_ENV=(ZBX_IT_URL="https://127.0.0.1:8443" ZBX_IT_HTTP_URL="http://127.0.0.1:8080")
 for ver in ${ZBX_VERSIONS:-7.0 6.0}; do
   echo "== Zabbix $ver"
   cleanup
-  docker run -d --name "$NET-db" --network none "${DB_ENV[@]}" "$PG" >/dev/null
-  docker run -d --name "$NET-server" --network "container:$NET-db" -e DB_SERVER_HOST=127.0.0.1 "${DB_ENV[@]}" "${SERVER[$ver]}" >/dev/null
-  docker run -d --name "$NET-web" --network "container:$NET-db" -e DB_SERVER_HOST=127.0.0.1 -e ZBX_SERVER_HOST=127.0.0.1 -e PHP_TZ=UTC \
+  docker run -d --name "$NET-db" "${FIRST[@]}" "${DB_ENV[@]}" "$PG" >/dev/null
+  docker run -d --name "$NET-server" "${REST[@]}" -e DB_SERVER_HOST=127.0.0.1 "${DB_ENV[@]}" "${SERVER[$ver]}" >/dev/null
+  docker run -d --name "$NET-web" "${REST[@]}" -e DB_SERVER_HOST=127.0.0.1 -e ZBX_SERVER_HOST=127.0.0.1 -e PHP_TZ=UTC \
     "${DB_ENV[@]}" -v "$WORK/ssl:/etc/ssl/nginx:ro" "${WEB[$ver]}" >/dev/null
-  TOKEN="$(docker run --rm --network "container:$NET-db" -v "$ROOT/tests/sources:/t:ro" -u "$OWNER" ssh-client-build:local node /t/zabbix-provision.mjs)"
-  docker run --rm --network "container:$NET-db" -u "$OWNER" -v "$ROOT:/work" -v "$ROOT/.git:/work/.git:ro" -v "$ROOT/scripts:/work/scripts:ro" \
-    -w /work/src-tauri -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo \
-    -e ZBX_IT_URL="https://127.0.0.1:8443" -e ZBX_IT_HTTP_URL="http://127.0.0.1:8080" -e ZBX_IT_TOKEN="$TOKEN" -e ZBX_IT_VERSION="$ver" \
-    ssh-client-build:local cargo test --locked --lib -- --ignored --test-threads=1 zabbix_it
+  if [ "${ZBX_HOST_NETWORK:-0}" = 1 ]; then
+    TOKEN="$(node "$ROOT/tests/sources/zabbix-provision.mjs")"
+    (cd "$ROOT/src-tauri" && env "${IT_ENV[@]}" ZBX_IT_TOKEN="$TOKEN" ZBX_IT_VERSION="$ver" cargo test --locked --lib -- --ignored --test-threads=1 zabbix_it)
+  else
+    TOKEN="$(docker run --rm "${REST[@]}" -v "$ROOT/tests/sources:/t:ro" -u "$OWNER" ssh-client-build:local node /t/zabbix-provision.mjs)"
+    docker run --rm "${REST[@]}" -u "$OWNER" -v "$ROOT:/work" -v "$ROOT/.git:/work/.git:ro" -v "$ROOT/scripts:/work/scripts:ro" \
+      -w /work/src-tauri -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo \
+      -e "${IT_ENV[0]}" -e "${IT_ENV[1]}" -e ZBX_IT_TOKEN="$TOKEN" -e ZBX_IT_VERSION="$ver" \
+      ssh-client-build:local cargo test --locked --lib -- --ignored --test-threads=1 zabbix_it
+  fi
 done
