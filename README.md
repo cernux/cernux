@@ -132,7 +132,7 @@ password manager first.
 
 ## Licence
 
-Copyright (C) 2026 Andre Guerra.
+Copyright (C) 2026 The Cernux authors.
 
 Cernux is free software: you can redistribute it and/or modify it under the terms of the GNU
 General Public License as published by the Free Software Foundation, either version 3 of the
@@ -140,7 +140,7 @@ License, or (at your option) any later version. It is distributed in the hope th
 useful, but **without any warranty**; see [`LICENSE`](LICENSE).
 
 Other licensing terms (for example, to include Cernux in a closed-source product) can be agreed
-with the copyright holder.
+with the authors: get in touch through an issue on GitHub.
 
 The licence does not cover the name "Cernux" or its logo (`brand/`): modified versions
 distributed by others must use a different name and logo.

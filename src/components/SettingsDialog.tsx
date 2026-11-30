@@ -1051,7 +1051,7 @@ function About(props: { version: string }) {
         to save in it (encrypted with your master password).
       </p>
       <p className="small">
-        Copyright (C) 2026 Andre Guerra. {BRAND.name} is free software: you can redistribute it and/or modify it under the terms of the GNU
+        Copyright (C) 2026 The Cernux authors. {BRAND.name} is free software: you can redistribute it and/or modify it under the terms of the GNU
         General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
         later version. It comes with <b>absolutely no warranty</b>. Source code: github.com/cernux/cernux
       </p>

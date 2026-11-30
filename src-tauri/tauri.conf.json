@@ -33,9 +33,9 @@
     "targets": "all",
     "category": "DeveloperTool",
     "shortDescription": "Where hosts meet credentials. Open-source SSH client that uses your existing password managers",
-    "longDescription": "Cernux (Cernunnos + Unix) discovers hosts from text files and retrieves credentials on demand from KeePassXC, KeePass (KeePassNatMsg) and Bitwarden/Vaultwarden, without duplicating your secrets. Local-first, no telemetry.",
+    "longDescription": "Cernux (Cernunnos + Unix) finds your servers in inventories, logs, Zabbix and Proxmox VE, and takes their passwords on demand from KeePassXC, KeePass (KeePassNatMsg), Bitwarden/Vaultwarden, 1Password or Passbolt, without copying your secrets. Local-first, no telemetry.",
     "license": "GPL-3.0-or-later",
-    "copyright": "Copyright (C) 2026 Andre Guerra",
+    "copyright": "Copyright (C) 2026 The Cernux authors",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
