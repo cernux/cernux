@@ -49,6 +49,10 @@ cat > "$HOME/.config/fontconfig/fonts.conf" <<'FC'
   <alias><family>system-ui</family><prefer><family>Inter</family></prefer></alias>
 </fontconfig>
 FC
+# The simulated Proxmox VE node, with its own self-signed certificate (confirmed in the video).
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=pve1" -addext "subjectAltName=DNS:pve1,IP:10.20.0.8" \
+  -keyout "$HOME/pve.key" -out "$HOME/pve.crt" 2>/dev/null
+PVE_CERT="$HOME/pve.crt" PVE_KEY="$HOME/pve.key" node /work/tests/demo/mock-proxmox.mjs >/tmp/pve.log 2>&1 &
 Xvfb :99 -screen 0 2560x1600x24 -dpi 192 -nolisten tcp >/dev/null 2>&1 &
 sleep 1
 export DISPLAY=:99 WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_SCALE=2 XCURSOR_THEME=Adwaita XCURSOR_SIZE=48

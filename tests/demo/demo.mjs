@@ -84,6 +84,10 @@ async function inWindow(title, fn) {
 }
 const setSelect = (el, value) =>
   js(`Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`, { [ELEM]: el }, value);
+const setInput = (el, value) =>
+  js(`Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("input", { bubbles: true }));`, { [ELEM]: el }, value);
+/** The Settings window at the same place and size in every clip (no window manager). */
+const settingsFrame = () => wd("POST", s("/window/rect"), { x: 140, y: 40, width: 1000, height: 720 }).catch(() => {});
 const setTextarea = (el, value) =>
   js(`Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("input", { bubbles: true }));`, { [ELEM]: el }, value);
 
@@ -105,7 +109,7 @@ async function moveMouse(x, y, ms = 500) {
 /** Screen position (device pixels) of an element's centre, in the current window. */
 async function centre(el, dx = 0.5, dy = 0.5) {
   const r = await js(
-    "const r=arguments[0].getBoundingClientRect(); return [r.x+r.width*arguments[1], r.y+r.height*arguments[2], window.screenX, window.screenY, window.devicePixelRatio]",
+    "arguments[0].scrollIntoView({block:'nearest'}); const r=arguments[0].getBoundingClientRect(); return [r.x+r.width*arguments[1], r.y+r.height*arguments[2], window.screenX, window.screenY, window.devicePixelRatio]",
     { [ELEM]: el },
     dx,
     dy,
@@ -288,27 +292,20 @@ try {
   });
   await sleep(800);
 
-  // Restart: the next start shows the lock screen.
+  // Restart: the next start shows the lock screen; unlock (not recorded).
   await stopApp();
   await startApp();
   hideKeePassXC();
-  await waitFor(async () => (await find('input[type="password"]'))[0], "lock screen");
+  const lockField = await waitFor(async () => (await find('input[type="password"]'))[0], "lock screen");
   await sleep(1200);
   debug("08-lock");
-
-  await scene("1-unlock", async () => {
-    await sleep(1200);
-    const f = (await find('input[type="password"]'))[0];
-    await clickEl(f);
-    await typeSlow(f, MASTER, { min: 40, max: 80 });
-    await sleep(300);
-    await keys(ENTER);
-    await waitFor(() => find(".sidebar").then((x) => x[0]), "main window");
-    await sleep(1500);
-  });
+  shot("lock");
+  await wd("POST", s(`/element/${lockField}/value`), { text: MASTER + ENTER });
+  await waitFor(() => find(".sidebar").then((x) => x[0]), "main window");
+  await sleep(1200);
   shot("empty");
 
-  await scene("2-import", async () => {
+  await scene("import", async () => {
     await clickCss('.side-actions button[aria-label="Import"]');
     await inWindow("Import", async () => {
       await sleep(600);
@@ -338,9 +335,8 @@ try {
     await sleep(1500);
   });
   debug("11-hosts");
-  await rest();
 
-  await scene("3-connect", async () => {
+  await scene("connect", async () => {
     await clickEl(await waitFor(() => byText(".sidebar .host", "10.20.0.11"), "web01 in the list"));
     await connectWith("deploy", { root: false, shotName: "credentials" });
     await waitFor(async () => (await termText()).includes("deploy@web01"), "shell prompt", 25000);
@@ -357,7 +353,7 @@ try {
     await sleep(800);
   });
 
-  await scene("4-root", async () => {
+  await scene("root", async () => {
     await clickEl(await waitFor(() => byText(".sidebar .host", "10.20.0.21"), "db01 in the list"));
     await connectWith("admin", { root: true, shotName: "credentials-root" });
     await waitFor(async () => (await termText()).includes("root@db01"), "root prompt", 25000);
@@ -365,11 +361,10 @@ try {
     await terminalType("id");
     await sleep(1500);
     shot("root");
-    await rest();
     await sleep(800);
   });
 
-  await scene("5-sftp", async () => {
+  await scene("sftp", async () => {
     await clickEl(await waitFor(() => byText(".tabs .tab", "10.20.0.11"), "web01 tab"));
     await sleep(500);
     const tab = await byText(".tabs .tab", "10.20.0.11");
@@ -377,7 +372,6 @@ try {
     await clickEl(btn[ELEM]);
     await inWindow("SFTP", async () => {
       await wd("POST", s("/window/rect"), { x: 110, y: 50, width: 1060, height: 700 }).catch(() => {});
-      const remote = '.sftp-pane[data-side="remote"]';
       const row = (side, name) => waitFor(() => js(`return document.querySelector('.sftp-pane[data-side="${side}"] .sftp-row[data-name="${name}"]')`), `${side} ${name}`).then((e) => e[ELEM]);
       await sleep(1200);
       await clickEl(await row("remote", "app"));
@@ -385,19 +379,66 @@ try {
       await sleep(1200);
       await clickEl(await row("remote", "deploy.sh"));
       await sleep(500);
-      await wd("POST", s("/actions"), { actions: [{ type: "key", id: "kb", actions: [{ type: "keyDown", value: "\uE008" }, { type: "keyDown", value: "\uE012" }, { type: "keyUp", value: "\uE012" }, { type: "keyUp", value: "\uE008" }] }] });
+      await wd("POST", s("/actions"), { actions: [{ type: "key", id: "kb", actions: [{ type: "keyDown", value: "" }, { type: "keyDown", value: "" }, { type: "keyUp", value: "" }, { type: "keyUp", value: "" }] }] });
       await waitFor(() => js(`return !!document.querySelector('.sftp-pane[data-side="local"] .sftp-row[data-name="deploy.sh"]')`), "copied to this computer", 15000);
       await sleep(1500);
       shot("sftp");
       await sleep(500);
-      await js(`window.__TAURI_INTERNALS__.invoke("window_close_self"); return true;`).catch(() => true);
+      await closeSelf();
     });
     await sleep(800);
   });
 
-  await scene("6-themes", async () => {
+  await scene("sources", async () => {
     await clickCss('.side-actions button[aria-label="Settings"]');
     await inWindow("Settings", async () => {
+      await settingsFrame();
+      await clickText(`${DLG} .settings-tabs button`, "Sources");
+      await sleep(700);
+      await clickText(`${DLG} button`, "+ Proxmox VE");
+      await sleep(600);
+      const url = await inputByLabel("Server address");
+      await clickEl(url);
+      await typeSlow(url, "https://10.20.0.8:8006", { min: 30, max: 70 });
+      const tid = await inputByLabel("Token ID");
+      await clickEl(tid);
+      await typeSlow(tid, "cernux@pve!demo", { min: 30, max: 70 });
+      const sec = await inputByLabel("Token secret");
+      await clickEl(sec);
+      await wd("POST", s(`/element/${sec}/value`), { text: "7d1c2a90-5b3e-4f6a-9c8d-1e2f3a4b5c6d" });
+      await sleep(500);
+      const ctx = await inputByLabel("Context");
+      await point(ctx);
+      await setSelect(ctx, "__new");
+      await sleep(400);
+      const nc = await inputByLabel("New context name");
+      await clickEl(nc);
+      await typeSlow(nc, "Staging");
+      await sleep(300);
+      await clickText(`${DLG} button`, "Test connection");
+      const trust = await waitFor(() => byText(`${DLG} button`, "They are identical"), "certificate fingerprint", 20000);
+      await point(trust);
+      await sleep(2200);
+      shot("sources-fingerprint");
+      await clickEl(trust, { ms: 150 });
+      await waitFor(() => byText(`${DLG} .ok-text`, "3 hosts found"), "connected", 20000);
+      await sleep(1800);
+      shot("sources-connected");
+      await clickText(`${DLG} button`, "Save");
+      await waitFor(() => byText(`${DLG} .source-row`, "3 hosts"), "source listed", 20000);
+      await sleep(1800);
+      shot("sources-list");
+      await closeSelf();
+    });
+    await waitFor(() => byText(".sidebar .host", "stg-web01"), "VMs in the sidebar", 20000);
+    await point(await byText(".sidebar .host", "stg-web01"));
+    await sleep(2000);
+  });
+
+  await scene("themes", async () => {
+    await clickCss('.side-actions button[aria-label="Settings"]');
+    await inWindow("Settings", async () => {
+      await settingsFrame();
       await clickText(`${DLG} .settings-tabs button`, "General");
       const sel = await inputByLabel("Theme");
       await point(sel);
@@ -411,18 +452,34 @@ try {
     await sleep(600);
   });
 
-  await scene("7-lock", async () => {
+  await scene("lock", async () => {
+    await clickCss('.side-actions button[aria-label="Settings"]');
+    await inWindow("Settings", async () => {
+      await settingsFrame();
+      await clickText(`${DLG} .settings-tabs button`, "General");
+      const al = await inputByLabel("Auto-lock after inactivity");
+      await clickEl(al);
+      await setInput(al, "");
+      await typeSlow(al, "5");
+      await sleep(900);
+      shot("autolock");
+      await clickText(`${DLG} button`, "Save");
+      await sleep(1200);
+      await closeSelf();
+    });
+    await sleep(700);
     await clickCss('.side-actions button[aria-label="Lock"]');
-    await waitFor(async () => (await find('input[type="password"]'))[0], "lock screen");
-    await rest();
-    await sleep(2500);
+    const f = await waitFor(async () => (await find('input[type="password"]'))[0], "lock screen");
+    await sleep(1800);
+    await clickEl(f);
+    await typeSlow(f, MASTER, { min: 35, max: 70 });
+    await sleep(300);
+    await keys(ENTER);
+    await waitFor(() => find(".sidebar").then((x) => x[0]), "main window");
+    await sleep(1500);
   });
-  shot("lock");
 
   // Extra screenshots (not recorded): the main window with terminals in several themes.
-  const f = (await find('input[type="password"]'))[0];
-  await wd("POST", s(`/element/${f}/value`), { text: MASTER + ENTER });
-  await waitFor(() => find(".sidebar").then((x) => x[0]), "main window");
   await clickEl(await waitFor(() => byText(".tabs .tab", "10.20.0.11"), "web01 tab"), { ms: 100 });
   await terminalType("clear; ls -l app; cat app/app.env", { fast: true });
   await sleep(800);
