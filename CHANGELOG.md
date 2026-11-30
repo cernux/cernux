@@ -16,6 +16,10 @@ First public release, published at https://github.com/cernux/cernux.
   embedded by the linker into every Windows binary, tests included); the SSH integration tests
   build one public key without `ssh-keygen` (OpenSSH 8.9 cannot read ed25519 PKCS#8); the GUI
   tests use a 1280x800 virtual screen as locally.
+* Demo recorder (`scripts/record-demo.sh`, `tests/demo/`): drives the app against fictitious
+  hosts and a real KeePassXC 2.7.4 in disposable containers without network, and makes the
+  website's screenshots and video. It is also the first validation of the KeePassXC connector
+  against the real application (Linux).
 
 ## 0.1.40 — 2026-11-29
 * Terminal search no longer copies the match to the clipboard when the terminal was clicked just

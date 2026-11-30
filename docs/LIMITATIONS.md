@@ -1,14 +1,16 @@
-# Known limitations (v0.1.0)
+# Known limitations (0.1.x)
 
 Honest list of what is not done or not verified. Please read before relying on the app.
 
 ## Validation
-* **KeePassXC, KeePass 2 (KeePassNatMsg) and Bitwarden/Vaultwarden were tested only against
-  mocks** (a protocol-level mock server and a fake `bw` executable). They have not yet been
-  validated against the real applications/servers. Treat them as beta until the manual test
-  checklist in `docs/integrations/` is completed.
-* SSH was integration-tested on Linux only (OpenSSH 9.2 server). Windows and macOS builds have
-  not been run against a real server yet.
+* **KeePassXC** was verified on Linux against a real KeePassXC 2.7.4 (pairing approved in
+  KeePassXC, search by the `ssh://<ip>` entry URL, several matches, connect, sudo) by the demo
+  recorder (`scripts/record-demo.sh`, `tests/demo/`); on Windows and macOS it is unverified.
+  **KeePass 2 (KeePassNatMsg) and Bitwarden/Vaultwarden were tested only against mocks** (a
+  protocol-level mock server and a fake `bw` executable). Treat them as beta until the manual
+  test checklist in `docs/integrations/` is completed.
+* The SSH integration tests (real OpenSSH 9.2 server) run on Linux only; on Windows and macOS
+  CI runs the unit tests.
 * The KeePassXC **Windows named-pipe name** is inferred from KeePassXC's source; three candidates
   are tried and an override exists, but it is unverified.
 * KeePassXC returns "no logins found" both for "no match" and for "access denied"; the app

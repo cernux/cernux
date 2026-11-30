@@ -8,6 +8,12 @@
 > files and retrieves credentials from your existing password managers, without duplicating your
 > secrets.
 
+<p align="center">
+  <img src="docs/media/cernux-demo.gif" width="720" alt="Click a host, choose the credential found in KeePassXC, trust the server key: connected">
+</p>
+
+Website, video and downloads: **https://cernux.github.io**
+
 *Cernux* = **Cernunnos** (the antlered figure of Celtic mythology) + **Unix**. In the logo, the
 left antler stands for your host sources and inventories, the right one for your password
 managers; they meet in the head: the app. Formerly "SSH Client" (provisional name).
@@ -27,8 +33,9 @@ Cernux remembers *where* it found a credential, never the server password.
   window, main window = sidebar); window positions remembered; 12 colour themes; 5 bundled terminal fonts
 * Logo and app icon (window, taskbar, tray, Dock) in the colours of the chosen theme
 
-> ⚠️ **Status: alpha (0.1.x).** Not security-audited. The password-manager connectors were tested
-> against protocol mocks only. Read [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) first.
+> ⚠️ **Status: alpha (0.1.x).** Not security-audited. KeePassXC was verified against a real
+> KeePassXC 2.7 on Linux; the other password-manager connectors only against protocol mocks.
+> Read [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) first.
 
 ## Quick start
 1. Install from the [Releases page](https://github.com/cernux/cernux/releases) (verify
