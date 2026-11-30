@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Demo GUI part (unprivileged user): KeePassXC with a demo database (browser integration on, no
-# confirmation prompts), a 2560x1600 virtual screen at 2x scale, tauri-driver, then demo.mjs.
+# confirmation prompts), a 2880x1800 virtual screen at 2x scale (1440x900: five terminals fit
+# side by side in "separate windows" mode), tauri-driver, then demo.mjs.
 set -euo pipefail
 cd "$HOME"
 export XDG_RUNTIME_DIR="/tmp/xdg-$(id -u)" && mkdir -p -m 700 "$XDG_RUNTIME_DIR"
@@ -53,10 +54,90 @@ FC
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=pve1" -addext "subjectAltName=DNS:pve1,IP:10.20.0.8" \
   -keyout "$HOME/pve.key" -out "$HOME/pve.crt" 2>/dev/null
 PVE_CERT="$HOME/pve.crt" PVE_KEY="$HOME/pve.key" node /work/tests/demo/mock-proxmox.mjs >/tmp/pve.log 2>&1 &
-Xvfb :99 -screen 0 2560x1600x24 -dpi 192 -nolisten tcp >/dev/null 2>&1 &
+# Window frames as on a desktop (Openbox, a plain dark theme sized for 2x): in "separate windows"
+# mode each terminal is visibly its own window.
+mkdir -p "$HOME/.config/openbox" "$HOME/.themes/Demo/openbox-3"
+cat > "$HOME/.themes/Demo/openbox-3/themerc" <<'THEME'
+border.width: 2
+padding.width: 12
+padding.height: 8
+window.handle.width: 0
+window.client.padding.width: 0
+window.client.padding.height: 0
+window.label.text.justify: center
+window.active.border.color: #2f4a3c
+window.inactive.border.color: #1e2b25
+window.active.title.separator.color: #2f4a3c
+window.inactive.title.separator.color: #1e2b25
+window.active.title.bg: flat solid
+window.active.title.bg.color: #22352c
+window.inactive.title.bg: flat solid
+window.inactive.title.bg.color: #18231e
+window.active.label.bg: parentrelative
+window.inactive.label.bg: parentrelative
+window.active.label.text.color: #e4efe6
+window.inactive.label.text.color: #9fb3a7
+window.active.button.unpressed.bg: parentrelative
+window.active.button.unpressed.image.color: #c9d8ce
+window.active.button.pressed.bg: flat solid
+window.active.button.pressed.bg.color: #2f4a3c
+window.active.button.hover.bg: flat solid
+window.active.button.hover.bg.color: #2f4a3c
+window.active.button.disabled.bg: parentrelative
+window.active.button.disabled.image.color: #5c6f64
+window.inactive.button.unpressed.bg: parentrelative
+window.inactive.button.unpressed.image.color: #7b8f83
+window.inactive.button.pressed.bg: parentrelative
+window.inactive.button.hover.bg: parentrelative
+window.inactive.button.disabled.bg: parentrelative
+window.active.handle.bg: flat solid
+window.active.handle.bg.color: #22352c
+window.inactive.handle.bg: flat solid
+window.inactive.handle.bg.color: #18231e
+window.active.grip.bg: flat solid
+window.active.grip.bg.color: #22352c
+window.inactive.grip.bg: flat solid
+window.inactive.grip.bg.color: #18231e
+menu.border.color: #2f4a3c
+menu.title.bg: flat solid
+menu.title.bg.color: #22352c
+menu.title.text.color: #e4efe6
+menu.items.bg: flat solid
+menu.items.bg.color: #18231e
+menu.items.text.color: #e4efe6
+menu.items.active.bg: flat solid
+menu.items.active.bg.color: #2f4a3c
+menu.items.active.text.color: #e4efe6
+osd.border.color: #2f4a3c
+osd.bg: flat solid
+osd.bg.color: #18231e
+osd.label.text.color: #e4efe6
+THEME
+cat > "$HOME/.config/openbox/rc.xml" <<'RC'
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
+  <placement><policy>Smart</policy><center>yes</center></placement>
+  <theme>
+    <name>Demo</name>
+    <titleLayout>LIMC</titleLayout>
+    <keepBorder>yes</keepBorder>
+    <animateIconify>no</animateIconify>
+    <font place="ActiveWindow"><name>Inter</name><size>10</size><weight>bold</weight></font>
+    <font place="InactiveWindow"><name>Inter</name><size>10</size><weight>normal</weight></font>
+  </theme>
+  <desktops><number>1</number></desktops>
+  <margins><top>0</top><bottom>0</bottom><left>0</left><right>0</right></margins>
+  <keyboard></keyboard>
+  <mouse><dragThreshold>8</dragThreshold><doubleClickTime>300</doubleClickTime></mouse>
+</openbox_config>
+RC
+Xvfb :99 -screen 0 2880x1800x24 -dpi 192 -nolisten tcp >/dev/null 2>&1 &
 sleep 1
 export DISPLAY=:99 WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_SCALE=2 XCURSOR_THEME=Adwaita XCURSOR_SIZE=48
 eval "$(dbus-launch --sh-syntax)"
+openbox >/tmp/openbox.log 2>&1 &
+sleep 1
 printf '%s\n' "$DBPW" | QT_SCALE_FACTOR=2 keepassxc --pw-stdin "$DB" >/tmp/keepassxc.log 2>&1 &
 sleep 3
 /work/.cache/cargo/bin/tauri-driver --port 4444 >/tmp/driver.log 2>&1 &

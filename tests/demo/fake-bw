@@ -1,0 +1,34 @@
+#!/bin/sh
+# Simulated Bitwarden CLI for the demo video ("Vaultwarden" with fictitious items). It answers
+# the calls Cernux makes like the real `bw` does; nothing here is a real vault or server.
+D="$BITWARDENCLI_APPDATA_DIR"
+SESSION="DEMO-SESSION-KEY-0123456789"
+case "$1" in
+  status)
+    if [ ! -f "$D/logged" ]; then echo '{"status":"unauthenticated"}';
+    elif [ "$BW_SESSION" = "$SESSION" ]; then echo '{"status":"unlocked"}';
+    else echo '{"status":"locked"}'; fi ;;
+  config) : ;;
+  login) touch "$D/logged" ;;
+  unlock)
+    [ "$SSHC_BW_MASTER" = "demo vault master" ] || { echo "Invalid master password." >&2; exit 1; }
+    printf '%s' "$SESSION" ;;
+  sync) echo "Syncing complete." ;;
+  list)
+    [ "$BW_SESSION" = "$SESSION" ] || { echo "Vault is locked." >&2; exit 1; }
+    cat <<'JSON'
+[{"id":"6f1d0c2e-0001-4c7a-9b1e-000000000011","type":1,"name":"web01 deploy (team vault)","organizationId":"o1","login":{"username":"deploy","password":"Dem0-deploy-Pass","uris":[{"uri":"ssh://10.20.0.11"}]}},
+ {"id":"6f1d0c2e-0001-4c7a-9b1e-000000000012","type":1,"name":"web02 deploy (team vault)","organizationId":"o1","login":{"username":"deploy","password":"Dem0-deploy-Pass","uris":[{"uri":"ssh://10.20.0.12"}]}},
+ {"id":"6f1d0c2e-0001-4c7a-9b1e-000000000021","type":1,"name":"db01 admin (team vault)","organizationId":"o1","login":{"username":"admin","password":"Dem0-admin-Pass","uris":[{"uri":"ssh://10.20.0.21"}]}}]
+JSON
+    ;;
+  get)
+    [ "$BW_SESSION" = "$SESSION" ] || { echo "Vault is locked." >&2; exit 1; }
+    case "$3" in
+      6f1d0c2e-0001-4c7a-9b1e-000000000011) echo '{"id":"6f1d0c2e-0001-4c7a-9b1e-000000000011","type":1,"name":"web01 deploy (team vault)","login":{"username":"deploy","password":"Dem0-deploy-Pass","uris":[{"uri":"ssh://10.20.0.11"}]}}' ;;
+      6f1d0c2e-0001-4c7a-9b1e-000000000012) echo '{"id":"6f1d0c2e-0001-4c7a-9b1e-000000000012","type":1,"name":"web02 deploy (team vault)","login":{"username":"deploy","password":"Dem0-deploy-Pass","uris":[{"uri":"ssh://10.20.0.12"}]}}' ;;
+      6f1d0c2e-0001-4c7a-9b1e-000000000021) echo '{"id":"6f1d0c2e-0001-4c7a-9b1e-000000000021","type":1,"name":"db01 admin (team vault)","login":{"username":"admin","password":"Dem0-admin-Pass","uris":[{"uri":"ssh://10.20.0.21"}]}}' ;;
+      *) echo "Not found." >&2; exit 1 ;;
+    esac ;;
+  lock|logout) rm -f "$D/logged" ;;
+esac

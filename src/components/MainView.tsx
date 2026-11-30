@@ -13,7 +13,7 @@ import TerminalView from "./LazyTerminal";
 import { Modal, Toasts, useToasts } from "./ui";
 import { IconClose, IconDetach, IconFolder, IconGrid, IconImport, IconInfo, IconLock, IconPlus, IconSettings, IconWindows } from "./icons";
 import { CernuxMark } from "./Brand";
-import { clearLegacyCollapsed, getSidebarWidth, getZoom, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN, takeLegacyCollapsed } from "../prefs";
+import { clearLegacyCollapsed, getSidebarWidth, getZoom, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN, takeLegacyCollapsed, terminalTheme } from "../prefs";
 
 interface Tab {
   sessionId: string;
@@ -387,7 +387,7 @@ export default function MainView() {
 
   const detach = async (tab: Tab, atCursor = false) => {
     try {
-      await api.windowDetach(tab.sessionId, tab.title, atCursor);
+      await api.windowDetach(tab.sessionId, tab.title, atCursor, terminalTheme().background);
       setTabs((ts) => {
         const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
         if (active === tab.sessionId) setActive(rest[rest.length - 1]?.sessionId ?? null);

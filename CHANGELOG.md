@@ -25,6 +25,8 @@ The first public release, at https://github.com/cernux/cernux and https://cernux
 **Everything else**
 * Settings › "Source files" is now "Sources" (files and servers together).
 * A host's name from its source shows before the title of its password-manager entry.
+* New terminal windows open with the terminal's background colour (no white flash while they
+  load, also on Windows).
 * Documentation rewritten to be easier to read, with a guide per integration.
 * **Licence: GPL-3.0-or-later** (was Apache-2.0, never published; DECISIONS D37). Settings →
   About shows the copyright, licence and source location, and the full licence text.

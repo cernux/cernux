@@ -13,7 +13,7 @@ const DRIVER = "http://127.0.0.1:4444";
 const ELEM = "element-6066-11e4-a52e-4f735466cecf";
 const MASTER = "correct horse battery staple";
 const MODE = process.env.DEMO_MODE ?? "full";
-const SCREEN = { w: 2560, h: 1600 };
+const SCREEN = { w: 2880, h: 1800 };
 mkdirSync(`${OUT}/shots`, { recursive: true });
 mkdirSync(`${OUT}/clips`, { recursive: true });
 mkdirSync(`${OUT}/debug`, { recursive: true });
@@ -114,7 +114,7 @@ async function centre(el, dx = 0.5, dy = 0.5) {
     dx,
     dy,
   );
-  return [Math.round((r[2] + r[0]) * r[4]), Math.round((r[3] + r[1]) * r[4])];
+  return [Math.round((r[2] + r[0]) * r[4]) + FRAME.x, Math.round((r[3] + r[1]) * r[4]) + FRAME.y];
 }
 async function point(el, ms) {
   const [x, y] = await centre(el);
@@ -181,18 +181,38 @@ const DLG = ".window-page";
 async function startApp() {
   sid = (await wd("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: APP } } } })).sessionId;
   mainHandle = await wd("GET", s("/window"));
-  await wd("POST", s("/window/rect"), { x: 0, y: 0, width: SCREEN.w / 2, height: SCREEN.h / 2 }).catch(() => {});
+  // The main window fills the screen (maximized, under its title bar).
+  await wd("POST", s("/window/maximize"), {}).catch(() => wd("POST", s("/window/rect"), { x: 0, y: 0, width: SCREEN.w / 2, height: SCREEN.h / 2 }).catch(() => {}));
+  await sleep(800);
+  await frameOffset();
+}
+/** window.screenX/Y is where the window frame starts: add the frame (title bar) to reach the page. */
+let FRAME = { x: 0, y: 0 };
+async function frameOffset() {
+  try {
+    const info = execFileSync("xwininfo", ["-name", "Cernux"], { encoding: "utf8" });
+    const ax = Number(/Absolute upper-left X:\s+(-?\d+)/.exec(info)[1]);
+    const ay = Number(/Absolute upper-left Y:\s+(-?\d+)/.exec(info)[1]);
+    const [sx, sy, dpr] = await js("return [window.screenX, window.screenY, window.devicePixelRatio]");
+    FRAME = { x: ax - Math.round(sx * dpr), y: ay - Math.round(sy * dpr) };
+    console.log(`frame offset ${JSON.stringify(FRAME)}`);
+  } catch (e) {
+    console.log(`frame offset unknown: ${e}`);
+  }
 }
 async function stopApp() {
   await wd("DELETE", `/session/${sid}`).catch(() => {});
   sid = null;
   await sleep(1500);
 }
-/** KeePassXC stays out of the picture (no window manager: move its windows off screen). */
+/** KeePassXC stays out of the picture (minimized, and off screen in case it comes back). */
 function hideKeePassXC() {
   for (const w of xdo("search", "--class", "keepassxc").split("\n").filter(Boolean)) {
     try {
       xdo("windowmove", w, SCREEN.w + 100, 0);
+    } catch {}
+    try {
+      xdo("windowminimize", w);
     } catch {}
   }
 }
@@ -245,7 +265,10 @@ async function connectWith(who, { root, shotName }) {
         await clickEl(cand, { ms: 150 });
         if (root) {
           await sleep(300);
-          await clickEl(await waitFor(() => byText(".modal label.check", "Become root"), "become root"));
+          const label = await waitFor(() => byText(".modal label.check", "Become root"), "become root");
+          // "Connect as root" opens the chooser with it already ticked: only tick it if needed.
+          if (!(await js("return arguments[0].querySelector('input').checked", { [ELEM]: label }))) await clickEl(label);
+          else await point(label);
         }
         await sleep(500);
         await clickText(".modal button", "Connect");
@@ -255,7 +278,9 @@ async function connectWith(who, { root, shotName }) {
     return picked && (await find(".modal")).length === 0;
   }, `connect with ${who}`, 40000);
 }
-const INVENTORY = readFileSync("/work/tests/demo/inventory-production.ini", "utf8");
+const INVENTORY = readFileSync("/work/tests/demo/inventory-lab.ini", "utf8");
+// Fictitious token, accepted only by the simulated Zabbix (mock-zabbix.mjs) inside the demo container.
+const ZBX_TOKEN = "3f9a1c7e5b2d4f6081a3c5e7f9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c3e5b7"; // gitleaks:allow
 
 // --- the demo --------------------------------------------------------------------------------------
 try {
@@ -284,6 +309,17 @@ try {
     hideKeePassXC();
     await waitFor(() => byText(`${DLG} button`, "Forget pairing"), "paired", 20000);
     debug("06-kpxc-paired");
+    // A second password manager: "Vaultwarden" (simulated bw CLI, fictitious team vault).
+    await clickText(`${DLG} button`, "+ Bitwarden / Vaultwarden", { ms: 150 });
+    const nameField = await inputByLabel("Display name");
+    await setInput(nameField, "Vaultwarden");
+    await wd("POST", s(`/element/${await inputByLabel("Server URL")}/value`), { text: "https://vault.example.test" });
+    await wd("POST", s(`/element/${await inputByLabel("Personal API key client_id")}/value`), { text: "user.demo-client" });
+    await wd("POST", s(`/element/${await inputByLabel("client_secret")}/value`), { text: "demo-client-secret" });
+    await wd("POST", s(`/element/${await inputByLabel("Path to the bw executable")}/value`), { text: "/work/tests/demo/fake-bw" });
+    await clickText(`${DLG} button`, "Save", { ms: 150 });
+    await waitFor(() => byText(`${DLG} .provider-block`, "Vaultwarden"), "Vaultwarden listed");
+    debug("06b-vaultwarden");
     await clickText(`${DLG} .settings-tabs button`, "General", { ms: 150 });
     await setSelect(await inputByLabel("Theme"), "cernux");
     await sleep(500);
@@ -305,69 +341,141 @@ try {
   await sleep(1200);
   shot("empty");
 
-  await scene("import", async () => {
-    await clickCss('.side-actions button[aria-label="Import"]');
-    await inWindow("Import", async () => {
-      await sleep(600);
-      const ta = await waitFor(async () => (await find(`${DLG} textarea`))[0], "paste field");
-      await clickEl(ta);
-      await setTextarea(ta, INVENTORY);
-      await sleep(900);
-      const ctx = await inputByLabel("Context / environment");
-      await point(ctx);
-      await setSelect(ctx, "__new");
-      await sleep(400);
-      const name = await inputByLabel("New context name");
-      await clickEl(name);
-      await typeSlow(name, "Production");
-      const list = await inputByLabel("List name");
-      await clickEl(list);
-      await typeSlow(list, "inventory.ini");
-      await sleep(400);
-      if (MODE !== "full") debug("09-import-form");
-      else shot("import");
-      await clickText(`${DLG} button`, "Import");
-      await sleep(1800);
-      debug("10-import-report");
-      await clickText(`${DLG} button`, "Done");
-    });
-    await waitFor(() => byText(".sidebar .host", "10.20.0.11"), "hosts in the sidebar");
-    await sleep(1500);
+  // Unlock Vaultwarden (its CLI session does not survive the restart); not recorded.
+  await clickCss('.side-actions button[aria-label="Settings"]', { ms: 50 });
+  await inWindow("Settings", async () => {
+    await clickText(`${DLG} .settings-tabs button`, "Password managers", { ms: 50 });
+    const pw = await waitFor(async () => (await find(`${DLG} input[placeholder="Bitwarden master password"]`))[0], "Vaultwarden unlock field");
+    await wd("POST", s(`/element/${pw}/value`), { text: "demo vault master" });
+    await clickText(`${DLG} .provider-block button`, "Unlock", { ms: 50 });
+    await waitFor(() => js(`return [...document.querySelectorAll(".provider-block")].some((b) => b.textContent.includes("Vaultwarden") && /ready/i.test(b.textContent))`), "Vaultwarden unlocked", 30000);
+    debug("08b-vaultwarden-ready");
+    await closeSelf();
   });
-  debug("11-hosts");
+  await sleep(800);
 
-  await scene("connect", async () => {
-    await clickEl(await waitFor(() => byText(".sidebar .host", "10.20.0.11"), "web01 in the list"));
-    await connectWith("deploy", { root: false, shotName: "credentials" });
-    await waitFor(async () => (await termText()).includes("deploy@web01"), "shell prompt", 25000);
+  // Hero, part 1: Zabbix brings the hosts, with their names.
+  await scene("zabbix", async () => {
+    await clickCss('.side-actions button[aria-label="Settings"]');
+    await inWindow("Settings", async () => {
+      await settingsFrame();
+      await clickText(`${DLG} .settings-tabs button`, "Sources");
+      await sleep(600);
+      await clickText(`${DLG} button`, "+ Zabbix");
+      await sleep(600);
+      const url = await inputByLabel("Server address");
+      await clickEl(url);
+      await typeSlow(url, "https://10.20.0.7/zabbix", { min: 30, max: 70 });
+      const tok = await inputByLabel("API token");
+      await clickEl(tok);
+      await wd("POST", s(`/element/${tok}/value`), { text: ZBX_TOKEN });
+      await sleep(400);
+      const nc = await inputByLabel("New context name");
+      await clickEl(nc);
+      await typeSlow(nc, "Production");
+      await sleep(300);
+      await clickText(`${DLG} button`, "Test connection");
+      await waitFor(() => byText(`${DLG} .ok-text`, "5 hosts found"), "connected to Zabbix", 20000);
+      await point(await byText(`${DLG} .ok-text`, "5 hosts found"));
+      await sleep(1800);
+      shot("zabbix-connected");
+      await clickText(`${DLG} button`, "Save");
+      await waitFor(() => byText(`${DLG} .source-row`, "5 hosts"), "Zabbix listed", 20000);
+      await sleep(1200);
+      await closeSelf();
+    });
+    await waitFor(() => byText(".sidebar .host", "cache01"), "Zabbix hosts in the sidebar", 20000);
+    await point(await byText(".sidebar .group-head", "Zabbix"));
+    await sleep(2200);
+  });
+  shot("zabbix-hosts");
+
+  // Hero, part 2: two password managers know web01; pick one, it is remembered.
+  await scene("pick", async () => {
+    await clickEl(await waitFor(() => byText(".sidebar .host", "web01"), "web01"));
+    const vw = await waitFor(() => byText(".modal .candidate", "team vault"), "credentials from both managers", 30000);
     await sleep(900);
-    await terminalType("uptime");
-    await sleep(1200);
-    await terminalType("ls -l app");
-    await sleep(1500);
-    await terminalType("htop");
-    await sleep(2500);
-    shot("terminal");
-    await sleep(1500);
-    await keys("q");
+    await point(await byText(".modal .provider-block", "KeePassXC"), 600);
+    await sleep(1000);
+    await point(vw, 600);
     await sleep(800);
+    shot("credentials");
+    await clickEl(vw, { ms: 150 });
+    await sleep(400);
+    await point(await byText(".modal label.check", "Remember this choice"), 500);
+    await sleep(1600);
+    await clickText(".modal button", "Connect");
+    const trust = await waitFor(() => byText(".modal button", "Trust and continue"), "server key", 20000);
+    await sleep(900);
+    await clickEl(trust);
+    await waitFor(async () => (await termText()).includes("deploy@web01"), "shell prompt", 25000);
+    await sleep(600);
+    await terminalType("uptime");
+    await sleep(1800);
+  });
+
+  // The other four connections are not recorded (the same steps again).
+  for (const [ip, who, cmd] of [["10.20.0.12", "web02 - deploy", "uptime"], ["10.20.0.13", "web03 - deploy", "df -h /"], ["10.20.0.21", "db01 - admin", "uptime"], ["10.20.0.31", "cache01 - deploy", "free -h"]]) {
+    await clickEl(await waitFor(() => byText(".sidebar .host", ip), ip), { ms: 80 });
+    await connectWith(who, { root: false });
+    await sleep(1500);
+    await terminalType(cmd, { fast: true });
+    await sleep(500);
+  }
+  await clickEl(await waitFor(() => byText(".tabs .tab", "@web01"), "web01 tab"), { ms: 80 });
+  await rest(80);
+  await sleep(600);
+
+  // Hero, part 3: five servers, five tabs.
+  await scene("tabs", async () => {
+    await sleep(900);
+    for (const name of ["@web02", "@db01", "@cache01", "@web01"]) {
+      await clickEl(await byText(".tabs .tab", name), { ms: 400, after: 900 });
+    }
+    shot("tabs");
+    await sleep(500);
+  });
+
+  // Hero, part 4: every terminal in its own window, then back together.
+  await scene("windows", async () => {
+    const before = (await handles()).length;
+    await clickCss('.side-actions button[aria-label="Separate windows"]');
+    // The pointer leaves the button (no tooltip over the windows).
+    await moveMouse(SCREEN.w * 0.1, SCREEN.h * 0.62, 500);
+    await waitFor(async () => (await handles()).length >= before + 5, "five terminal windows", 20000);
+    await sleep(2600);
+    shot("windows");
+    await sleep(800);
+    await clickCss('.side-actions button[aria-label="Separate windows"]');
+    await rest(500);
+    await waitFor(async () => (await find(".tabs .tab")).length === 5, "back to tabs", 20000);
+    await sleep(1800);
   });
 
   await scene("root", async () => {
-    await clickEl(await waitFor(() => byText(".sidebar .host", "10.20.0.21"), "db01 in the list"));
-    await connectWith("admin", { root: true, shotName: "credentials-root" });
-    await waitFor(async () => (await termText()).includes("root@db01"), "root prompt", 25000);
+    const db = await waitFor(() => byText(".sidebar .host", "db01"), "db01");
+    await point(db);
+    await js(`const r=arguments[0].getBoundingClientRect(); arguments[0].dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:r.x+20,clientY:r.y+10}));`, { [ELEM]: db });
+    await sleep(700);
+    await clickText(".context-menu button", "root");
+    // Remembered credential: straight to the root shell (or the chooser, if not remembered).
+    await waitFor(async () => {
+      if ((await termText()).includes("root@db01")) return true;
+      const cand = await byText(".modal .candidate", "db01 - admin");
+      if (cand) await connectWith("db01 - admin", { root: true });
+      return false;
+    }, "root prompt", 30000);
     await sleep(900);
     await terminalType("id");
     await sleep(1500);
     shot("root");
-    await sleep(800);
+    await sleep(600);
   });
 
   await scene("sftp", async () => {
-    await clickEl(await waitFor(() => byText(".tabs .tab", "10.20.0.11"), "web01 tab"));
+    await clickEl(await waitFor(() => byText(".tabs .tab", "deploy@web01"), "web01 tab"));
     await sleep(500);
-    const tab = await byText(".tabs .tab", "10.20.0.11");
+    const tab = await byText(".tabs .tab", "deploy@web01");
     const btn = await js(`return arguments[0].querySelector('button[title^="SFTP"]')`, { [ELEM]: tab });
     await clickEl(btn[ELEM]);
     await inWindow("SFTP", async () => {
@@ -435,6 +543,35 @@ try {
     await sleep(2000);
   });
 
+  await scene("import", async () => {
+    await clickCss('.side-actions button[aria-label="Import"]');
+    await inWindow("Import", async () => {
+      await sleep(600);
+      const ta = await waitFor(async () => (await find(`${DLG} textarea`))[0], "paste field");
+      await clickEl(ta);
+      await setTextarea(ta, INVENTORY);
+      await sleep(900);
+      const ctx = await inputByLabel("Context / environment");
+      await point(ctx);
+      await setSelect(ctx, "__new");
+      await sleep(400);
+      const name = await inputByLabel("New context name");
+      await clickEl(name);
+      await typeSlow(name, "Lab");
+      const list = await inputByLabel("List name");
+      await clickEl(list);
+      await typeSlow(list, "lab.ini");
+      await sleep(400);
+      shot("import");
+      await clickText(`${DLG} button`, "Import");
+      await sleep(1800);
+      await clickText(`${DLG} button`, "Done");
+    });
+    await waitFor(() => byText(".sidebar .host", "10.40.0.11"), "lab hosts in the sidebar");
+    await point(await byText(".sidebar .group-head", "lab.ini"));
+    await sleep(1800);
+  });
+
   await scene("themes", async () => {
     await clickCss('.side-actions button[aria-label="Settings"]');
     await inWindow("Settings", async () => {
@@ -480,7 +617,7 @@ try {
   });
 
   // Extra screenshots (not recorded): the main window with terminals in several themes.
-  await clickEl(await waitFor(() => byText(".tabs .tab", "10.20.0.11"), "web01 tab"), { ms: 100 });
+  await clickEl(await waitFor(() => byText(".tabs .tab", "deploy@web01"), "web01 tab"), { ms: 100 });
   await terminalType("clear; ls -l app; cat app/app.env", { fast: true });
   await sleep(800);
   for (const t of ["cernux", "light", "midnight", "ember", "mint", "ocean"]) {

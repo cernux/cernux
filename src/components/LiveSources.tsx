@@ -167,14 +167,14 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
 
   const contexts = st.contexts;
   return (
-    <div>
+    <div className="live-form">
       <h3>{isNew ? `Add ${LIVE_LABEL[spec.kind]}` : `Edit ${props.source?.name ?? LIVE_LABEL[spec.kind]}`}</h3>
       <p className="small muted">
         {zbx
           ? "Cernux lists the hosts Zabbix monitors, with their name and the address of their main interface, and keeps the list in sync. It only reads; nothing is changed in Zabbix."
           : "Cernux lists the virtual machines and containers of Proxmox VE, with their name and IP address, and keeps the list in sync. It only reads; nothing is changed in Proxmox."}
       </p>
-      <div className="row">
+      <div className="row top">
         <Field label="Name">
           <input value={spec.name} onChange={(e) => set({ name: e.target.value })} />
         </Field>
@@ -187,7 +187,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
           />
         </Field>
       </div>
-      <div className="row">
+      <div className="row top">
         {!zbx && (
           <Field label="Token ID" hint="user@realm!tokenname">
             <input value={spec.token_id ?? ""} onChange={(e) => set({ token_id: e.target.value })} className="mono" placeholder="cernux@pve!sync" />
@@ -205,7 +205,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
           ? "In Zabbix: User settings › API tokens › Create API token (Zabbix 5.4 or later). A user who can read the host groups you want is enough."
           : "In Proxmox: Datacenter › Permissions › API Tokens › Add. Give it the PVEAuditor role on / (read only). For the addresses of virtual machines, the QEMU guest agent must run in them, and the token needs VM.GuestAgent.Audit (Proxmox VE 9) or VM.Monitor (8)."}
       </small>
-      <div className="row">
+      <div className="row top">
         <Field label={zbx ? "Only these host groups (optional)" : "Only these tags or pools (optional)"} hint={zbx ? "Comma-separated, e.g. Linux servers, Web" : "Comma-separated, e.g. web, prod, pool:infra"}>
           <input value={filterText} onChange={(e) => (setFilterText(e.target.value), setTest(null))} />
         </Field>
@@ -220,7 +220,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
         </Field>
       </div>
       <div className="row">
-        <Field label="CA certificate file (optional)" hint="Only for a certificate from your company's own authority that this computer does not trust yet.">
+        <Field label="CA certificate file (optional)">
           <input value={spec.ca_cert_path ?? ""} onChange={(e) => set({ ca_cert_path: e.target.value || null })} className="mono" />
         </Field>
         <button
@@ -232,6 +232,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
           Browse…
         </button>
       </div>
+      <small className="hint">Only for a certificate from your company's own authority that this computer does not trust yet.</small>
       {spec.cert_sha256 && (
         <p className="small">
           Trusted certificate (confirmed by you): <span className="mono">{prettyFingerprint(spec.cert_sha256)}</span>{" "}
@@ -241,7 +242,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
         </p>
       )}
       {isNew && (
-        <div className="row">
+        <div className="row top">
           <Field label="Show the hosts in">
             <select value={spec.inventory_id ?? "__new"} onChange={(e) => set({ inventory_id: e.target.value === "__new" ? null : e.target.value })}>
               <option value="__new">A new list named “{spec.list_name || spec.name}”</option>
