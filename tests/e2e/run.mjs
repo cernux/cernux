@@ -594,6 +594,9 @@ try {
 
   await step("separate windows mode: tabs become windows, new terminals open in a window, back to tabs", async () => {
     const n = (await find(".tabs .tab")).length;
+    // A window closed by the previous step (the re-attached terminal) may still be listed for a
+    // moment: count only once the main window is alone, or the expected totals are off by one.
+    await waitFor(async () => (await handles()).length === 1, "only the main window open", 10000);
     const before = (await handles()).length;
     const toggle = async () => click((await find('.side-actions button[aria-label="Separate windows"]'))[0]);
     await toggle();
