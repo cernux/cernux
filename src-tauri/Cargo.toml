@@ -1,8 +1,8 @@
 [package]
 name = "cernux"
 version = "0.2.0"
-description = "Cernux - where hosts meet credentials. Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
-authors = ["Cernux contributors"]
+description = "Cernux - where hosts meet credentials. Open-source SSH client that finds your servers in inventories, logs, Zabbix and Proxmox VE, and takes their passwords from the password managers you already use"
+authors = ["The Cernux authors"]
 license = "GPL-3.0-or-later"
 edition = "2021"
 rust-version = "1.90"
