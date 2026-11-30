@@ -7,6 +7,13 @@ First public release, published at https://github.com/cernux/cernux.
 * **Licence: GPL-3.0-or-later** (was Apache-2.0, never published; DECISIONS D37). Settings →
   About shows the copyright, licence and source location, and the full licence text.
 * Outside code contributions are not accepted for now; issues are welcome (`CONTRIBUTING.md`).
+* curve25519-dalek 5.1.0 (RUSTSEC-2026-0620, AVX-512 backend bug: Cernux builds never enable
+  that backend, but builds from source with `-C target-cpu=native` on an AVX-512 CPU could);
+  sha2 back to 0.11.1 (0.11.2 was yanked).
+* CI on GitHub for the first time: Windows unit tests now start (the Common Controls manifest is
+  embedded by the linker into every Windows binary, tests included); the SSH integration tests
+  build one public key without `ssh-keygen` (OpenSSH 8.9 cannot read ed25519 PKCS#8); the GUI
+  tests use a 1280x800 virtual screen as locally.
 
 ## 0.1.40 — 2026-11-29
 * Terminal search no longer copies the match to the clipboard when the terminal was clicked just
