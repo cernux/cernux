@@ -27,12 +27,16 @@ import { Field, Modal, SecretInput, StateBadge } from "./ui";
 import { IconTrash } from "./icons";
 import { CernuxLogo, CernuxMark } from "./Brand";
 import { BRAND } from "../brand";
+import { LiveSourceForm, LiveSourceRow, newSpec, specFromSource } from "./LiveSources";
+import type { LiveSource, LiveSourceSpec } from "../types";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
 const KIND_LABEL: Record<ProviderKind, string> = {
   keepassxc: "KeePassXC",
   keepass2_natmsg: "KeePass 2 + KeePassNatMsg (experimental)",
   bitwarden: "Bitwarden / Vaultwarden (bw CLI)",
+  onepassword: "1Password (op CLI)",
+  passbolt: "Passbolt (passbolt CLI)",
 };
 
 export default function SettingsDialog(props: { state: StateView; version: string; reload: () => void; toast: ToastFn; onClose: () => void }) {
@@ -44,7 +48,7 @@ export default function SettingsDialog(props: { state: StateView; version: strin
           [
             ["providers", "Password managers"],
             ["contexts", "Contexts"],
-            ["sources", "Source files"],
+            ["sources", "Sources"],
             ["general", "General"],
             ["hosts", "Known hosts"],
             ["backup", "Backup"],
@@ -124,7 +128,15 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
               <button disabled={busy === p.id} onClick={() => check(p.id)}>
                 Check status
               </button>
-              {p.kind !== "bitwarden" && (
+              {p.kind === "onepassword" && (
+                <>
+                  <button disabled={busy === p.id} onClick={() => auth(p, null)}>
+                    {busy === p.id ? "Waiting for 1Password…" : "Sign in"}
+                  </button>
+                  <button onClick={() => api.providerLock(p.id).then(() => check(p.id))}>Sign out</button>
+                </>
+              )}
+              {(p.kind === "keepassxc" || p.kind === "keepass2_natmsg") && (
                 <>
                   <button disabled={busy === p.id} onClick={() => auth(p, null)}>
                     {p.paired_databases ? "Pair another database" : "Pair"}
@@ -142,12 +154,12 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
                   )}
                 </>
               )}
-              {p.kind === "bitwarden" && (
+              {(p.kind === "bitwarden" || p.kind === "passbolt") && (
                 <>
                   <SecretInput
                     value={pw[p.id] ?? ""}
                     onChange={(v) => setPw((m) => ({ ...m, [p.id]: v }))}
-                    placeholder="Bitwarden master password"
+                    placeholder={p.kind === "passbolt" ? "Passbolt passphrase" : "Bitwarden master password"}
                     onEnter={() => auth(p, pw[p.id] ?? "")}
                   />
                   <button disabled={busy === p.id || !pw[p.id]} onClick={() => auth(p, pw[p.id] ?? "")}>
@@ -175,6 +187,8 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
         <button onClick={() => setEditing({ kind: "keepassxc" })}>+ KeePassXC</button>
         <button onClick={() => setEditing({ kind: "bitwarden" })}>+ Bitwarden / Vaultwarden</button>
         <button onClick={() => setEditing({ kind: "keepass2_natmsg" })}>+ KeePass 2 (KeePassNatMsg)</button>
+        <button onClick={() => setEditing({ kind: "onepassword" })}>+ 1Password</button>
+        <button onClick={() => setEditing({ kind: "passbolt" })}>+ Passbolt</button>
       </div>
     </div>
   );
@@ -193,6 +207,9 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
   const [rememberMaster, setRememberMaster] = useState(existing?.remember_master_password ?? false);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
+  const [account, setAccount] = useState(existing?.account ?? "");
+  const [vault, setVault] = useState(existing?.vault ?? "");
+  const [keyPath, setKeyPath] = useState(existing?.key_path ?? "");
   // The backend forgets stored credentials when the server, CA, bw executable or socket changes
   // (they must never reach a different server or program).
   const scopeChanged =
@@ -218,6 +235,9 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
         remember_master_password: kind === "bitwarden" && rememberMaster,
         client_id: clientId || null,
         client_secret: clientSecret || null,
+        account: account || null,
+        vault: vault || null,
+        key_path: keyPath || null,
       });
       setClientSecret("");
       props.onDone();
@@ -237,7 +257,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Enabled
         </label>
       </div>
-      {kind !== "bitwarden" && (
+      {(kind === "keepassxc" || kind === "keepass2_natmsg") && (
         <>
           <p className="small">
             {kind === "keepassxc"
@@ -326,7 +346,70 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
           )}
         </>
       )}
-      {scopeChanged && (
+      {kind === "onepassword" && (
+        <>
+          <p className="small">
+            Uses the official 1Password CLI (op) with the 1Password app: when Cernux needs a password, the 1Password app asks you to approve it
+            (Touch ID, Windows Hello or your 1Password password). Cernux never sees your 1Password password. Turn on 1Password › Settings ›
+            Developer › “Integrate with 1Password CLI”. Tip: put <span className="mono">ssh://&lt;ip&gt;</span> in the item's website field, or the IP in
+            its title.
+          </p>
+          <div className="row">
+            <Field label="Account (optional)" hint="Sign-in address, email or account ID, if you have several accounts.">
+              <input value={account} onChange={(e) => setAccount(e.target.value)} placeholder="my.1password.com" />
+            </Field>
+            <Field label="Only this vault (optional)" hint="Empty: search every vault you can see.">
+              <input value={vault} onChange={(e) => setVault(e.target.value)} placeholder="Servers" />
+            </Field>
+          </div>
+        </>
+      )}
+      {kind === "passbolt" && (
+        <>
+          <p className="small">
+            Uses the official Passbolt CLI (passbolt, from go-passbolt-cli). Cernux asks for your passphrase when it needs Passbolt, keeps it only in
+            memory until it locks, and gives it to the CLI privately; it is never stored. Your private key stays in its file. Accounts with a second
+            factor (MFA) are not supported yet.
+          </p>
+          <Field label="Server address">
+            <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="https://passbolt.example.com" />
+          </Field>
+          <div className="row">
+            <Field label="Private key file" hint="The .asc file from your account recovery kit (passbolt_private.asc).">
+              <input value={keyPath} onChange={(e) => setKeyPath(e.target.value)} className="mono" />
+            </Field>
+            <button
+              onClick={async () => {
+                const f = await open({ multiple: false, directory: false, title: "Select your Passbolt private key", filters: [{ name: "OpenPGP key", extensions: ["asc", "txt", "key"] }] });
+                if (typeof f === "string") setKeyPath(f);
+              }}
+            >
+              Browse…
+            </button>
+          </div>
+          <div className="row">
+            <Field label="CA certificate file (optional, Linux)" hint="For a server certificate from your company's own authority. On Windows and macOS, install it in the system instead.">
+              <input value={caPath} onChange={(e) => setCaPath(e.target.value)} className="mono" />
+            </Field>
+          </div>
+        </>
+      )}
+      {(kind === "onepassword" || kind === "passbolt") && (
+        <div className="row">
+          <Field label={`Path to the ${kind === "onepassword" ? "op" : "passbolt"} program (optional)`} hint="Leave empty to find it automatically.">
+            <input value={cliPath} onChange={(e) => setCliPath(e.target.value)} className="mono" placeholder="auto" />
+          </Field>
+          <button
+            onClick={async () => {
+              const f = await open({ multiple: false, directory: false, title: "Select the program" });
+              if (typeof f === "string") setCliPath(f);
+            }}
+          >
+            Browse…
+          </button>
+        </div>
+      )}
+      {scopeChanged && (kind === "bitwarden" || kind === "keepassxc" || kind === "keepass2_natmsg") && (
         <p className="warn-text small">
           {kind === "bitwarden"
             ? "Changing the server, the certificate settings or the bw executable forgets the stored API key and master password: enter the API key again above."
@@ -550,13 +633,14 @@ function SourceFiles(props: { state: StateView; reload: () => void; toast: Toast
   const [busy, setBusy] = useState<string | null>(null);
   const [review, setReview] = useState<string | null>(null);
   const [checked, setChecked] = useState<string[]>([]);
-  const withFiles = st.inventories.filter((i) => i.source_files.length);
-  const sync = async (invId: string, srcId: string) => {
+  const [editing, setEditing] = useState<{ spec: LiveSourceSpec; source: LiveSource | null } | null>(null);
+  const withFiles = st.inventories.filter((i) => i.source_files.length || (i.live_sources ?? []).length);
+  const sync = async (invId: string, srcId: string, live = false) => {
     setBusy(srcId);
     try {
-      const r = await api.sourceSync(invId, srcId);
+      const r = live ? await api.liveSourceSync(invId, srcId) : await api.sourceSync(invId, srcId);
       if (r.error) props.toast("error", `${r.file_name}: ${r.error}`);
-      else props.toast("ok", `${r.file_name}: ${r.ip_count} IPs, ${r.added} new${r.missing ? `, ${r.missing} no longer in the files` : ""}.`);
+      else props.toast("ok", `${r.file_name}: ${r.ip_count} hosts, ${r.added} new${r.missing ? `, ${r.missing} no longer listed` : ""}.`);
       props.reload();
     } catch (e) {
       props.toast("error", errorMessage(e));
@@ -573,18 +657,51 @@ function SourceFiles(props: { state: StateView; reload: () => void; toast: Toast
       props.toast("error", errorMessage(e));
     }
   };
+  if (editing)
+    return (
+      <div className="settings-tab">
+        <LiveSourceForm
+          init={editing.spec}
+          source={editing.source}
+          state={st}
+          toast={props.toast}
+          onDone={async (saved) => {
+            setEditing(null);
+            props.reload();
+            if (saved) await sync(saved[0], saved[1], true);
+          }}
+        />
+      </div>
+    );
   return (
     <div className="settings-tab">
       <p className="muted small">
-        Files imported by path are kept in sync automatically while Cernux is unlocked (checked every 15 s). New addresses are added;
-        hosts no longer in any file of their list are marked (purple dot) for you to review. Files are only read, never modified.
+        Lists stay up to date while Cernux is unlocked: imported files are checked every 15 seconds, Zabbix and Proxmox VE on the schedule
+        you choose. New hosts are added; hosts that disappear are marked (purple dot) for you to review, never deleted on their own.
+        Files and servers are only read, never changed.
       </p>
-      {withFiles.length === 0 && <p>No synced files yet. Import files with the Import button or by dropping them on the window.</p>}
+      <div className="actions">
+        <button onClick={() => setEditing({ spec: newSpec("zabbix", st), source: null })}>+ Zabbix</button>
+        <button onClick={() => setEditing({ spec: newSpec("proxmox", st), source: null })}>+ Proxmox VE</button>
+      </div>
+      {withFiles.length === 0 && <p>Nothing synced yet. Add Zabbix or Proxmox VE above, or import files with the Import button or by dropping them on the window.</p>}
       {withFiles.map((inv) => {
         const missing = st.hosts.filter((h) => h.missing && h.inventory_ids.includes(inv.id));
         return (
           <div key={inv.id} className="provider-block">
             <b>{inv.name}</b>
+            {(inv.live_sources ?? []).map((l) => (
+              <LiveSourceRow
+                key={l.id}
+                inv={inv}
+                src={l}
+                busy={busy === l.id}
+                onSync={() => sync(inv.id, l.id, true)}
+                onEdit={() => setEditing({ spec: specFromSource(l), source: l })}
+                reload={props.reload}
+                toast={props.toast}
+              />
+            ))}
             {inv.source_files.map((f) => (
               <div key={f.id} className="source-row">
                 <div className="grow">
@@ -611,7 +728,7 @@ function SourceFiles(props: { state: StateView; reload: () => void; toast: Toast
             ))}
             {missing.length > 0 && (
               <div className="warn-text small">
-                {missing.length} host(s) no longer in these files.{" "}
+                {missing.length} host(s) no longer listed by these sources.{" "}
                 <button className="link" onClick={() => (setReview(review === inv.id ? null : inv.id), setChecked(missing.map((h) => h.id)))}>
                   {review === inv.id ? "Hide" : "Review"}
                 </button>

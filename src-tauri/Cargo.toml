@@ -67,6 +67,16 @@ trash = "5.4"
 # Native icons in the theme's colours, rendered from the official SVG (brand.rs, D35;
 # Apache-2.0 OR MIT). No text, fonts or embedded raster images: the icon has none.
 resvg = { version = "0.50", default-features = false }
+# HTTPS client for the live host sources (Zabbix, Proxmox VE), D38: rustls with ring (the same
+# crypto as SSH, no aws-lc), the operating system's trust store, plus an optional CA file or a
+# pinned server certificate the user confirmed. HTTP/1.1 only, no redirects, size/time limits.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+url = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-platform-verifier = "0.7"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -96,6 +106,8 @@ ignored = ["pkcs5", "ssh-cipher"]
 
 [dev-dependencies]
 tempfile = "3"
+# Self-signed certificates for the HTTPS client tests (ring, as in the app).
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 
 # Smaller/faster development builds: line numbers in backtraces for our code, no debug info for
 # dependencies.

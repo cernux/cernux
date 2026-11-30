@@ -11,7 +11,9 @@ mod commands;
 mod discovery;
 mod error;
 mod legacy;
+mod live;
 mod model;
+mod net;
 mod providers;
 mod secret;
 mod sftp;
@@ -192,6 +194,10 @@ pub fn run() {
             commands::inventory_import_path,
             commands::source_sync,
             commands::source_remove,
+            commands::live_source_test,
+            commands::live_source_save,
+            commands::live_source_sync,
+            commands::live_source_remove,
             commands::hosts_keep,
             commands::inventory_rename,
             commands::inventory_delete,

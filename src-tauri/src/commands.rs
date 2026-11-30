@@ -254,6 +254,11 @@ pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
                 let mut i = i.clone();
                 i.source_files.iter_mut().for_each(|f| f.addresses.clear());
                 i.kept.clear();
+                for l in &mut i.live_sources {
+                    l.addresses.clear();
+                    l.names.clear();
+                    l.has_token = s.source_secrets.get(&l.id).is_some_and(|t| !t.is_empty());
+                }
                 i
             })
             .collect(),
@@ -509,6 +514,7 @@ async fn apply_import(
                     updated_at: now,
                     source_files: vec![],
                     kept: vec![],
+                    live_sources: vec![],
                 });
                 id
             }
@@ -593,6 +599,228 @@ pub async fn source_remove(w: WebviewWindow, st: S<'_>, inventory_id: String, so
                 }
             }
         }
+        crate::sources::recompute_missing(s, &inventory_id);
+        Ok(())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- live sources (Zabbix, Proxmox VE)
+
+/// A live source as edited in Settings. `id` = None: a new source, added to `inventory_id` or to
+/// a new list (in `context_id`, or a new context).
+#[derive(Deserialize)]
+pub struct LiveSourceSpec {
+    id: Option<String>,
+    inventory_id: Option<String>,
+    context_id: Option<String>,
+    new_context_name: Option<String>,
+    list_name: Option<String>,
+    kind: LiveSourceKind,
+    name: String,
+    url: String,
+    #[serde(default)]
+    token_id: Option<String>,
+    #[serde(default)]
+    filter: Vec<String>,
+    #[serde(default)]
+    ca_cert_path: Option<String>,
+    #[serde(default)]
+    cert_sha256: Option<String>,
+    sync_minutes: u32,
+}
+
+#[derive(Serialize)]
+pub struct LiveTestResult {
+    ok: bool,
+    count: usize,
+    skipped: usize,
+    /// A few "name (address)" to recognise the right server.
+    sample: Vec<String>,
+    error: Option<String>,
+    /// Untrusted certificate: its fingerprint, to compare with the server and confirm.
+    fingerprint: Option<String>,
+    cert_changed: bool,
+}
+
+/// The source described by `spec`, keeping the sync results of `existing`.
+fn live_from_spec(spec: &LiveSourceSpec, existing: Option<&LiveSource>) -> LiveSource {
+    let opt = |o: &Option<String>| o.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
+    let mut l = existing.cloned().unwrap_or_else(|| LiveSource {
+        id: new_id(),
+        kind: spec.kind,
+        name: String::new(),
+        url: String::new(),
+        token_id: None,
+        filter: vec![],
+        ca_cert_path: None,
+        cert_sha256: None,
+        sync_minutes: crate::model::default_sync_minutes(),
+        addresses: vec![],
+        names: Default::default(),
+        last_sync: 0,
+        error: None,
+        ip_count: 0,
+        skipped: 0,
+        has_token: false,
+    });
+    l.kind = spec.kind;
+    l.name = spec.name.trim().to_string();
+    l.url = spec.url.trim().to_string();
+    l.token_id = opt(&spec.token_id).filter(|_| spec.kind == LiveSourceKind::Proxmox);
+    l.filter = spec.filter.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
+    l.ca_cert_path = spec.ca_cert_path.as_deref().and_then(clean_path);
+    l.cert_sha256 = spec.cert_sha256.as_deref().and_then(crate::net::parse_fingerprint).map(hex::encode);
+    l.sync_minutes = spec.sync_minutes;
+    l.has_token = false;
+    l
+}
+
+fn find_live<'a>(s: &'a crate::model::State, id: &str) -> Option<(&'a Inventory, &'a LiveSource)> {
+    s.inventories.iter().find_map(|i| i.live_sources.iter().find(|l| l.id == id).map(|l| (i, l)))
+}
+
+/// Try a source without saving it: how many hosts it would list, or why it cannot.
+#[tauri::command]
+pub async fn live_source_test(w: WebviewWindow, st: S<'_>, spec: LiveSourceSpec, token: Option<Sensitive>) -> AppResult<LiveTestResult> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    let (src, stored) = st
+        .read(|s| {
+            let existing = spec.id.as_deref().and_then(|id| find_live(s, id)).map(|(_, l)| l);
+            let src = live_from_spec(&spec, existing);
+            // The stored token only goes to the server it was entered for.
+            let stored = existing.filter(|e| e.same_secret_scope(&src)).and_then(|e| s.source_secrets.get(&e.id).cloned());
+            (src, stored)
+        })
+        .await?;
+    let token = token.filter(|t| !t.is_empty()).or(stored).unwrap_or_default();
+    let fail = |error: String, fingerprint: Option<String>, cert_changed: bool| LiveTestResult { ok: false, count: 0, skipped: 0, sample: vec![], error: Some(error), fingerprint, cert_changed };
+    if let Err(e) = crate::live::validate(&src) {
+        return Ok(fail(e, None, false));
+    }
+    Ok(match crate::live::fetch(&src, token.expose()).await {
+        Ok(f) => LiveTestResult {
+            ok: true,
+            count: f.hosts.len(),
+            skipped: f.skipped,
+            sample: f.hosts.iter().take(5).map(|(a, n)| if n.is_empty() { a.clone() } else { format!("{n} ({a})") }).collect(),
+            error: None,
+            fingerprint: None,
+            cert_changed: false,
+        },
+        Err(crate::live::LiveError::Net(e @ crate::net::NetError::Untrusted { .. })) => {
+            let crate::net::NetError::Untrusted { fingerprint, changed, .. } = &e else { unreachable!() };
+            fail(e.to_string(), fingerprint.clone(), *changed)
+        }
+        Err(e) => fail(e.to_string(), None, false),
+    })
+}
+
+/// Save a live source (new or edited); returns (list id, source id). The UI syncs it next.
+#[tauri::command]
+pub async fn live_source_save(w: WebviewWindow, st: S<'_>, spec: LiveSourceSpec, token: Option<Sensitive>) -> AppResult<(String, String)> {
+    data_window(&w)?;
+    let list_name = opt_name(spec.list_name.clone(), "list name")?;
+    let new_ctx = opt_name(spec.new_context_name.clone(), "context name")?;
+    let token = token.filter(|t| !t.is_empty());
+    if token.as_ref().is_some_and(|t| t.expose().len() > 1024 || t.expose().chars().any(char::is_control)) {
+        return Err(AppError::invalid("Invalid API token."));
+    }
+    st.mutate(move |s| {
+        if let Some(id) = &spec.id {
+            let (inv_id, old) = find_live(s, id).map(|(i, l)| (i.id.clone(), l.clone())).ok_or_else(|| AppError::NotFound("source".into()))?;
+            let mut new = live_from_spec(&spec, Some(&old));
+            if new.url != old.url {
+                new.cert_sha256 = spec.cert_sha256.as_deref().and_then(crate::net::parse_fingerprint).map(hex::encode).filter(|_| spec.cert_sha256 != old.cert_sha256);
+            }
+            crate::live::validate(&new).map_err(AppError::invalid)?;
+            // Another server, token id or trust: the stored token must not follow it.
+            if !old.same_secret_scope(&new) {
+                s.source_secrets.remove(id);
+            }
+            if let Some(t) = token {
+                s.source_secrets.insert(id.clone(), t);
+            }
+            let inv = s.inventories.iter_mut().find(|i| i.id == inv_id).ok_or_else(|| AppError::NotFound("inventory".into()))?;
+            if let Some(slot) = inv.live_sources.iter_mut().find(|l| &l.id == id) {
+                *slot = new;
+            }
+            return Ok((inv_id, id.clone()));
+        }
+        let src = live_from_spec(&spec, None);
+        crate::live::validate(&src).map_err(AppError::invalid)?;
+        let inventory_id = match &spec.inventory_id {
+            Some(inv_id) => {
+                s.inventories.iter().find(|i| &i.id == inv_id).ok_or_else(|| AppError::NotFound("inventory".into()))?;
+                inv_id.clone()
+            }
+            None => {
+                let context_id = match &spec.context_id {
+                    Some(cid) => s.context(cid).ok_or_else(|| AppError::NotFound("context".into()))?.id.clone(),
+                    None => {
+                        let name = new_ctx.unwrap_or_else(|| "Default".into());
+                        match s.contexts.iter().find(|c| c.name == name) {
+                            Some(c) => c.id.clone(),
+                            None => {
+                                let id = new_id();
+                                s.contexts.push(Context { id: id.clone(), name, allowed_providers: None });
+                                id
+                            }
+                        }
+                    }
+                };
+                let now = now_secs();
+                let id = new_id();
+                s.inventories.push(Inventory {
+                    id: id.clone(),
+                    context_id,
+                    name: list_name.unwrap_or_else(|| src.name.clone()),
+                    sources: vec![],
+                    created_at: now,
+                    updated_at: now,
+                    source_files: vec![],
+                    kept: vec![],
+                    live_sources: vec![],
+                });
+                id
+            }
+        };
+        let src_id = src.id.clone();
+        if let Some(t) = token {
+            s.source_secrets.insert(src_id.clone(), t);
+        }
+        if let Some(inv) = s.inventories.iter_mut().find(|i| i.id == inventory_id) {
+            inv.live_sources.push(src);
+        }
+        Ok((inventory_id, src_id))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn live_source_sync(w: WebviewWindow, st: S<'_>, inventory_id: String, source_id: String) -> AppResult<crate::sources::SyncReport> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    crate::sources::sync_live(&st, &inventory_id, &source_id).await
+}
+
+/// Stop syncing a server. Its hosts stay in the list (now "kept"); the token is deleted.
+#[tauri::command]
+pub async fn live_source_remove(w: WebviewWindow, st: S<'_>, inventory_id: String, source_id: String) -> AppResult<()> {
+    data_window(&w)?;
+    st.mutate(|s| {
+        let inv = s.inventories.iter_mut().find(|i| i.id == inventory_id).ok_or_else(|| AppError::NotFound("inventory".into()))?;
+        if let Some(pos) = inv.live_sources.iter().position(|l| l.id == source_id) {
+            let l = inv.live_sources.remove(pos);
+            let mut kept: std::collections::HashSet<String> = inv.kept.iter().cloned().collect();
+            for a in l.addresses {
+                if kept.insert(a.clone()) {
+                    inv.kept.push(a);
+                }
+            }
+        }
+        s.source_secrets.remove(&source_id);
         crate::sources::recompute_missing(s, &inventory_id);
         Ok(())
     })
@@ -1087,6 +1315,14 @@ pub struct ProviderInput {
     /// Bitwarden personal API key; `None`/empty keeps the stored value.
     client_id: Option<String>,
     client_secret: Option<String>,
+    /// 1Password account and vault.
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    vault: Option<String>,
+    /// Passbolt private key file.
+    #[serde(default)]
+    key_path: Option<String>,
 }
 
 fn yes() -> bool {
@@ -1109,6 +1345,9 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
         ca_cert_path: trim(input.ca_cert_path),
         use_system_ca: input.use_system_ca,
         remember_master_password: input.remember_master_password && input.kind == ProviderKind::Bitwarden,
+        account: input.account.as_deref().map(str::trim).filter(|s| !s.is_empty() && input.kind == ProviderKind::Onepassword).map(str::to_string),
+        vault: input.vault.as_deref().map(str::trim).filter(|s| !s.is_empty() && input.kind == ProviderKind::Onepassword).map(str::to_string),
+        key_path: trim(input.key_path).filter(|_| input.kind == ProviderKind::Passbolt),
     };
     inst_tmp.normalize();
     // Static validation through the connector itself.
@@ -1357,6 +1596,7 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
                         updated_at: now,
                         source_files: vec![],
                         kept: vec![],
+                        live_sources: vec![],
                     });
                     id
                 }

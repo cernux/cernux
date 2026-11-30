@@ -912,14 +912,14 @@ const HostTree = memo(function HostTree(props: {
 
 const HostRow = memo(function HostRow(props: { h: Host; badge: HostBadge; onClick: (h: Host) => void; onMenu: RowMenu }) {
   const { h } = props;
-  const name = h.label ?? h.entry_title ?? h.hostname;
+  const name = h.label ?? h.hostname ?? h.entry_title;
   const addr = `${h.address}${h.port !== 22 ? `:${h.port}` : ""}`;
   return (
     <div
       className="host"
       onClick={() => props.onClick(h)}
       onContextMenu={(e) => props.onMenu(e, { host: h })}
-      title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in the source file (review in Settings > Source files)" : ""}`}
+      title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in its source (review in Settings > Sources)" : ""}`}
     >
       <span className={`dot ${props.badge}`} />
       {name ? (

@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{oneshot, Mutex, RwLock};
 
 use crate::error::{AppError, AppResult};
-use crate::model::State;
+use crate::model::{LiveSource, State};
 use crate::providers::{self, CredentialProvider};
 use crate::ssh::connect::ConnectResponse;
 use crate::ssh::SessionManager;
@@ -610,6 +610,14 @@ fn merge_kept_secrets(cur: &State, new: &mut State) {
             new.profile_secrets.insert(p.id.clone(), sec.clone());
         }
     }
+    // Live source tokens: only for the same server, token id and trust settings.
+    let cur_sources: Vec<&LiveSource> = cur.inventories.iter().flat_map(|i| i.live_sources.iter()).collect();
+    for l in new.inventories.iter().flat_map(|i| i.live_sources.iter()) {
+        let same = cur_sources.iter().find(|c| c.id == l.id).is_some_and(|c| c.same_secret_scope(l));
+        if let (true, Some(tok)) = (same, cur.source_secrets.get(&l.id)) {
+            new.source_secrets.insert(l.id.clone(), tok.clone());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -661,6 +669,9 @@ mod tests {
                 ca_cert_path: None,
                 use_system_ca: true,
                 remember_master_password: false,
+                account: None,
+                vault: None,
+                key_path: None,
             });
             Ok(())
         })
@@ -698,6 +709,9 @@ mod tests {
             ca_cert_path: None,
             use_system_ca: true,
             remember_master_password: false,
+            account: None,
+            vault: None,
+            key_path: None,
         };
         let prof = |id: &str, addr: &str, auth: ProfileAuth| Profile {
             id: id.into(),

@@ -338,6 +338,9 @@ async fn ssh_it_key_passphrase_from_password_manager() {
                 ca_cert_path: None,
                 use_system_ca: true,
                 remember_master_password: false,
+                account: None,
+                vault: None,
+                key_path: None,
             });
             Ok(())
         })
@@ -395,6 +398,9 @@ async fn ssh_it_key_only_login_with_entry_password_for_sudo() {
                 ca_cert_path: None,
                 use_system_ca: true,
                 remember_master_password: false,
+                account: None,
+                vault: None,
+                key_path: None,
             });
             Ok(())
         })
@@ -438,6 +444,9 @@ async fn add_test_vault(h: &H) {
                 ca_cert_path: None,
                 use_system_ca: true,
                 remember_master_password: false,
+                account: None,
+                vault: None,
+                key_path: None,
             });
             Ok(())
         })

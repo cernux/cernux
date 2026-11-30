@@ -133,21 +133,20 @@ pub fn add_hosts(s: &mut State, context_id: &str, inventory_id: &str, addrs: &[S
     (added, present)
 }
 
-/// Flag hosts of an inventory that no synced source file (nor the kept list) contains.
-/// Inventories without source files never flag anything. Returns the number flagged.
+/// Flag hosts of an inventory that no synced source (file or server, nor the kept list) lists.
+/// Inventories without synced sources never flag anything. Returns the number flagged.
 pub fn recompute_missing(s: &mut State, inventory_id: &str) -> usize {
     let Some(inv) = s.inventories.iter().find(|i| i.id == inventory_id) else { return 0 };
-    if inv.source_files.is_empty() {
+    if !inv.has_synced_sources() {
         return 0;
     }
-    let present: std::collections::HashSet<String> =
-        inv.source_files.iter().flat_map(|f| f.addresses.iter().cloned()).chain(inv.kept.iter().cloned()).collect();
+    let present: std::collections::HashSet<String> = inv.listed_addresses().cloned().chain(inv.kept.iter().cloned()).collect();
     // A host belonging to several inventories is missing only if no inventory still lists it.
     let all_listed: std::collections::HashSet<String> = s
         .inventories
         .iter()
         .filter(|i| i.id != inventory_id)
-        .flat_map(|i| i.source_files.iter().flat_map(|f| f.addresses.iter().cloned()).chain(i.kept.iter().cloned()))
+        .flat_map(|i| i.listed_addresses().cloned().chain(i.kept.iter().cloned()))
         .collect();
     let mut n = 0;
     for h in s.hosts.iter_mut().filter(|h| h.inventory_ids.iter().any(|i| i == inventory_id)) {
@@ -224,6 +223,93 @@ pub async fn sync_source(app: &AppState, inventory_id: &str, source_id: &str) ->
     .await
 }
 
+/// Add the hosts a live source lists and give them its names. A name the user never changed (no
+/// name yet, or the one this source gave last time) follows the source.
+pub fn add_named_hosts(s: &mut State, context_id: &str, inventory_id: &str, hosts: &[(String, String)], previous: &std::collections::BTreeMap<String, String>) -> usize {
+    let addrs: Vec<String> = hosts.iter().map(|(a, _)| a.clone()).collect();
+    let (added, _) = add_hosts(s, context_id, inventory_id, &addrs);
+    let names: std::collections::HashMap<&str, &str> = hosts.iter().map(|(a, n)| (a.as_str(), n.as_str())).collect();
+    for h in s.hosts.iter_mut().filter(|h| h.context_id == context_id && h.inventory_ids.iter().any(|i| i == inventory_id)) {
+        let Some(name) = names.get(h.address.as_str()).filter(|n| !n.is_empty()) else { continue };
+        let ours = h.hostname.is_none() || h.hostname.as_deref() == previous.get(&h.address).map(String::as_str);
+        if ours {
+            h.hostname = Some((*name).to_string());
+        }
+    }
+    added
+}
+
+/// Ask a live source (Zabbix, Proxmox VE) for its hosts and update its list.
+pub async fn sync_live(app: &AppState, inventory_id: &str, source_id: &str) -> AppResult<SyncReport> {
+    let (src, token, inv_name) = app
+        .read(|s| -> AppResult<_> {
+            let inv = s.inventories.iter().find(|i| i.id == inventory_id).ok_or_else(|| AppError::NotFound("inventory".into()))?;
+            let src = inv.live_sources.iter().find(|l| l.id == source_id).ok_or_else(|| AppError::NotFound("source".into()))?;
+            Ok((src.clone(), s.source_secrets.get(source_id).cloned(), inv.name.clone()))
+        })
+        .await??;
+    let res = match &token {
+        Some(t) => crate::live::fetch(&src, t.expose()).await.map_err(|e| e.to_string()),
+        None => Err("The API token is missing: edit the source and enter it.".to_string()),
+    };
+    drop(token);
+    let inv_id = inventory_id.to_string();
+    let src_id = source_id.to_string();
+    app.mutate(move |s| {
+        let ctx = s.inventories.iter().find(|i| i.id == inv_id).map(|i| i.context_id.clone()).ok_or_else(|| AppError::NotFound("inventory".into()))?;
+        let report = |added, missing, ip_count, error| SyncReport { inventory_id: inv_id.clone(), inventory_name: inv_name.clone(), file_name: src.name.clone(), added, missing, ip_count, error };
+        // Edited meanwhile (another server, token or trust): this answer no longer applies.
+        let current = s.inventories.iter().find(|i| i.id == inv_id).and_then(|i| i.live_sources.iter().find(|l| l.id == src_id)).cloned();
+        let Some(current) = current.filter(|c| c.same_secret_scope(&src) && c.filter == src.filter) else {
+            return Ok(report(0, 0, 0, Some("The source was changed during the sync; sync it again.".into())));
+        };
+        match res {
+            Err(e) => {
+                if let Some(l) = s.inventories.iter_mut().find(|i| i.id == inv_id).and_then(|i| i.live_sources.iter_mut().find(|l| l.id == src_id)) {
+                    l.error = Some(e.clone());
+                }
+                // An unreachable server never removes hosts.
+                Ok(report(0, 0, 0, Some(e)))
+            }
+            Ok(f) => {
+                let added = add_named_hosts(s, &ctx, &inv_id, &f.hosts, &current.names);
+                let ip_count = f.hosts.len();
+                if let Some(inv) = s.inventories.iter_mut().find(|i| i.id == inv_id) {
+                    if let Some(l) = inv.live_sources.iter_mut().find(|l| l.id == src_id) {
+                        l.addresses = f.hosts.iter().map(|(a, _)| a.clone()).collect();
+                        l.names = f.hosts.into_iter().filter(|(_, n)| !n.is_empty()).collect();
+                        l.ip_count = ip_count;
+                        l.skipped = f.skipped;
+                        l.last_sync = now_secs();
+                        l.error = None;
+                    }
+                    inv.updated_at = now_secs();
+                }
+                let missing = recompute_missing(s, &inv_id);
+                Ok(report(added, missing, ip_count, None))
+            }
+        }
+    })
+    .await
+}
+
+/// Live sources due for an automatic sync: (inventory, source, previous error).
+fn live_due(s: &State, now: u64, attempts: &std::collections::HashMap<String, u64>) -> Vec<(String, String, Option<String>)> {
+    let mut v = Vec::new();
+    for inv in &s.inventories {
+        for l in inv.live_sources.iter().filter(|l| l.sync_minutes > 0) {
+            let every = u64::from(l.sync_minutes) * 60;
+            // After a failure, wait at least the interval (and 5 minutes) before trying again.
+            let last = attempts.get(&l.id).copied().unwrap_or(0).max(l.last_sync);
+            let wait = if l.error.is_some() { every.max(300) } else { every };
+            if now >= last + wait {
+                v.push((inv.id.clone(), l.id.clone(), l.error.clone()));
+            }
+        }
+    }
+    v
+}
+
 /// A file whose last sync failed is retried when it changes, or at most this often (transient
 /// errors such as a share that was offline), instead of on every poll.
 const ERROR_RETRY: Duration = Duration::from_secs(300);
@@ -236,10 +322,42 @@ pub fn spawn_watcher(app: Arc<AppState>) {
         // Per source id: (stamp, size) seen at the last failed attempt and when it was made.
         let mut failed: std::collections::HashMap<String, (Option<(u64, u64)>, std::time::Instant)> = std::collections::HashMap::new();
         let stat_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Live sources: last automatic attempt per source (this run only), and whether a sync is
+        // running (they can take a while; one at a time, never blocking the file checks).
+        let live_attempts: Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>> = Arc::default();
+        let live_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
             if !app.is_unlocked() {
                 continue;
+            }
+            if !live_busy.load(std::sync::atomic::Ordering::SeqCst) {
+                let attempts = live_attempts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Ok(due) = app.read(move |s| live_due(s, now_secs(), &attempts)).await {
+                    if !due.is_empty() {
+                        live_busy.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let (app2, busy, attempts) = (app.clone(), live_busy.clone(), live_attempts.clone());
+                        tauri::async_runtime::spawn(async move {
+                            let mut reports = Vec::new();
+                            for (inv, src, prev_error) in due {
+                                if !app2.is_unlocked() {
+                                    break;
+                                }
+                                attempts.lock().unwrap_or_else(|e| e.into_inner()).insert(src.clone(), now_secs());
+                                if let Ok(r) = sync_live(&app2, &inv, &src).await {
+                                    // Tell the user about news and new problems, not every quiet sync.
+                                    let news = r.added > 0 || r.missing > 0;
+                                    let new_error = r.error.is_some() && r.error != prev_error;
+                                    if news || new_error {
+                                        reports.push(r);
+                                    }
+                                }
+                            }
+                            publish_reports(&app2, reports);
+                            busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                        });
+                    }
+                }
             }
             let Ok(list) = app
                 .read(|s| {
@@ -300,20 +418,26 @@ pub fn spawn_watcher(app: Arc<AppState>) {
                     reports.push(r);
                 }
             }
-            if !reports.is_empty() {
-                {
-                    let mut pending = app.sync_reports.lock().unwrap_or_else(|e| e.into_inner());
-                    pending.extend(reports);
-                    let excess = pending.len().saturating_sub(200);
-                    pending.drain(..excess);
-                }
-                if let Some(h) = app.app.get() {
-                    // No payload: the main window fetches the reports (sources_reports_take).
-                    let _ = h.emit_to("main", "sources-synced", ());
-                }
-            }
+            publish_reports(&app, reports);
         }
     });
+}
+
+/// Queue sync reports for the main window and tell it to fetch them.
+fn publish_reports(app: &AppState, reports: Vec<SyncReport>) {
+    if reports.is_empty() {
+        return;
+    }
+    {
+        let mut pending = app.sync_reports.lock().unwrap_or_else(|e| e.into_inner());
+        pending.extend(reports);
+        let excess = pending.len().saturating_sub(200);
+        pending.drain(..excess);
+    }
+    if let Some(h) = app.app.get() {
+        // No payload: the main window fetches the reports (sources_reports_take).
+        let _ = h.emit_to("main", "sources-synced", ());
+    }
 }
 
 #[cfg(test)]
@@ -345,6 +469,7 @@ mod tests {
                 })
                 .collect(),
             kept: kept.into_iter().map(String::from).collect(),
+            live_sources: vec![],
         });
         let addrs: Vec<String> = hosts.into_iter().map(String::from).collect();
         add_hosts(&mut s, "c", "i", &addrs);
@@ -357,6 +482,53 @@ mod tests {
         assert_eq!(recompute_missing(&mut s, "i"), 1);
         let missing: Vec<_> = s.hosts.iter().filter(|h| h.missing).map(|h| h.address.as_str()).collect();
         assert_eq!(missing, vec!["10.0.0.3"]);
+    }
+
+    #[test]
+    fn live_source_names_and_missing() {
+        let mut s = state_with(vec![], vec![], vec![]);
+        s.inventories[0].live_sources.push(LiveSource {
+            id: "z".into(),
+            kind: LiveSourceKind::Zabbix,
+            name: "Zabbix".into(),
+            url: "https://zbx.example.test".into(),
+            token_id: None,
+            filter: vec![],
+            ca_cert_path: None,
+            cert_sha256: None,
+            sync_minutes: 30,
+            addresses: vec![],
+            names: Default::default(),
+            last_sync: 0,
+            error: None,
+            ip_count: 0,
+            skipped: 0,
+            has_token: false,
+        });
+        let first = vec![("10.0.0.1".to_string(), "web01".to_string()), ("10.0.0.2".to_string(), "db01".to_string())];
+        assert_eq!(add_named_hosts(&mut s, "c", "i", &first, &Default::default()), 2);
+        s.inventories[0].live_sources[0].addresses = vec!["10.0.0.1".into(), "10.0.0.2".into()];
+        let prev: std::collections::BTreeMap<String, String> = first.iter().cloned().collect();
+        // The user renamed db01; the source renames web01 and drops db01.
+        s.hosts.iter_mut().find(|h| h.address == "10.0.0.2").unwrap().hostname = Some("my db".into());
+        let second = vec![("10.0.0.1".to_string(), "web01-new".to_string())];
+        assert_eq!(add_named_hosts(&mut s, "c", "i", &second, &prev), 0);
+        s.inventories[0].live_sources[0].addresses = vec!["10.0.0.1".into()];
+        assert_eq!(recompute_missing(&mut s, "i"), 1);
+        let h1 = s.hosts.iter().find(|h| h.address == "10.0.0.1").unwrap();
+        let h2 = s.hosts.iter().find(|h| h.address == "10.0.0.2").unwrap();
+        assert_eq!((h1.hostname.as_deref(), h1.missing), (Some("web01-new"), false));
+        assert_eq!((h2.hostname.as_deref(), h2.missing), (Some("my db"), true));
+        // Due: never synced -> now; synced a minute ago -> not yet; failed -> wait >= 5 min.
+        let mut attempts = std::collections::HashMap::new();
+        assert_eq!(live_due(&s, 10_000, &attempts).len(), 1);
+        s.inventories[0].live_sources[0].last_sync = 10_000 - 60;
+        assert!(live_due(&s, 10_000, &attempts).is_empty());
+        s.inventories[0].live_sources[0].sync_minutes = 1;
+        s.inventories[0].live_sources[0].error = Some("down".into());
+        attempts.insert("z".to_string(), 10_000 - 120);
+        assert!(live_due(&s, 10_000, &attempts).is_empty());
+        assert_eq!(live_due(&s, 10_000 + 300, &attempts).len(), 1);
     }
 
     #[test]

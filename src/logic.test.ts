@@ -70,7 +70,7 @@ describe("passwordStrength", () => {
 describe("filterHosts", () => {
   it("matches ip, hostname and inventory name", () => {
     const hosts = [host({ id: "a", address: "10.0.0.11" }), host({ id: "b", address: "192.0.2.5", hostname: "db01" })];
-    const inv = [{ id: "i1", context_id: "c", name: "Cliente-A", sources: [], created_at: 0, updated_at: 0, source_files: [] }];
+    const inv = [{ id: "i1", context_id: "c", name: "Cliente-A", sources: [], created_at: 0, updated_at: 0, source_files: [], live_sources: [] }];
     expect(filterHosts(hosts, inv, "0.0.11").map((h) => h.id)).toEqual(["a"]);
     expect(filterHosts(hosts, inv, "DB01").map((h) => h.id)).toEqual(["b"]);
     expect(filterHosts(hosts, inv, "cliente-a").length).toBe(2);
