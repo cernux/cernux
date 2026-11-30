@@ -1,9 +1,10 @@
-# Implementation plan and status
+# Plan and status
 
-Starting point: the repository contained only `SSH_CLIENT_SPEC.md` (no existing code), so there
-was nothing to preserve or migrate.
+Where Cernux stands against its original specification (`SSH_CLIENT_SPEC.md`, in Portuguese),
+phase by phase. The project started from that document alone, with no earlier code.
 
-Legend: ✅ done and tested · 🧪 implemented, tested with mocks only · ⏳ pending · — out of scope
+Legend: ✅ done and tested for real · 🧪 done, tested against a simulation only · ⏳ not started ·
+— out of scope
 
 ## Phase 0 — Discovery and decisions ✅
 
@@ -29,18 +30,31 @@ Legend: ✅ done and tested · 🧪 implemented, tested with mocks only · ⏳ p
 | On-demand credential resolution algorithm (§4.1), scope per context, skip/cancel, incomplete flags, associations kept | ✅ | backend logic + `autoPick` tests (A09–A11, A18–A20) |
 | KeePassXC connector | ✅ real KeePassXC 2.7.4 on Linux (demo recorder) · mock server over a real socket | `keepass.rs` tests (A12, A13 behaviour), `tests/demo/` |
 | KeePass 2 (KeePassNatMsg) connector | 🧪 experimental | same protocol tests |
-| Bitwarden/Vaultwarden connector (API key + external master password) | 🧪 fake `bw` CLI | `bitwarden.rs` tests (A14–A17, A30) |
+| Bitwarden/Vaultwarden connector (API key + external master password) | ✅ Vaultwarden on Windows (daily use) · fake `bw` CLI in the tests | `bitwarden.rs` tests (A14–A17, A30) |
 | Multi-instance providers | ✅ | — |
 | Builds: Linux (deb/rpm/AppImage), Windows (NSIS, cross-compiled), macOS (CI only) | see `docs/BUILDING.md` | — |
 
-## Phase 2 — Additional managers ⏳
-1Password (`op` CLI with desktop integration), Passbolt — not started (not implemented, not simulated).
+## Phase 2 — More password managers ✅ (0.2)
+
+| Item | Status | Tests |
+|---|---|---|
+| 1Password (`op` CLI with the desktop app integration) | 🧪 | `onepassword.rs` (fake `op`: approval, search, resolve, sign-out, no secret in argv) |
+| Passbolt (`passbolt` CLI, passphrase on stdin, private config) | 🧪 · MFA not supported yet | `passbolt.rs` (fake CLI) |
+
+## Host sources beyond files (0.2, owner request, D38)
+
+| Item | Status | Tests |
+|---|---|---|
+| HTTPS client: OS store, CA file, confirmed certificate (fingerprint) | ✅ | `net.rs` (local TLS server: untrusted, pinned, changed, CA, limits) |
+| Zabbix (6.0+) | ✅ real 7.0 and 6.0 | `scripts/test-sources-integration.sh`, `zabbix.rs` |
+| Proxmox VE (VMs + containers) | 🧪 | `proxmox.rs` (simulated API), GUI step "Settings > Sources: Proxmox VE" |
 
 ## Phase 3 — Cloud/enterprise ⏳
 HashiCorp Vault, Azure Key Vault, AWS Secrets Manager — not started.
 
 ## Phase 4 — Optional evolution —
-SSH certificates/OTP via Vault, encrypted export. RDP/VNC/mass execution remain out of scope. (A simple SFTP window was added at the owner's request, D22.)
+SSH certificates/OTP via Vault. RDP/VNC/mass execution remain out of scope. (Added on the way at
+the owner's request: a simple SFTP window, D22, and an encrypted backup, D23.)
 
 ## Acceptance criteria status (spec §11)
 
@@ -69,4 +83,4 @@ SSH certificates/OTP via Vault, encrypted export. RDP/VNC/mass execution remain 
 | A30 | 🧪 | isolated `BITWARDENCLI_APPDATA_DIR`; fake CLI test asserts no secrets in argv |
 | A31 | — | phase 3 |
 | A32 | ✅ | `destroy_removes_vault`, reset flow |
-| A33 | ✅ by design | no network except SSH/providers |
+| A33 | ✅ by design | no network except SSH, password managers and the Zabbix / Proxmox VE servers you add |

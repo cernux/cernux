@@ -1,6 +1,7 @@
 # Contributing
 
-Thanks for helping! Please read `SSH_CLIENT_SPEC.md`, `DECISIONS.md` and `SECURITY.md` first.
+Thanks for wanting to help! Please read `DECISIONS.md` and `SECURITY.md` first (and, if you read
+Portuguese, the original specification in `SSH_CLIENT_SPEC.md`).
 
 ## What we accept (for now)
 * **Issues** (bugs, ideas, questions) and discussion of proposals are very welcome.
@@ -26,6 +27,8 @@ Thanks for helping! Please read `SSH_CLIENT_SPEC.md`, `DECISIONS.md` and `SECURI
 npm ci
 npm run typecheck && npm test
 (cd src-tauri && cargo test --lib)
-bash scripts/test-ssh-integration.sh   # requires docker
+bash scripts/test-ssh-integration.sh       # real SSH server, requires docker
+bash scripts/test-sources-integration.sh   # real Zabbix servers, requires docker
+bash scripts/test-e2e.sh                   # the GUI tests, requires docker and a release build
 ```
 CI runs on Linux, Windows and macOS for every push and pull request. Add tests for new behaviour.

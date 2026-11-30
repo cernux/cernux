@@ -1,4 +1,8 @@
-# Threat model (v0.1)
+# Threat model (0.2)
+
+What Cernux has to protect, from whom, and how. This is the detailed, technical version; the
+short one is in [SECURITY.md](../SECURITY.md). "Residual risk" is what remains even with the
+mitigation, said plainly.
 
 ## Assets
 
@@ -7,6 +11,9 @@
 | SSH / sudo passwords | Password managers; in Cernux memory only during a connection |
 | Password-manager master passwords | Typed by the user, passed once to the provider (bw) and wiped; never stored |
 | Bitwarden personal API key | Encrypted vault; child-process environment during `bw login` |
+| Zabbix / Proxmox VE API tokens (read-only) | Encrypted vault; memory during a sync; the `Authorization` header to the configured server only |
+| Passbolt passphrase | Typed by the user; memory only until lock; the `passbolt` child's standard input |
+| 1Password authorization | Held by the 1Password app and the `op` session; Cernux stores nothing |
 | `BW_SESSION` | Cernux memory; child-process environment during `bw` calls |
 | KeePass association (id + public id key) | Encrypted vault |
 | Inventories, IPs, references, known host keys | Encrypted vault |
@@ -17,9 +24,11 @@
 
 1. **User ↔ WebView UI**: the UI is treated as less trusted than the backend.
 2. **WebView ↔ Rust backend (IPC)**: strict command allow-list, lock check, window check.
-3. **Backend ↔ password managers**: local socket/pipe (KeePass), child process (`bw`).
+3. **Backend ↔ password managers**: local socket/pipe (KeePass), child processes (`bw`, `op`,
+   `passbolt`).
 4. **Backend ↔ SSH server** (network, potentially hostile).
-5. **Imported files** (untrusted data).
+5. **Backend ↔ Zabbix / Proxmox VE** (network; HTTPS; the answers are untrusted data).
+6. **Imported files** (untrusted data).
 
 ## Threats and mitigations (STRIDE-style)
 
@@ -52,7 +61,11 @@
 | Secrets crossing to the UI | Backend returns metadata only; candidate lists exclude secrets | Prompts typed in the UI transit the WebView once |
 | Lock bypass via another window | Every command checks lock + window label; detached windows closed on lock | — |
 | Running two instances concurrently | Single-instance plugin | — |
-| Supply chain | Lockfiles, pinned versions, CI audit, SBOM, checksums | Upstream compromise |
+| MITM on Zabbix / Proxmox VE (D38) | HTTPS only (plain http only to a real loopback address); OS trust store, a user-selected CA file, or the exact server certificate the user confirmed after comparing its SHA-256 fingerprint (shown only after a failed verification); a changed certificate is refused with an explicit warning; even a confirmed certificate must sign the handshake; redirects never followed | A user confirming a fingerprint without comparing it (same as SSH TOFU) |
+| API token reaching another server | Stored encrypted; sent only in the `Authorization` header (Proxmox) / header or request body (Zabbix < 6.4) of the configured server; dropped when the address, token id, CA file or confirmed certificate changes, and by a restore without credentials; never sent to the UI (only "a token is stored") | Memory-reading malware while unlocked |
+| Malicious API answers (Zabbix / Proxmox) | Parsed as data; addresses validated like imported ones (no options, no shell, loopback/link-local dropped); names are display text only; at most 10 000 hosts per source and 32 MiB per answer; 10 s connect / 60 s request timeouts; a failing source retried at most every 5 minutes; hosts no longer listed are only flagged, never deleted | A compromised source can add fake hosts to a list (you still choose credentials and confirm their server keys) |
+| `op` / `passbolt` secrets (D39) | No shell; clean environment; private working folder (deleted on lock) and private CLI configuration, so the user's own setup is never read or changed; the Passbolt passphrase on standard input only; no secret on the command line (tests record argv and check); search returns metadata only, the password is read only for the chosen entry; one `op` command at a time | 1Password: the approval granted in the 1Password app lasts as long as the app keeps it. Passbolt: same-user processes could read the child's standard input pipe while it runs |
+| Supply chain | Lockfiles, pinned versions, CI audit, SBOM, checksums; new crate versions proposed only after a week | Upstream compromise |
 
 ## Out of scope
 

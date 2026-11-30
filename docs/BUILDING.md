@@ -13,6 +13,7 @@ npm run tauri dev          # development
 npm test                   # frontend unit tests
 (cd src-tauri && cargo test --lib)          # backend unit tests
 bash scripts/test-ssh-integration.sh        # real SSH tests (needs docker)
+bash scripts/test-sources-integration.sh    # real Zabbix 7.0 and 6.0 servers (needs docker)
 npm run tauri build        # installers for the current OS
 ```
 
@@ -74,20 +75,35 @@ and requirements; see `docs/LIMITATIONS.md`). Never ask users to disable OS secu
 Verify a download:
 ```sh
 sha256sum -c SHA256SUMS.txt --ignore-missing
-gh attestation verify <file> --repo <owner>/<repo>
+gh attestation verify <file> --repo cernux/cernux
 ```
 
 ## Automated GUI tests (Linux)
 `scripts/test-e2e.sh` drives the real app through `tauri-driver` + WebKitWebDriver (W3C
 WebDriver; `tests/e2e/run.mjs`, no npm dependencies) under Xvfb, against the disposable OpenSSH
-container: create the vault, add a manual connection, host-key prompt, password login, shell
-command, "Recent", terminal search (Ctrl+Shift+F), numbered tabs and Ctrl+PageUp/PageDown, font
-size, in-app confirmation on remove (Cancel keeps it), lock/unlock. Elements are found by
-selectors and text, not screen coordinates. Requires the release binary
+container: 30 steps, from creating the vault and connecting (server key, password, sudo) to
+tabs and detached windows, SFTP, fonts, backups, a simulated Proxmox VE source with a self-signed
+certificate (`tests/e2e/mock-proxmox.mjs`), lock/unlock and restarts. Elements are found by
+selectors and text, not screen coordinates. The tests make no assumption about the home folder
+(CI starts with an empty one) and use a 1280x800 virtual screen. Requires the release binary
 (`scripts/build-in-docker.sh linux`, or `npx tauri build --no-bundle`) and `tauri-driver`
 (`cargo install tauri-driver --locked --version 2.1.0` in the build container). CI runs the same tests (job
 `gui-e2e`). Native file dialogs (import picker, backup save/open) and dropping files from the
 system cannot be driven by WebDriver and remain manual checks.
+
+## Integration tests of the host sources
+`scripts/test-sources-integration.sh` starts real Zabbix servers (7.0 LTS and 6.0 LTS: database,
+server and web interface, official images pinned by digest) in containers that share one private
+network with no outside access, fills them with fictitious hosts through the API
+(`tests/sources/zabbix-provision.mjs`), and runs `zabbix_it` against them over HTTPS with a
+self-signed certificate. `ZBX_VERSIONS=7.0` runs a single version.
+
+## Demo video and website screenshots
+`scripts/record-demo.sh` records the demo shown on the website and in the README: two disposable
+containers (fictitious SSH servers on 10.20.0.x, and the app with a real KeePassXC and a demo
+database) drive Cernux like a person would and record each scene with ffmpeg
+(`tests/demo/`). `DEMO_MODE=setup` only takes screenshots, to check the flow. Outputs go to
+`.cache/demo-out/` (clips, `final/cernux-demo.mp4`, `final/cernux-demo.gif`, screenshots).
 
 ## Third-party notices
 `scripts/gen-third-party-notices.sh` writes `public/licenses/THIRD-PARTY.txt` (licences of every
@@ -95,7 +111,7 @@ crate and npm package compiled into the app, shown in Settings → About). Re-ru
 dependency change; CI and the release build fail when it is stale. Never edit the file by hand.
 
 ## Manual GUI smoke test (Linux)
-Performed for v0.1.0 in a clean `debian:bookworm-slim` container with Xvfb and `xdotool`:
+Performed once for v0.1.0 (the automated GUI tests now cover the same ground) in a clean `debian:bookworm-slim` container with Xvfb and `xdotool`:
 install the `.deb` → create master password → import pasted inventory (3 hosts, 3 special
 candidates, embedded password ignored) → manual connection to the disposable OpenSSH container →
 host-key prompt (fingerprint matched `ssh-keygen -lf` on the server) → password → `sudo -i`
