@@ -50,7 +50,7 @@ aes = "0.9"
 des = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 # digest 0.10 generation: still in the tree through wry (sha2 0.10).
-md-5 = "0.10"
+md-5 = "0.11"
 # Read legacy encrypted PKCS#8 keys (PBKDF2-HMAC-SHA1, DES-EDE3-CBC) - decryption of existing
 # keys only. Cargo feature unification enables this in the PKCS#8 path used by russh.
 pkcs5 = { version = "0.8", features = ["3des", "sha1-insecure"] }
