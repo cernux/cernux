@@ -18,7 +18,7 @@ click one → choose the credential found in **KeePassXC**, **KeePass 2** (KeePa
 Cernux remembers *where* it found a credential, never the server password.
 
 * Desktop app for **Linux, Windows** (macOS builds via CI, not yet verified)
-* Free and open source (Apache-2.0); no account, no telemetry, no cloud, local-first
+* Free and open source (GPL-3.0-or-later); no account, no telemetry, no cloud, local-first
 * Own master password, required at every start; local data encrypted with Argon2id +
   XChaCha20-Poly1305
 * Host-key verification before any credential is sent; changed keys block the connection
@@ -27,12 +27,12 @@ Cernux remembers *where* it found a credential, never the server password.
   window, main window = sidebar); window positions remembered; 12 colour themes; 5 bundled terminal fonts
 * Logo and app icon (window, taskbar, tray, Dock) in the colours of the chosen theme
 
-> ⚠️ **Status: v0.1.0 alpha.** Not security-audited. The password-manager connectors were tested
+> ⚠️ **Status: alpha (0.1.x).** Not security-audited. The password-manager connectors were tested
 > against protocol mocks only. Read [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) first.
 
 ## Quick start
-1. Install from the GitHub Releases page (verify `SHA256SUMS.txt`), or build from source
-   (`docs/BUILDING.md`).
+1. Install from the [Releases page](https://github.com/cernux/cernux/releases) (verify
+   `SHA256SUMS.txt`), or build from source (`docs/BUILDING.md`).
 2. First start: create Cernux's **own** master password (not your KeePass/Bitwarden one).
    Coming from SSH Client? Your data is copied on the first start: unlock with the same master
    password, then uninstall SSH Client.
@@ -67,4 +67,17 @@ Tip: in KeePassXC put `ssh://<ip>` in the entry URL.
 `Ctrl+Shift+C` copy selection · `Ctrl+Shift+V` paste · right-click a host for more actions.
 
 ## Licence
-Apache-2.0. Not affiliated with KeePass, KeePassXC, Bitwarden or Vaultwarden.
+Copyright (C) 2026 Andre Guerra.
+
+Cernux is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. It is distributed in the hope that it will be
+useful, but **without any warranty**; see [`LICENSE`](LICENSE).
+
+Other licensing terms (for example, to include Cernux in a closed-source product) can be agreed
+with the copyright holder.
+
+The licence does not cover the name "Cernux" or its logo (`brand/`): modified versions
+distributed by others must use a different name and logo.
+
+Not affiliated with KeePass, KeePassXC, Bitwarden or Vaultwarden.

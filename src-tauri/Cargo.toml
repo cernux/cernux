@@ -1,9 +1,9 @@
 [package]
 name = "cernux"
-version = "0.1.40"
+version = "0.1.41"
 description = "Cernux - where hosts meet credentials. Open-source SSH client that discovers hosts from text files and retrieves credentials from your existing password managers"
 authors = ["Cernux contributors"]
-license = "Apache-2.0"
+license = "GPL-3.0-or-later"
 edition = "2021"
 rust-version = "1.90"
 

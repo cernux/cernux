@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "cernux"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "aes",
  "argon2",

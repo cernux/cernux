@@ -928,10 +928,15 @@ function About(props: { version: string }) {
         In the logo, the left antler stands for your host sources and inventories, the right one for your password managers; they meet in
         the head, the app.
       </p>
-      <p className="small">Open source (Apache-2.0), local-first: no telemetry, no online account, no cloud.</p>
+      <p className="small">Free and open source, local-first: no telemetry, no online account, no cloud.</p>
       <p className="small muted">
         Your passwords stay in your password managers; {BRAND.name} keeps references to their entries, and only the passwords you choose
         to save in it (encrypted with your master password).
+      </p>
+      <p className="small">
+        Copyright (C) 2026 Andre Guerra. {BRAND.name} is free software: you can redistribute it and/or modify it under the terms of the GNU
+        General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+        later version. It comes with <b>absolutely no warranty</b>. Source code: github.com/cernux/cernux
       </p>
       <Licences />
     </div>
@@ -955,6 +960,7 @@ function Licences() {
   return (
     <>
       <div className="actions">
+        <button onClick={() => show("GPL-3.0.txt")}>Licence (GPL-3.0)</button>
         <button onClick={() => show("THIRD-PARTY.txt")}>Third-party licences</button>
         <button onClick={() => show("fonts.txt")}>Font licences</button>
         {text !== null && <button onClick={() => setText(null)}>Hide</button>}
