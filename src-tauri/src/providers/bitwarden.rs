@@ -82,7 +82,8 @@ struct BwOut {
 pub fn cleanup_runtime(root: &std::path::Path) {
     if let Ok(rd) = std::fs::read_dir(root) {
         for e in rd.flatten() {
-            if e.file_name().to_string_lossy().starts_with("bw-") {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("bw-") || n.starts_with("op-") || n.starts_with("pb-") {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
@@ -211,7 +212,7 @@ fn node_version_key(p: &std::path::Path) -> (u32, u32, u32) {
 
 /// End a process and its children (Windows: bw.cmd -> cmd.exe -> node).
 #[cfg(windows)]
-fn kill_tree(pid: u32) {
+pub(super) fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
     let exe = std::env::var_os("SystemRoot")
         .map(|r| std::path::PathBuf::from(r).join("System32").join("taskkill.exe"))
@@ -916,6 +917,9 @@ esac
             ca_cert_path: Some(dir.join("ca.pem").to_string_lossy().into()),
             use_system_ca: true,
             remember_master_password: false,
+            account: None,
+            vault: None,
+            key_path: None,
         };
         BitwardenProvider::new(
             &inst,
@@ -997,6 +1001,9 @@ esac
                 ca_cert_path: None,
                 use_system_ca: false,
                 remember_master_password: remember,
+                account: None,
+                vault: None,
+                key_path: None,
             };
             BitwardenProvider::new(
                 &inst,

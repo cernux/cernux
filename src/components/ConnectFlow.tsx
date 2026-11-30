@@ -333,6 +333,11 @@ export default function ConnectFlow(props: {
         const out = await api.providerAuthenticate(r.provider_id, pw);
         if (over()) return;
         if (out.state !== "READY") props.toast("error", out.message ?? "Unlock failed.");
+      } else if (r.action === "sign_in") {
+        props.toast("info", `Approve Cernux in the ${r.provider_name} app.`);
+        const out = await api.providerAuthenticate(r.provider_id, null);
+        if (over()) return;
+        props.toast(out.state === "READY" ? "ok" : "error", out.message ?? out.state);
       } else if (r.action === "pair") {
         props.toast("info", `Approve the pairing request in ${r.provider_name} and give it a name.`);
         const out = await api.providerAuthenticate(r.provider_id, null);
@@ -434,13 +439,18 @@ export default function ConnectFlow(props: {
                       <SecretInput
                         value={unlockPw[r.provider_id] ?? ""}
                         onChange={(v) => setUnlockPw((m) => ({ ...m, [r.provider_id]: v }))}
-                        placeholder={`${r.provider_name} master password`}
+                        placeholder={r.message?.includes("passphrase") ? `${r.provider_name} passphrase` : `${r.provider_name} master password`}
                         onEnter={() => providerAction(r)}
                       />
                       <button disabled={busyProvider === r.provider_id} onClick={() => providerAction(r)}>
                         Unlock
                       </button>
                     </>
+                  )}
+                  {r.action === "sign_in" && (
+                    <button disabled={busyProvider === r.provider_id} onClick={() => providerAction(r)}>
+                      {busyProvider === r.provider_id ? "Waiting for approval…" : "Sign in"}
+                    </button>
                   )}
                   {r.action === "pair" && (
                     <button disabled={busyProvider === r.provider_id} onClick={() => providerAction(r)}>

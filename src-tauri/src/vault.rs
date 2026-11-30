@@ -403,6 +403,7 @@ pub fn export_backup(state: &State, password: &str, include_secrets: bool, param
     if !include_secrets {
         copy.provider_secrets.clear();
         copy.profile_secrets.clear();
+        copy.source_secrets.clear();
     }
     let pt = to_json_zeroizing(&copy, 0)?;
     drop(copy);

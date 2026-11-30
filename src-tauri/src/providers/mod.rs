@@ -5,7 +5,10 @@
 //! SSH layer and never serialized to the frontend, logs or events.
 
 pub mod bitwarden;
+pub mod cli;
 pub mod keepass;
+pub mod onepassword;
+pub mod passbolt;
 
 use std::sync::Arc;
 
@@ -42,6 +45,8 @@ pub enum ProviderAction {
     OpenExternalApp,
     /// Fix configuration in Settings.
     Configure,
+    /// Sign in through the external app (1Password shows its own approval prompt).
+    SignIn,
     Retry,
 }
 
@@ -191,5 +196,7 @@ pub fn build(
             p.set_stored_master(master);
             Arc::new(p)
         }
+        ProviderKind::Onepassword => Arc::new(onepassword::OnePasswordProvider::new(inst, runtime_dir.join(format!("op-{}", inst.id)))),
+        ProviderKind::Passbolt => Arc::new(passbolt::PassboltProvider::new(inst, runtime_dir.join(format!("pb-{}", inst.id)))),
     }
 }

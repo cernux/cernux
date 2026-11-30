@@ -8,6 +8,8 @@ import type {
   DialogInit,
   ImportReport,
   SyncReport,
+  LiveSourceSpec,
+  LiveTestResult,
   BackupSummary,
   PasswordCandidate,
   SftpListing,
@@ -87,6 +89,10 @@ export const api = {
   ) => invoke<ImportReport>("inventory_import_path", { path, meta: { file_name: "", ...meta } }),
   sourceSync: (inventoryId: string, sourceId: string) => invoke<SyncReport>("source_sync", { inventoryId, sourceId }),
   sourceRemove: (inventoryId: string, sourceId: string) => invoke<void>("source_remove", { inventoryId, sourceId }),
+  liveSourceTest: (spec: LiveSourceSpec, token: string | null) => invoke<LiveTestResult>("live_source_test", { spec, token }),
+  liveSourceSave: (spec: LiveSourceSpec, token: string | null) => invoke<[string, string]>("live_source_save", { spec, token }),
+  liveSourceSync: (inventoryId: string, sourceId: string) => invoke<SyncReport>("live_source_sync", { inventoryId, sourceId }),
+  liveSourceRemove: (inventoryId: string, sourceId: string) => invoke<void>("live_source_remove", { inventoryId, sourceId }),
   hostsKeep: (hostIds: string[]) => invoke<void>("hosts_keep", { hostIds }),
   inventoryRename: (id: string, name: string) => invoke<void>("inventory_rename", { id, name }),
   inventoryDelete: (id: string) => invoke<void>("inventory_delete", { id }),
@@ -127,6 +133,9 @@ export const api = {
     remember_master_password: boolean;
     client_id: string | null;
     client_secret: string | null;
+    account?: string | null;
+    vault?: string | null;
+    key_path?: string | null;
   }) => invoke<string>("provider_save", { input }),
   providerDelete: (id: string) => invoke<void>("provider_delete", { id }),
   providerForgetPairing: (id: string) => invoke<void>("provider_forget_pairing", { id }),

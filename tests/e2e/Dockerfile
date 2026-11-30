@@ -3,7 +3,7 @@
 # Base image pinned by digest; the tag is for readability (Dependabot proposes updates).
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      webkit2gtk-driver xvfb xauth dbus-x11 fonts-dejavu-core nodejs ca-certificates imagemagick x11-utils \
+      webkit2gtk-driver xvfb xauth dbus-x11 fonts-dejavu-core nodejs ca-certificates imagemagick x11-utils openssl \
       libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2 \
  && rm -rf /var/lib/apt/lists/*
 # The test user gets the uid of the repository owner (scripts/test-e2e.sh passes it), so the

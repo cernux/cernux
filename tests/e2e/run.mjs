@@ -4,7 +4,7 @@
 // Elements are found by role/text/selectors, never by screen coordinates.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 
 const OUT = process.env.E2E_OUT ?? "/tmp";
 
@@ -938,6 +938,45 @@ try {
     assert.equal((await find(".modal")).length, 0, "no confirmation dialog");
     const after = await labels();
     assert.ok(after.some((l) => l.endsWith("(2)")) && !after.some((l) => l.endsWith("(1)")), `numbers kept: ${after}`);
+  });
+
+  await step("Settings > Sources: Proxmox VE (simulated) with a self-signed certificate; VMs listed with their names", async () => {
+    const dir = `${OUT}/pve-mock`;
+    mkdirSync(dir, { recursive: true });
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-keyout", `${dir}/key.pem`, "-out", `${dir}/cert.pem`], { stdio: "ignore" });
+    const mock = spawn("node", [new URL("./mock-proxmox.mjs", import.meta.url).pathname], {
+      env: { ...process.env, PVE_CERT: `${dir}/cert.pem`, PVE_KEY: `${dir}/key.pem`, PVE_PORT: "18006" },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    await new Promise((res, rej) => {
+      mock.stdout.once("data", res);
+      mock.once("exit", () => rej(new Error("the simulated Proxmox did not start")));
+    });
+    try {
+      await openSettings();
+      await inDialog("Settings", async () => {
+        await clickText(`${DLG} .settings-tabs button`, "Sources");
+        await clickText(`${DLG} button`, "+ Proxmox VE");
+        await type(await inputByLabel("Server address"), "https://127.0.0.1:18006");
+        await type(await inputByLabel("Token ID"), "cernux@pve!e2e");
+        await type(await inputByLabel("Token secret"), "0f0e0d0c-0b0a-0908-0706-050403020100");
+        await clickText(`${DLG} button`, "Test connection");
+        // Self-signed: the fingerprint is shown and must be confirmed explicitly.
+        await waitFor(() => byText(`${DLG} .provider-block .mono`, ":"), "certificate fingerprint");
+        if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/sources-fingerprint.png`]);
+        await clickText(`${DLG} button`, "They are identical");
+        await waitFor(() => byText(`${DLG} .ok-text`, "2 hosts found"), "connected after trusting the certificate");
+        await clickText(`${DLG} button`, "Save");
+        await waitFor(() => byText(`${DLG} .source-row`, "2 hosts"), "source listed with its hosts");
+      });
+      await waitFor(() => byText(".sidebar .host", "pve-web01"), "VM in the sidebar, with its name");
+      assert.ok(await byText(".sidebar .host", "pve-dns01"), "container in the sidebar");
+      assert.ok(await byText(".sidebar .group-head", "Proxmox VE"), "a list named after the source");
+      await inDialog("Settings", escClose);
+      await windowGone("Settings");
+    } finally {
+      mock.kill();
+    }
   });
 
   await step("rename a context", async () => {

@@ -1,6 +1,6 @@
 // Mirrors of backend DTOs. None of these ever contain secrets.
 
-export type ProviderKind = "keepassxc" | "keepass2_natmsg" | "bitwarden";
+export type ProviderKind = "keepassxc" | "keepass2_natmsg" | "bitwarden" | "onepassword" | "passbolt";
 export type ProviderState =
   | "NOT_CONFIGURED"
   | "LOCKED"
@@ -11,7 +11,7 @@ export type ProviderState =
   | "ERROR"
   | "NOT_FOUND"
   | "CANCELLED";
-export type ProviderAction = "enter_master_password" | "pair" | "open_external_app" | "configure" | "retry";
+export type ProviderAction = "enter_master_password" | "pair" | "open_external_app" | "configure" | "retry" | "sign_in";
 export type AssociationStatus = "found" | "confirmed" | "stale" | "not_matching" | "provider_removed";
 
 export interface AppErrorT {
@@ -51,6 +51,53 @@ export interface Inventory {
   created_at: number;
   updated_at: number;
   source_files: SourceFile[];
+  live_sources: LiveSource[];
+}
+
+export type LiveSourceKind = "zabbix" | "proxmox";
+
+/** A server whose API lists hosts (Zabbix, Proxmox VE). The token never reaches the UI. */
+export interface LiveSource {
+  id: string;
+  kind: LiveSourceKind;
+  name: string;
+  url: string;
+  token_id: string | null;
+  filter: string[];
+  ca_cert_path: string | null;
+  cert_sha256: string | null;
+  sync_minutes: number;
+  last_sync: number;
+  error: string | null;
+  ip_count: number;
+  skipped: number;
+  has_token: boolean;
+}
+
+export interface LiveSourceSpec {
+  id: string | null;
+  inventory_id: string | null;
+  context_id: string | null;
+  new_context_name: string | null;
+  list_name: string | null;
+  kind: LiveSourceKind;
+  name: string;
+  url: string;
+  token_id: string | null;
+  filter: string[];
+  ca_cert_path: string | null;
+  cert_sha256: string | null;
+  sync_minutes: number;
+}
+
+export interface LiveTestResult {
+  ok: boolean;
+  count: number;
+  skipped: number;
+  sample: string[];
+  error: string | null;
+  fingerprint: string | null;
+  cert_changed: boolean;
 }
 
 export interface SyncReport {
@@ -154,6 +201,9 @@ export interface ProviderView {
   ca_cert_path: string | null;
   use_system_ca: boolean;
   remember_master_password: boolean;
+  account: string | null;
+  vault: string | null;
+  key_path: string | null;
   has_api_key: boolean;
   has_master_password: boolean;
   paired_databases: number;

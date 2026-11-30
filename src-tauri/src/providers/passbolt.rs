@@ -1,0 +1,391 @@
+//! Passbolt through its official command-line tool `passbolt` (go-passbolt-cli), spec §5.4, D39.
+//!
+//! * Configured: the server address and the path of the user's OpenPGP private key file (the key
+//!   is read by the tool, never copied by Cernux). The passphrase is typed when Cernux needs it,
+//!   kept in memory only until Cernux locks, and given to the tool on its standard input (never
+//!   as an argument, never in its environment, never on disk).
+//! * The tool runs with its own configuration file in a private folder (`--config`, deleted on
+//!   lock): the user's own passbolt setup is never read or written.
+//! * MFA (TOTP) prompts are not supported yet: `--mfaMode none` makes the tool report it.
+//! * Search lists only metadata (ID, name, username, URI); the password is decrypted only for
+//!   the resource chosen when connecting.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::Value;
+use tokio::sync::Mutex;
+use zeroize::Zeroizing;
+
+use super::cli::{self, CliErr, CliOut};
+use super::*;
+use crate::discovery::text_mentions_host;
+use crate::secret::{scrub_json, Sensitive};
+
+const CMD_TIMEOUT: Duration = Duration::from_secs(90);
+
+pub struct PassboltProvider {
+    server_url: Option<String>,
+    key_path: Option<String>,
+    cli_path: Option<String>,
+    ca_cert_path: Option<String>,
+    runtime_dir: PathBuf,
+    passphrase: Mutex<Option<Sensitive>>,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Debug)]
+enum PbErr {
+    NotInstalled,
+    NoPassphrase,
+    BadPassphrase,
+    Mfa,
+    Tls,
+    Offline,
+    NotFound,
+    Timeout,
+    Failed(String),
+}
+
+fn classify(out: &CliOut) -> PbErr {
+    let e = out.stderr.to_ascii_lowercase();
+    if (e.contains("private key") && (e.contains("decrypt") || e.contains("passphrase") || e.contains("password"))) || e.contains("checksum failure") || e.contains("incorrect key") {
+        PbErr::BadPassphrase
+    } else if e.contains("mfa") || e.contains("totp") {
+        PbErr::Mfa
+    } else if e.contains("x509") || e.contains("certificate") {
+        PbErr::Tls
+    } else if ["no such host", "connection refused", "network is unreachable", "i/o timeout", "context deadline exceeded"].iter().any(|m| e.contains(m)) {
+        PbErr::Offline
+    } else if e.contains("not found") || e.contains("404") || e.contains("does not exist") {
+        PbErr::NotFound
+    } else {
+        PbErr::Failed(cli::first_line(&out.stderr))
+    }
+}
+
+fn not_ready(e: PbErr) -> (ProviderState, String, Option<ProviderAction>) {
+    match e {
+        PbErr::NotInstalled => (
+            ProviderState::NotConfigured,
+            "The Passbolt CLI (passbolt) was not found. Install it (github.com/passbolt/go-passbolt-cli) or set its path in Settings › Password managers › Edit.".into(),
+            Some(ProviderAction::Configure),
+        ),
+        PbErr::NoPassphrase => (ProviderState::Locked, "Enter your Passbolt passphrase.".into(), Some(ProviderAction::EnterMasterPassword)),
+        PbErr::BadPassphrase => (ProviderState::AuthRequired, "That passphrase does not open your Passbolt private key.".into(), Some(ProviderAction::EnterMasterPassword)),
+        PbErr::Mfa => (
+            ProviderState::Error,
+            "This Passbolt account asks for a second factor (MFA), which Cernux does not support yet.".into(),
+            Some(ProviderAction::Configure),
+        ),
+        PbErr::Tls => (
+            ProviderState::Error,
+            "The Passbolt CLI does not trust the server's certificate. Select the CA certificate in Settings › Password managers › Edit (Linux), or install it in the system.".into(),
+            Some(ProviderAction::Configure),
+        ),
+        PbErr::Offline => (ProviderState::Offline, "The Passbolt server cannot be reached.".into(), Some(ProviderAction::Retry)),
+        PbErr::NotFound => (ProviderState::NotFound, "Not found.".into(), None),
+        PbErr::Timeout => (ProviderState::Offline, "The Passbolt CLI did not answer in time.".into(), Some(ProviderAction::Retry)),
+        PbErr::Failed(m) => (ProviderState::Error, format!("Passbolt CLI: {m}"), Some(ProviderAction::Retry)),
+    }
+}
+
+fn str_at<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+pub fn resource_matches_host(r: &Value, host: &str) -> bool {
+    ["name", "uri", "username"].iter().filter_map(|k| str_at(r, k)).any(|t| text_mentions_host(t, host))
+}
+
+/// Passbolt resource ids are UUIDs.
+fn valid_id(id: &str) -> bool {
+    id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+impl PassboltProvider {
+    pub fn new(inst: &ProviderInstance, runtime_dir: PathBuf) -> Self {
+        PassboltProvider {
+            server_url: inst.server_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.trim_end_matches('/').to_string()),
+            key_path: inst.key_path.as_deref().and_then(crate::model::clean_path),
+            cli_path: inst.cli_path.as_deref().and_then(crate::model::clean_path),
+            ca_cert_path: inst.ca_cert_path.as_deref().and_then(crate::model::clean_path),
+            runtime_dir,
+            passphrase: Mutex::new(None),
+            closed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Run `passbolt <args>` with the passphrase on standard input.
+    async fn passbolt(&self, args: &[&str], passphrase: &Sensitive) -> Result<CliOut, PbErr> {
+        if self.is_closed() {
+            return Err(PbErr::NoPassphrase);
+        }
+        let (Some(url), Some(key)) = (&self.server_url, &self.key_path) else {
+            return Err(PbErr::Failed("the server address and the private key file are required".into()));
+        };
+        crate::vault::ensure_private_dir(&self.runtime_dir).map_err(|_| PbErr::Failed("cannot create the CLI folder".into()))?;
+        let config = self.runtime_dir.join("cernux-passbolt.toml");
+        let config = config.to_string_lossy().to_string();
+        let mut full: Vec<&str> = args.to_vec();
+        full.extend(["--config", config.as_str(), "--serverAddress", url.as_str(), "--userPrivateKeyFile", key.as_str(), "--mfaMode", "none", "--timeout", "60s"]);
+        let names: &[&str] = if cfg!(windows) { &["passbolt.exe"] } else { &["passbolt"] };
+        let exes = cli::executables(names, self.cli_path.as_deref());
+        let mut env: Vec<(&str, &std::ffi::OsStr)> = Vec::new();
+        // Go reads extra trusted CAs from SSL_CERT_FILE on Linux and other Unix systems.
+        if let Some(ca) = &self.ca_cert_path {
+            env.push(("SSL_CERT_FILE", std::ffi::OsStr::new(ca.as_str())));
+        }
+        let mut input = Zeroizing::new(passphrase.expose().as_bytes().to_vec());
+        input.push(b'\n');
+        cli::run(&exes, &full, &env, Some(&input), &self.runtime_dir, CMD_TIMEOUT).await.map_err(|e| match e {
+            CliErr::NotInstalled => PbErr::NotInstalled,
+            CliErr::Timeout => PbErr::Timeout,
+            CliErr::Failed(m) => PbErr::Failed(m),
+        })
+    }
+
+    async fn current_passphrase(&self) -> Result<Sensitive, PbErr> {
+        self.passphrase.lock().await.clone().ok_or(PbErr::NoPassphrase)
+    }
+}
+
+#[async_trait]
+impl CredentialProvider for PassboltProvider {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities { search_by_host: true, needs_external_app: false, lockable: true, returns_secrets_with_metadata: false }
+    }
+
+    fn validate_config(&self) -> Result<(), String> {
+        match &self.server_url {
+            Some(u) if crate::providers::bitwarden::valid_server_url(u) => {}
+            _ => return Err("Passbolt server address: https://... (plain http:// only for a server on this computer).".into()),
+        }
+        let key = self.key_path.as_deref().ok_or("Select your Passbolt private key file (the .asc file from your account recovery kit).")?;
+        let meta = std::fs::metadata(key).map_err(|_| format!("The private key file \"{key}\" cannot be read."))?;
+        if !meta.is_file() || meta.len() > 1024 * 1024 {
+            return Err(format!("\"{key}\" is not a private key file."));
+        }
+        let text = Zeroizing::new(std::fs::read_to_string(key).unwrap_or_default());
+        if !text.contains("BEGIN PGP PRIVATE KEY BLOCK") {
+            return Err(format!("\"{key}\" is not an OpenPGP private key (it should start with -----BEGIN PGP PRIVATE KEY BLOCK-----)."));
+        }
+        if let Some(p) = &self.cli_path {
+            cli::check_cli_path(p, "passbolt")?;
+        }
+        if let Some(ca) = &self.ca_cert_path {
+            crate::net::load_ca_file(ca)?;
+        }
+        Ok(())
+    }
+
+    async fn status(&self) -> (ProviderState, Option<String>, Option<ProviderAction>) {
+        if self.is_closed() || self.passphrase.lock().await.is_none() {
+            let (s, m, a) = not_ready(PbErr::NoPassphrase);
+            return (s, Some(m), a);
+        }
+        (ProviderState::Ready, None, None)
+    }
+
+    async fn authenticate(&self, input: AuthInput) -> AuthOutcome {
+        let AuthInput::MasterPassword(pw) = input else {
+            return AuthOutcome { state: ProviderState::Locked, message: Some("Enter your Passbolt passphrase.".into()), updated_secret: None };
+        };
+        // Check it by logging in (listing folders is the smallest call that needs the key).
+        let res = match self.passbolt(&["list", "folder", "--json"], &pw).await {
+            Ok(out) if out.ok => Ok(()),
+            Ok(out) => Err(classify(&out)),
+            Err(e) => Err(e),
+        };
+        match res {
+            Ok(()) => {
+                *self.passphrase.lock().await = Some(pw);
+                AuthOutcome { state: ProviderState::Ready, message: Some("Unlocked.".into()), updated_secret: None }
+            }
+            Err(e) => {
+                let (state, m, _) = not_ready(e);
+                let state = if state == ProviderState::Error { ProviderState::AuthRequired } else { state };
+                AuthOutcome { state, message: Some(m), updated_secret: None }
+            }
+        }
+    }
+
+    async fn search(&self, query: &HostQuery) -> SearchOutcome {
+        let pw = match self.current_passphrase().await {
+            Ok(p) => p,
+            Err(e) => {
+                let (s, m, a) = not_ready(e);
+                return SearchOutcome::not_ready(s, m, a);
+            }
+        };
+        let out = match self.passbolt(&["list", "resource", "--json", "-c", "ID", "-c", "Name", "-c", "Username", "-c", "URI", "-c", "FolderParentID"], &pw).await {
+            Ok(o) if o.ok => o,
+            Ok(o) => {
+                let e = classify(&o);
+                if matches!(e, PbErr::BadPassphrase) {
+                    *self.passphrase.lock().await = None;
+                }
+                let (s, m, a) = not_ready(e);
+                return SearchOutcome::not_ready(s, m, a);
+            }
+            Err(e) => {
+                let (s, m, a) = not_ready(e);
+                return SearchOutcome::not_ready(s, m, a);
+            }
+        };
+        let Ok(mut v) = serde_json::from_slice::<Value>(&out.stdout) else {
+            return SearchOutcome::not_ready(ProviderState::Error, "Passbolt CLI: unexpected answer.", Some(ProviderAction::Retry));
+        };
+        let candidates = v
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter(|r| resource_matches_host(r, &query.address))
+                    .filter_map(|r| {
+                        Some(Candidate {
+                            credential_ref: str_at(r, "id").filter(|id| valid_id(id))?.to_string(),
+                            title: str_at(r, "name").unwrap_or("(untitled)").to_string(),
+                            username: str_at(r, "username").filter(|s| !s.is_empty()).map(str::to_string),
+                            location: str_at(r, "folder_parent_id").filter(|s| !s.is_empty()).map(|_| "Folder".to_string()),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        scrub_json(&mut v);
+        SearchOutcome { state: ProviderState::Ready, candidates, complete: true, message: None, action: None }
+    }
+
+    async fn resolve(&self, credential_ref: &str, query: &HostQuery) -> Result<Resolved, ResolveError> {
+        if !valid_id(credential_ref) {
+            return Err(ResolveError::Gone);
+        }
+        let unavailable = |e: PbErr| {
+            let (state, message, action) = not_ready(e);
+            ResolveError::Unavailable { state, message, action }
+        };
+        let pw = self.current_passphrase().await.map_err(unavailable)?;
+        let out = self.passbolt(&["get", "resource", "--id", credential_ref, "--json"], &pw).await.map_err(unavailable)?;
+        if !out.ok {
+            return match classify(&out) {
+                PbErr::NotFound => Err(ResolveError::Gone),
+                e => Err(unavailable(e)),
+            };
+        }
+        let mut r: Value = serde_json::from_slice(&out.stdout).map_err(|_| unavailable(PbErr::Failed("unexpected answer".into())))?;
+        let result = if !resource_matches_host(&r, &query.address) {
+            Err(ResolveError::NotMatching)
+        } else {
+            match str_at(&r, "password").filter(|p| !p.is_empty()) {
+                Some(p) => Ok(Resolved {
+                    username: str_at(&r, "username").filter(|s| !s.is_empty()).map(str::to_string),
+                    password: Zeroizing::new(p.to_string()),
+                    title: str_at(&r, "name").map(str::to_string),
+                }),
+                None => Err(unavailable(PbErr::Failed("this resource has no password".into()))),
+            }
+        };
+        scrub_json(&mut r);
+        result
+    }
+
+    fn close(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn lock(&self) {
+        self.close();
+        *self.passphrase.lock().await = None;
+        let _ = std::fs::remove_dir_all(&self.runtime_dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::model::ProviderKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Fake `passbolt` following go-passbolt-cli: the passphrase arrives on standard input.
+    /// Records argv to check that no secret ever appears there.
+    const FAKE_PASSBOLT: &str = r#"#!/bin/sh
+LOG="$(dirname "$0")/argv.log"
+echo "$@" >> "$LOG"
+read -r PW
+[ "$PW" = "correct horse" ] || { echo "Error: Login: Decrypting User Private Key: openpgp: invalid data: private key checksum failure" >&2; exit 1; }
+case "$1 $2" in
+  "list folder") echo '[]' ;;
+  "list resource") cat <<'EOF'
+[{"id":"11111111-2222-3333-4444-555555555555","name":"web01","username":"deploy","uri":"ssh://10.20.0.11","folder_parent_id":"f"},
+ {"id":"22222222-2222-3333-4444-555555555555","name":"web10","username":"deploy","uri":"ssh://10.20.0.110"},
+ {"id":"33333333-2222-3333-4444-555555555555","name":"db01 (10.20.0.11 replica)","username":"admin","uri":""}]
+EOF
+  ;;
+  "get resource")
+    case "$4" in
+      11111111-2222-3333-4444-555555555555) echo '{"id":"11111111-2222-3333-4444-555555555555","name":"web01","username":"deploy","uri":"ssh://10.20.0.11","password":"PB-SECRET-1"}' ;;
+      22222222-2222-3333-4444-555555555555) echo '{"id":"22222222-2222-3333-4444-555555555555","name":"web10","username":"deploy","uri":"ssh://10.20.0.110","password":"x"}' ;;
+      *) echo "Error: Getting Resource: Resource not found" >&2; exit 1 ;;
+    esac ;;
+esac
+"#;
+
+    #[tokio::test]
+    async fn unlock_search_resolve_with_fake_cli() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("rt")).unwrap();
+        let exe = d.path().join("passbolt");
+        std::fs::write(&exe, FAKE_PASSBOLT).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let key = d.path().join("passbolt_private.asc");
+        std::fs::write(&key, "-----BEGIN PGP PRIVATE KEY BLOCK-----\nfictitious\n-----END PGP PRIVATE KEY BLOCK-----\n").unwrap();
+        let mut inst = ProviderInstance::new_kind(ProviderKind::Passbolt, "Passbolt");
+        inst.server_url = Some("https://passbolt.example.test/".into());
+        inst.key_path = Some(key.to_string_lossy().into());
+        inst.cli_path = Some(exe.to_string_lossy().into());
+        let p = PassboltProvider::new(&inst, d.path().join("rt").join("pb-1"));
+        p.validate_config().unwrap();
+        let q = HostQuery { address: "10.20.0.11".into(), port: 22 };
+
+        assert_eq!(p.status().await.2, Some(ProviderAction::EnterMasterPassword));
+        assert!(!p.search(&q).await.complete);
+        let bad = p.authenticate(AuthInput::MasterPassword(Sensitive::new("wrong".into()))).await;
+        assert_eq!(bad.state, ProviderState::AuthRequired);
+        assert!(bad.message.unwrap().contains("does not open"));
+        let ok = p.authenticate(AuthInput::MasterPassword(Sensitive::new("correct horse".into()))).await;
+        assert_eq!(ok.state, ProviderState::Ready);
+
+        let s = p.search(&q).await;
+        assert!(s.complete);
+        let ids: Vec<&str> = s.candidates.iter().map(|c| c.credential_ref.as_str()).collect();
+        assert_eq!(ids, vec!["11111111-2222-3333-4444-555555555555", "33333333-2222-3333-4444-555555555555"]);
+        assert_eq!(s.candidates[0].location.as_deref(), Some("Folder"));
+
+        let r = p.resolve("11111111-2222-3333-4444-555555555555", &q).await.unwrap();
+        assert_eq!((r.username.as_deref(), r.password.as_str()), (Some("deploy"), "PB-SECRET-1"));
+        assert!(matches!(p.resolve("22222222-2222-3333-4444-555555555555", &q).await, Err(ResolveError::NotMatching)));
+        assert!(matches!(p.resolve("99999999-2222-3333-4444-555555555555", &q).await, Err(ResolveError::Gone)));
+
+        p.lock().await;
+        assert_eq!(p.status().await.0, ProviderState::Locked);
+        assert!(!d.path().join("rt").join("pb-1").exists());
+        let argv = std::fs::read_to_string(d.path().join("argv.log")).unwrap();
+        for secret in ["correct horse", "PB-SECRET-1", "fictitious"] {
+            assert!(!argv.contains(secret), "{secret} leaked into argv");
+        }
+        assert!(argv.contains("--mfaMode none") && argv.contains("--config"));
+
+        // Configuration checks.
+        let mut bad = inst.clone();
+        bad.server_url = Some("http://passbolt.example.test".into());
+        assert!(PassboltProvider::new(&bad, d.path().join("x")).validate_config().is_err());
+        let mut bad = inst.clone();
+        bad.key_path = Some(exe.to_string_lossy().into());
+        assert!(PassboltProvider::new(&bad, d.path().join("x")).validate_config().unwrap_err().contains("not an OpenPGP private key"));
+    }
+}

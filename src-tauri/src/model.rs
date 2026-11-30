@@ -63,6 +63,10 @@ pub struct State {
     /// connection id. Never sent to the UI; left out of backups without credentials.
     #[serde(default)]
     pub profile_secrets: BTreeMap<String, ProfileSecret>,
+    /// API tokens of the live sources (Zabbix, Proxmox VE), per source id (D38). Never sent to
+    /// the UI; left out of backups without credentials.
+    #[serde(default)]
+    pub source_secrets: BTreeMap<String, Sensitive>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -128,6 +132,7 @@ impl State {
             window_mode: false,
             sftp_paths: BTreeMap::new(),
             profile_secrets: BTreeMap::new(),
+            source_secrets: BTreeMap::new(),
         }
     }
 
@@ -200,6 +205,86 @@ pub struct Inventory {
     /// Addresses kept although no source file lists them (pasted text, or kept on review).
     #[serde(default)]
     pub kept: Vec<String>,
+    /// Servers that list hosts through their API, kept in sync (Zabbix, Proxmox VE; D38).
+    #[serde(default)]
+    pub live_sources: Vec<LiveSource>,
+}
+
+impl Inventory {
+    /// Every address a synced source (file or server) currently lists.
+    pub fn listed_addresses(&self) -> impl Iterator<Item = &String> {
+        self.source_files.iter().flat_map(|f| f.addresses.iter()).chain(self.live_sources.iter().flat_map(|l| l.addresses.iter()))
+    }
+
+    /// Hosts can only go "missing" in a list fed by at least one synced source.
+    pub fn has_synced_sources(&self) -> bool {
+        !self.source_files.is_empty() || !self.live_sources.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveSourceKind {
+    Zabbix,
+    Proxmox,
+}
+
+/// A server whose API lists hosts (D38). The API token is kept in `State::source_secrets`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LiveSource {
+    pub id: String,
+    pub kind: LiveSourceKind,
+    /// Display name, e.g. "Zabbix production".
+    pub name: String,
+    /// Zabbix: the frontend address (".../zabbix" or ".../api_jsonrpc.php").
+    /// Proxmox VE: "https://pve.example.test:8006".
+    pub url: String,
+    /// Proxmox VE: API token id "user@realm!tokenname" (the secret is in `source_secrets`).
+    #[serde(default)]
+    pub token_id: Option<String>,
+    /// Zabbix: host group names; Proxmox VE: tags or "pool:name". Empty = everything visible.
+    #[serde(default)]
+    pub filter: Vec<String>,
+    /// CA certificate file (PEM or DER) of a private certificate authority.
+    #[serde(default)]
+    pub ca_cert_path: Option<String>,
+    /// SHA-256 of the server certificate the user confirmed (self-signed servers), hex.
+    #[serde(default)]
+    pub cert_sha256: Option<String>,
+    /// Minutes between automatic syncs while Cernux is unlocked; 0 = only on request.
+    #[serde(default = "default_sync_minutes")]
+    pub sync_minutes: u32,
+    /// Addresses listed at the last successful sync.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// Name of each address in the source (Zabbix visible name, Proxmox VM name).
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    #[serde(default)]
+    pub last_sync: u64,
+    /// Last problem (unreachable, token refused...), shown in Settings.
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub ip_count: usize,
+    /// Machines the source lists without a usable address (no IP, guest agent not running...).
+    #[serde(default)]
+    pub skipped: usize,
+    /// An API token is stored for this source (computed for the UI, never the token itself).
+    #[serde(default)]
+    pub has_token: bool,
+}
+
+pub fn default_sync_minutes() -> u32 {
+    30
+}
+
+impl LiveSource {
+    /// The token belongs to this exact server: a change of address, token id or trust settings
+    /// must not carry it over (it would be sent to another server).
+    pub fn same_secret_scope(&self, o: &LiveSource) -> bool {
+        self.kind == o.kind && self.url == o.url && self.token_id == o.token_id && self.ca_cert_path == o.ca_cert_path && self.cert_sha256 == o.cert_sha256
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -322,6 +407,10 @@ pub enum ProviderKind {
     Keepass2Natmsg,
     /// Bitwarden / Vaultwarden via the official `bw` CLI.
     Bitwarden,
+    /// 1Password via the official `op` CLI and its desktop app integration (D39).
+    Onepassword,
+    /// Passbolt via the official `passbolt` CLI (go-passbolt-cli) (D39).
+    Passbolt,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -348,6 +437,15 @@ pub struct ProviderInstance {
     /// Bitwarden: opt-in, store the master password encrypted in the app vault (D18).
     #[serde(default)]
     pub remember_master_password: bool,
+    /// 1Password: account to use (sign-in address, email or ID); None = the CLI's default.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// 1Password: only search this vault; None = every vault of the account.
+    #[serde(default)]
+    pub vault: Option<String>,
+    /// Passbolt: the user's OpenPGP private key file (path only; the key is never copied).
+    #[serde(default)]
+    pub key_path: Option<String>,
 }
 
 impl ProviderInstance {
@@ -361,6 +459,27 @@ impl ProviderInstance {
             && self.cli_path == o.cli_path
             && self.ca_cert_path == o.ca_cert_path
             && self.use_system_ca == o.use_system_ca
+            && self.account == o.account
+            && self.key_path == o.key_path
+    }
+
+    /// A new, empty configuration of this kind.
+    pub fn new_kind(kind: ProviderKind, name: &str) -> ProviderInstance {
+        ProviderInstance {
+            id: new_id(),
+            kind,
+            name: name.to_string(),
+            enabled: true,
+            endpoint: None,
+            server_url: None,
+            cli_path: None,
+            ca_cert_path: None,
+            use_system_ca: true,
+            remember_master_password: false,
+            account: None,
+            vault: None,
+            key_path: None,
+        }
     }
 }
 
@@ -383,6 +502,7 @@ impl ProviderInstance {
         self.cli_path = self.cli_path.as_deref().and_then(clean_path);
         self.ca_cert_path = self.ca_cert_path.as_deref().and_then(clean_path);
         self.endpoint = self.endpoint.as_deref().and_then(clean_path);
+        self.key_path = self.key_path.as_deref().and_then(clean_path);
         if self.kind == ProviderKind::Bitwarden && self.cli_path.as_deref().is_some_and(is_certificate_path) {
             if self.ca_cert_path.is_none() {
                 self.ca_cert_path = self.cli_path.take();
@@ -660,6 +780,9 @@ mod tests {
             ca_cert_path: None,
             use_system_ca: true,
             remember_master_password: false,
+            account: None,
+            vault: None,
+            key_path: None,
         };
         p.normalize();
         assert_eq!(p.cli_path, None);
@@ -702,6 +825,9 @@ mod tests {
                 ca_cert_path: None,
                 use_system_ca: true,
                 remember_master_password: false,
+                account: None,
+                vault: None,
+                key_path: None,
             });
         }
         s.contexts.push(Context { id: "a".into(), name: "A".into(), allowed_providers: Some(vec!["kp".into()]) });

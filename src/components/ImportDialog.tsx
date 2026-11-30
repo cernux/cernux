@@ -6,7 +6,7 @@ import { Field, Modal } from "./ui";
 
 /**
  * Import text files (any extension) or pasted text. Files are imported by path and become
- * synced sources of the inventory (Settings > Source files). Content is parsed by the backend
+ * synced sources of the inventory (Settings > Sources). Content is parsed by the backend
  * as untrusted data: nothing is executed or sent, only IP addresses are kept, and the original
  * files are never modified. Files dropped on the window while this dialog is open are added.
  */
@@ -107,7 +107,7 @@ export default function ImportDialog(props: {
             ) : (
               <>
                 Drop files on the window or click to choose (TXT, YAML, INI, JSON, CSV, HCL, logs, Bitvise .tlp…)
-                <div className="small">Imported files are kept in sync (Settings → Source files).</div>
+                <div className="small">Imported files are kept in sync (Settings → Sources). Zabbix or Proxmox VE? Add them in Settings → Sources.</div>
               </>
             )}
           </div>
