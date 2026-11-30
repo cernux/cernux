@@ -103,9 +103,11 @@ jobs:
           E2E_APP: ${{ github.workspace }}/src-tauri/target/release/cernux
           E2E_OUT: ${{ runner.temp }}
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        # Same screen as scripts/test-e2e.sh (xvfb-run's default, 640x480, is too small for the
+        # window-arranging checks).
         run: |
           HOME="$(mktemp -d)"; export HOME
-          xvfb-run -a dbus-run-session -- bash -c 'tauri-driver --port 4444 & sleep 2; node tests/e2e/run.mjs'
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -c 'tauri-driver --port 4444 & sleep 2; node tests/e2e/run.mjs'
       - name: failure screenshot
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

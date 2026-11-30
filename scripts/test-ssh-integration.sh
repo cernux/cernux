@@ -27,9 +27,13 @@ chmod 600 "$IT"/*_pem_*
 openssl genpkey -algorithm ed25519 -out "$IT/ed_plain.pem" 2>/dev/null
 openssl pkcs8 -topk8 -v2 aes-256-cbc -v2prf hmacWithSHA1 -in "$IT/ed_plain.pem" -passout pass:key-pass-123 -out "$IT/ed_pkcs8_sha1_aes"
 openssl pkcs8 -topk8 -v2 des3 -v2prf hmacWithSHA1 -in "$IT/ed_plain.pem" -passout pass:key-pass-123 -out "$IT/ed_pkcs8_sha1_des3"
+# Its OpenSSH public key, built from OpenSSL's raw 32-byte key (string "ssh-ed25519" + string key):
+# ssh-keygen before OpenSSH 9 (8.9 on the Ubuntu 22.04 CI runners) cannot read ed25519 PKCS#8.
+ED_PUB="$( { printf '\000\000\000\013ssh-ed25519\000\000\000\040'; openssl pkey -in "$IT/ed_plain.pem" -pubout -outform DER | tail -c 32; } | base64 -w0)"
+printf 'ssh-ed25519 %s sshclient-it-ed-pkcs8\n' "$ED_PUB" >> "$IT/keys/alice.pub"
 rm -f "$IT/ed_plain.pem"
 chmod 600 "$IT"/ed_pkcs8_*
-for k in rsa_pem_aes256 rsa_pem_des3 ec_pem_aes256 ed_pkcs8_sha1_aes; do ssh-keygen -y -P key-pass-123 -f "$IT/$k" >> "$IT/keys/alice.pub"; done
+for k in rsa_pem_aes256 rsa_pem_des3 ec_pem_aes256; do ssh-keygen -y -P key-pass-123 -f "$IT/$k" >> "$IT/keys/alice.pub"; done
 OWNER="$(stat -c %u "$ROOT"):$(stat -c %g "$ROOT")"
 [ "$(id -u)" = 0 ] && chown -R "$OWNER" "$IT"
 docker build -q --network host -t sshclient-it-sshd "$ROOT/tests/sshd" >/dev/null
