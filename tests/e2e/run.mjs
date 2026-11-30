@@ -663,6 +663,8 @@ try {
   });
 
   await step("SFTP: type to filter the selected side; resizable columns; folders remembered", async () => {
+    // The local side starts in the home folder, which is empty in CI (a fresh HOME): give it entries.
+    for (const f of ["e2e-local-a.txt", "e2e-local-b.txt"]) writeFileSync(`${process.env.HOME}/${f}`, "e2e\n");
     await openSftp();
     await inDialog("SFTP", async () => {
       await waitFor(async () => (await sftpPath("remote"))?.length > 0, "remote folder listed");
@@ -803,14 +805,14 @@ try {
       await waitFor(async () => (await js(`return document.querySelector(".modal button.selected")?.textContent`)) === "Cancel", "→ selects Cancel");
       await keys("\uE012" + ENTER);
       await waitFor(async () => !(await localNames()).includes("to-bin.txt"), "moved to the trash");
-      assert.ok(existsSync("/home/tester/.local/share/Trash/files/to-bin.txt"), "the file is in the Trash");
+      assert.ok(existsSync(`${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/Trash/files/to-bin.txt`), "the file is in the Trash");
       await click(await row("local", "to-delete.txt"));
       await chord([SHIFT], "\uE017");
       // Irreversible: starts on Cancel.
       await waitFor(async () => (await js(`return document.querySelector(".modal button.selected")?.textContent`)) === "Cancel", "Cancel selected first");
       await clickText(".modal button", "Delete permanently");
       await waitFor(async () => !(await localNames()).includes("to-delete.txt"), "deleted permanently");
-      assert.ok(!existsSync("/home/tester/.local/share/Trash/files/to-delete.txt"), "not in the Trash");
+      assert.ok(!existsSync(`${process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`}/Trash/files/to-delete.txt`), "not in the Trash");
       await click(await row("remote", "a.txt"));
       await keys("\uE017");
       await clickText(".modal button", "Delete");
