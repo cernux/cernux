@@ -8,7 +8,9 @@ First public release, published at https://github.com/cernux/cernux.
   About shows the copyright, licence and source location, and the full licence text.
 * Outside code contributions are not accepted for now; issues are welcome (`CONTRIBUTING.md`).
 * curve25519-dalek 5.1.0 (RUSTSEC-2026-0620, AVX-512 backend bug: Cernux builds never enable
-  that backend, but builds from source with `-C target-cpu=native` on an AVX-512 CPU could);
+  that backend, but builds from source with `-C target-cpu=native` on an AVX-512 CPU could). The
+  4.1.3 copy used by crypto_box (KeePassXC) has no fix and is not affected (stable toolchain,
+  X25519 only): accepted in `src-tauri/.cargo/audit.toml`;
   sha2 back to 0.11.1 (0.11.2 was yanked).
 * CI on GitHub for the first time: Windows unit tests now start (the Common Controls manifest is
   embedded by the linker into every Windows binary, tests included); the SSH integration tests

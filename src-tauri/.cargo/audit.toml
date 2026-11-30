@@ -4,7 +4,7 @@
 # project: they come from Tauri's Linux stack or are never compiled. Every other warning fails
 # too, so each new one gets a decision. Review this list whenever Tauri, its plugins or russh
 # are upgraded and remove the entries that no longer appear.
-# Verified with cargo-audit 0.23.0 and the RustSec database of 2026-11-29. The gtk-rs GTK3
+# Verified with cargo-audit 0.23.0 and the RustSec database of 2026-11-30. The gtk-rs GTK3
 # advisories (RUSTSEC-2024-0411..0420) were withdrawn by RustSec on 2026-08-14 and need no entry.
 
 [advisories]
@@ -24,6 +24,14 @@ ignore = [
   # chrono (unmaintained). Only in Cargo.lock through russh-util's wasm32-only dependency: never
   # compiled for Linux, Windows or macOS (cargo-audit checks the whole lockfile, not per target).
   "RUSTSEC-2026-0543",
+  # curve25519-dalek AVX-512 IFMA backend arithmetic bug. Accepted by the owner (2026-11-30) ONLY
+  # for the 4.1.3 copy pulled by crypto_box 0.9.1 (KeePassXC protocol), which has no patched 4.x
+  # release (crypto_box 0.10 is a pre-release): 4.x only enables that backend when compiled with a
+  # nightly toolchain (all builds use stable), and crypto_box only does X25519 (Montgomery x-only
+  # and fixed-base), which the advisory lists as unaffected. The russh/ed25519-dalek copy MUST stay
+  # >= 5.1.0 (patched); this ID also hides that one, so check `cargo tree -i curve25519-dalek` when
+  # Cargo.lock changes. Remove when crypto_box moves to curve25519-dalek 5.
+  "RUSTSEC-2026-0620",
 ]
 
 [output]
