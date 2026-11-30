@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.41 — 2026-11-30
+First public release, published at https://github.com/cernux/cernux.
+* **Licence: GPL-3.0-or-later** (was Apache-2.0, never published; DECISIONS D37). Settings →
+  About shows the copyright, licence and source location, and the full licence text.
+* Outside code contributions are not accepted for now; issues are welcome (`CONTRIBUTING.md`).
+
 ## 0.1.40 — 2026-11-29
 * Terminal search no longer copies the match to the clipboard when the terminal was clicked just
   before opening it (found by the GUI tests of 0.1.39; no 0.1.39 installer was handed out).

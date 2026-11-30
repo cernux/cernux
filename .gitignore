@@ -7,8 +7,9 @@ src-tauri/gen/
 .env
 .env.*
 release/
-# Stray phone screenshots dropped in the repository root (brand/ and docs/ images are tracked).
+# Stray phone/Windows screenshots dropped in the repository root (brand/ and docs/ images are tracked).
 /Screenshot_*
+/Captura de ecr*
 # Editor and OS clutter.
 .DS_Store
 Thumbs.db
