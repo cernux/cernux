@@ -21,7 +21,7 @@ docker run -d --rm --name "$NET" --hostname demo-servers --network none --cap-ad
 trap 'docker rm -f "$NET" >/dev/null 2>&1 || true' EXIT
 for _ in $(seq 50); do docker exec "$NET" test -f /run/demo-ready 2>/dev/null && break; sleep 0.2; done
 docker run --rm --network "container:$NET" --shm-size 512m --user tester -e HOME=/home/tester -w /home/tester \
-  -v "$ROOT:/work:ro" -v "$OUT:/out" -e DEMO_OUT=/out -e DEMO_MODE="${DEMO_MODE:-full}" \
+  -v "$ROOT:/work:ro" -v "$OUT:/out" -e DEMO_OUT=/out -e DEMO_MODE="${DEMO_MODE:-full}" -e DEMO_ZOOM="${DEMO_ZOOM:-}" \
   cernux-demo bash /work/tests/demo/gui.sh
 # The video (captions, cross-fades, web encodes) from the recorded clips.
 if [ "${DEMO_MODE:-full}" = full ]; then

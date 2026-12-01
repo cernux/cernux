@@ -13,6 +13,8 @@ const DRIVER = "http://127.0.0.1:4444";
 const ELEM = "element-6066-11e4-a52e-4f735466cecf";
 const MASTER = "correct horse battery staple";
 const MODE = process.env.DEMO_MODE ?? "full";
+/** The app's interface scale (Settings › General, Ctrl +/-) in the video: bigger text on the website. */
+const ZOOM = parseFloat(process.env.DEMO_ZOOM || "1.5");
 const SCREEN = { w: 2880, h: 1800 };
 mkdirSync(`${OUT}/shots`, { recursive: true });
 mkdirSync(`${OUT}/clips`, { recursive: true });
@@ -86,8 +88,11 @@ const setSelect = (el, value) =>
   js(`Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`, { [ELEM]: el }, value);
 const setInput = (el, value) =>
   js(`Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("input", { bubbles: true }));`, { [ELEM]: el }, value);
-/** The Settings window at the same place and size in every clip (no window manager). */
-const settingsFrame = () => wd("POST", s("/window/rect"), { x: 140, y: 40, width: 1000, height: 720 }).catch(() => {});
+/** A dialog window centred on the screen, big enough for its content at the interface scale
+ *  (a user would resize it once; Cernux remembers the size). Logical pixels; 25 for the title bar. */
+const dialogFrame = (width, height) =>
+  wd("POST", s("/window/rect"), { x: Math.round((SCREEN.w / 2 - width) / 2), y: Math.max(8, Math.round((SCREEN.h / 2 - height - 25) / 2)), width, height }).catch(() => {});
+const settingsFrame = () => dialogFrame(1300, 840);
 const setTextarea = (el, value) =>
   js(`Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("input", { bubbles: true }));`, { [ELEM]: el }, value);
 
@@ -106,25 +111,35 @@ async function moveMouse(x, y, ms = 500) {
   }
   mouse = { x, y };
 }
+/** Where the current window's page is on the screen (device pixels), from the X server: the
+ *  window manager's frame and the app's interface scale need no guessing. */
+function pageGeometry(title) {
+  const info = execFileSync("xwininfo", ["-name", title], { encoding: "utf8" });
+  const n = (re) => Number(re.exec(info)[1]);
+  return { x: n(/Absolute upper-left X:\s+(-?\d+)/), y: n(/Absolute upper-left Y:\s+(-?\d+)/), w: n(/Width:\s+(\d+)/) };
+}
 /** Screen position (device pixels) of an element's centre, in the current window. */
 async function centre(el, dx = 0.5, dy = 0.5) {
   const r = await js(
-    "arguments[0].scrollIntoView({block:'nearest'}); const r=arguments[0].getBoundingClientRect(); return [r.x+r.width*arguments[1], r.y+r.height*arguments[2], window.screenX, window.screenY, window.devicePixelRatio]",
+    "arguments[0].scrollIntoView({block:'nearest'}); const r=arguments[0].getBoundingClientRect(); return [r.x+r.width*arguments[1], r.y+r.height*arguments[2], window.innerWidth]",
     { [ELEM]: el },
     dx,
     dy,
   );
-  return [Math.round((r[2] + r[0]) * r[4]) + FRAME.x, Math.round((r[3] + r[1]) * r[4]) + FRAME.y];
+  const g = pageGeometry(await wd("GET", s("/title")));
+  const k = g.w / r[2];
+  return [Math.round(g.x + r[0] * k), Math.round(g.y + r[1] * k)];
 }
 async function point(el, ms) {
   const [x, y] = await centre(el);
   await moveMouse(x, y, ms);
 }
-/** Move the pointer to the element, then click it (WebDriver delivers the click). */
+/** Move the pointer to the element, then click there with the real mouse (as a person would;
+ *  WebDriver's own click ignores the interface scale and would land elsewhere). */
 async function clickEl(el, { ms = 550, after = 250 } = {}) {
   await point(el, ms);
   await sleep(120);
-  await wd("POST", s(`/element/${el}/click`), {});
+  xdo("click", "1");
   await sleep(after);
 }
 const clickCss = async (css, opts) => clickEl(await waitFor(async () => (await find(css))[0], css), opts);
@@ -184,21 +199,6 @@ async function startApp() {
   // The main window fills the screen (maximized, under its title bar).
   await wd("POST", s("/window/maximize"), {}).catch(() => wd("POST", s("/window/rect"), { x: 0, y: 0, width: SCREEN.w / 2, height: SCREEN.h / 2 }).catch(() => {}));
   await sleep(800);
-  await frameOffset();
-}
-/** window.screenX/Y is where the window frame starts: add the frame (title bar) to reach the page. */
-let FRAME = { x: 0, y: 0 };
-async function frameOffset() {
-  try {
-    const info = execFileSync("xwininfo", ["-name", "Cernux"], { encoding: "utf8" });
-    const ax = Number(/Absolute upper-left X:\s+(-?\d+)/.exec(info)[1]);
-    const ay = Number(/Absolute upper-left Y:\s+(-?\d+)/.exec(info)[1]);
-    const [sx, sy, dpr] = await js("return [window.screenX, window.screenY, window.devicePixelRatio]");
-    FRAME = { x: ax - Math.round(sx * dpr), y: ay - Math.round(sy * dpr) };
-    console.log(`frame offset ${JSON.stringify(FRAME)}`);
-  } catch (e) {
-    console.log(`frame offset unknown: ${e}`);
-  }
 }
 async function stopApp() {
   await wd("DELETE", `/session/${sid}`).catch(() => {});
@@ -298,6 +298,8 @@ try {
   debug("02-main-empty");
   await clickCss('.side-actions button[aria-label="Settings"]', { ms: 150 });
   await inWindow("Settings", async () => {
+    // Its size for the whole video (remembered by Cernux).
+    await settingsFrame();
     await clickText(`${DLG} .settings-tabs button`, "Password managers", { ms: 150 });
     await clickText(`${DLG} button`, "+ KeePassXC", { ms: 150 });
     debug("03-kpxc-form");
@@ -327,6 +329,14 @@ try {
     await closeSelf();
   });
   await sleep(800);
+  // The Import window's size for the video (remembered by Cernux).
+  await clickCss('.side-actions button[aria-label="Import"]', { ms: 50 });
+  await inWindow("Import", async () => {
+    await dialogFrame(1200, 820);
+    await sleep(2500); // window positions are written every 2 s
+    await closeSelf();
+  });
+  await sleep(800);
 
   // Restart: the next start shows the lock screen; unlock (not recorded).
   await stopApp();
@@ -338,6 +348,13 @@ try {
   shot("lock");
   await wd("POST", s(`/element/${lockField}/value`), { text: MASTER + ENTER });
   await waitFor(() => find(".sidebar").then((x) => x[0]), "main window");
+  // Interface scale for the video (as Ctrl + would do; every window follows it).
+  await js(
+    `for (let i = 0; i < 20 && Math.abs(parseFloat(localStorage.getItem("ui.zoom") || "1") - arguments[0]) > 0.05; i++)
+       window.dispatchEvent(new KeyboardEvent("keydown", { key: parseFloat(localStorage.getItem("ui.zoom") || "1") < arguments[0] ? "=" : "-", ctrlKey: true }));
+     return localStorage.getItem("ui.zoom");`,
+    ZOOM,
+  ).then((z) => console.log(`interface scale ${z}`));
   await sleep(1200);
   shot("empty");
 
@@ -440,8 +457,8 @@ try {
   await scene("windows", async () => {
     const before = (await handles()).length;
     await clickCss('.side-actions button[aria-label="Separate windows"]');
-    // The pointer leaves the button (no tooltip over the windows).
-    await moveMouse(SCREEN.w * 0.1, SCREEN.h * 0.62, 500);
+    // The pointer leaves the button for an empty spot (no tooltip over the windows).
+    await rest(500);
     await waitFor(async () => (await handles()).length >= before + 5, "five terminal windows", 20000);
     await sleep(2600);
     shot("windows");
@@ -479,7 +496,7 @@ try {
     const btn = await js(`return arguments[0].querySelector('button[title^="SFTP"]')`, { [ELEM]: tab });
     await clickEl(btn[ELEM]);
     await inWindow("SFTP", async () => {
-      await wd("POST", s("/window/rect"), { x: 110, y: 50, width: 1060, height: 700 }).catch(() => {});
+      await dialogFrame(1320, 840);
       const row = (side, name) => waitFor(() => js(`return document.querySelector('.sftp-pane[data-side="${side}"] .sftp-row[data-name="${name}"]')`), `${side} ${name}`).then((e) => e[ELEM]);
       await sleep(1200);
       await clickEl(await row("remote", "app"));
