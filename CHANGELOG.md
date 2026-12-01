@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.2.0 — not released yet
+## 0.2.0 — 2026-12-01
 The first public release, at https://github.com/cernux/cernux and https://cernux.github.io.
 
 **New: your servers from Zabbix and Proxmox VE** (Settings › Sources, DECISIONS D38)
