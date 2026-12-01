@@ -31,6 +31,10 @@ itself; it only lets anyone check. A security review is planned before version 1
   your CA file, or a server certificate you confirmed after comparing its fingerprint. A changed
   certificate is refused with a warning. Tokens are read-only, sent only to the server they were
   entered for, and forgotten if you point the source at another server.
+* **Updates.** Every update is signed with a key that only the release workflow uses; Cernux
+  installs nothing whose signature does not match, and the signature names the version, so an
+  old package cannot be passed off as a new one. Installing always waits for your click. The
+  daily check sends only the request itself (switch it off in Settings › General).
 * **The interface.** The window (WebView) never receives secrets, has no access to your files or
   to a shell, and runs under a strict content policy. Every action is checked in the backend:
   is Cernux unlocked, and is the window allowed to do this?
@@ -61,8 +65,9 @@ itself; it only lets anyone check. A security review is planned before version 1
 
 ## Verifying a release
 
-Each release comes with `SHA256SUMS.txt`, an SBOM (the list of everything inside), and a signed
-build provenance made by GitHub Actions.
+Each release comes with `SHA256SUMS.txt`, an SBOM (the list of everything inside), a signed
+build provenance made by GitHub Actions, and `latest.json`, the signed list the app's update
+check reads.
 
 Check that a download is intact (put `SHA256SUMS.txt` next to it):
 

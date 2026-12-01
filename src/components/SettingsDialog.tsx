@@ -903,7 +903,7 @@ function TermFont() {
   );
 }
 
-function General(props: { state: StateView; reload: () => void; toast: ToastFn }) {
+function General(props: { state: StateView; version: string; reload: () => void; toast: ToastFn }) {
   const [s, setS] = useState<Settings>(props.state.settings);
   const num = (k: keyof Settings) => (e: React.ChangeEvent<HTMLInputElement>) => setS({ ...s, [k]: Number(e.target.value.replace(/\D/g, "")) });
   return (
@@ -929,6 +929,15 @@ function General(props: { state: StateView; reload: () => void; toast: ToastFn }
         <input type="checkbox" checked={s.disconnect_on_lock} onChange={(e) => setS({ ...s, disconnect_on_lock: e.target.checked })} />
         Disconnect all SSH sessions when the app locks (otherwise they stay open in the background, without any interaction, until unlock)
       </label>
+      <label className="check">
+        <input type="checkbox" checked={s.check_updates} onChange={(e) => setS({ ...s, check_updates: e.target.checked })} />
+        Check for updates once a day
+      </label>
+      <small className="hint">
+        Cernux asks GitHub whether there is a newer version; nothing about you or your servers is sent. Updates are signed, and installing always
+        waits for you.
+      </small>
+      <CheckNow version={props.version} />
       <div className="actions">
         <button
           className="primary"
@@ -942,6 +951,33 @@ function General(props: { state: StateView; reload: () => void; toast: ToastFn }
           Save
         </button>
       </div>
+    </div>
+  );
+}
+
+function CheckNow(props: { version: string }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const check = () => {
+    setBusy(true);
+    setResult(null);
+    api
+      .updateCheck()
+      .then((u) =>
+        setResult({
+          ok: true,
+          text: u ? `Cernux ${u.version} is available: see the notice in the main window.` : `You have the latest version (${props.version}).`,
+        }),
+      )
+      .catch((e) => setResult({ ok: false, text: errorMessage(e) }))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="row">
+      <button onClick={check} disabled={busy}>
+        {busy ? "Checking…" : "Check now"}
+      </button>
+      {result && <span className={result.ok ? "small" : "small error"}>{result.text}</span>}
     </div>
   );
 }

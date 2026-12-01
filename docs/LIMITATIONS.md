@@ -14,10 +14,11 @@ before relying on Cernux. If something here bothers you, please open an issue.
 | **KeePassXC on Windows and macOS** | Tested for real on Linux only. On Windows the name of KeePassXC's named pipe comes from its source code; three variants are tried, and you can set it yourself. |
 | **Bitwarden cloud** | Vaultwarden is used every day on Windows; the Bitwarden cloud itself was not tried. |
 | **macOS** | Installers are built by the CI, but nobody has run Cernux on a real Mac yet. |
+| **In-app updates** | Before the first public release they could only be tried against a simulated Releases page: the check and the notice (automated GUI test), and one real AppImage update signed with a test key. The first real updates on Windows, macOS, .deb and .rpm will be 0.2.0 → 0.2.1. |
 | **SSH on Windows and macOS** | The automated SSH tests (against a real OpenSSH server) run on Linux; on Windows and macOS the CI runs the unit tests. Windows is used every day against real servers. |
 
 What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (daily use), Zabbix
-7.0 and 6.0 servers, OpenSSH servers, and the whole app through 30 automated GUI steps on Linux.
+7.0 and 6.0 servers, OpenSSH servers, and the whole app through 31 automated GUI steps on Linux.
 
 ## Finding the right password
 
@@ -62,6 +63,8 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   which prompt it detected: check it (for example a nested `ssh` asking for another server's
   password).
 * Files downloaded with SFTP do not get Windows' "downloaded from the Internet" mark.
+* Updating a .deb or .rpm installation from inside Cernux needs `pkexec` (polkit, present on the
+  usual desktops). Without it, install the new version with your package manager.
 
 ## SSH and the terminal
 

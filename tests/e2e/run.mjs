@@ -13,6 +13,33 @@ const DRIVER = process.env.E2E_DRIVER ?? "http://127.0.0.1:4444";
 const MASTER = "e2e test master passphrase";
 const ELEM = "element-6066-11e4-a52e-4f735466cecf";
 
+// Simulated Releases page for the update check (D40): https://127.0.0.1:18443/latest.json with
+// the certificate made by tests/e2e/update-cert.sh; the app (CERNUX_UPDATE_URL, SSL_CERT_FILE)
+// trusts only its CA. It announces `updates.version` and records every request.
+const UPDATE_DIR = process.env.E2E_UPDATE_DIR;
+const updates = { version: "0.0.1", requests: [] };
+if (UPDATE_DIR) {
+  const https = await import("node:https");
+  const srv = https.createServer({ cert: readFileSync(`${UPDATE_DIR}/cert.pem`), key: readFileSync(`${UPDATE_DIR}/key.pem`) }, (req, res) => {
+    updates.requests.push({ url: req.url, headers: { ...req.headers } });
+    if (req.url !== "/latest.json") {
+      res.writeHead(404);
+      return res.end();
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        version: updates.version,
+        notes: "Better things.\n* the first one",
+        pub_date: "2026-12-01T10:00:00Z",
+        platforms: { "linux-x86_64": { url: "https://127.0.0.1:18443/never.AppImage", signature: "unused: this copy cannot install" } },
+      }),
+    );
+  });
+  await new Promise((r) => srv.listen(18443, "127.0.0.1", r));
+  srv.unref();
+}
+
 async function wd(method, path, body) {
   if (process.env.E2E_TRACE) console.log("  >", method, path.replace(/\/session\/[^/]+/, ""), body ? JSON.stringify(body).slice(0, 120) : "");
   const r = await fetch(DRIVER + path, {
@@ -1265,6 +1292,44 @@ try {
       await closeSelf();
     });
   });
+
+  if (UPDATE_DIR)
+    await step("updates: the daily check sends nothing about the user; card, notes, Later, Check now", async () => {
+      // The automatic check ran some seconds after unlocking: only the URL and the plugin's name.
+      await waitFor(() => updates.requests.length > 0, "automatic update check", 60000);
+      for (const r of updates.requests) {
+        assert.equal(r.url, "/latest.json");
+        assert.match(r.headers["user-agent"] ?? "", /^tauri-plugin-updater\/\d/);
+        const extra = Object.keys(r.headers).filter((h) => !["host", "user-agent", "accept", "accept-encoding", "connection"].includes(h));
+        assert.deepEqual(extra, [], `unexpected request headers: ${JSON.stringify(r.headers)}`);
+      }
+      assert.equal((await find(".update-card")).length, 0, "no card: the announced version is older");
+      updates.version = "9.9.9";
+      await openSettings();
+      await inDialog("Settings", async () => {
+        await clickText(`${DLG} button`, "General");
+        await clickText(`${DLG} button`, "Check now");
+        await waitFor(() => byText(`${DLG} span`, "Cernux 9.9.9 is available"), "check result");
+      });
+      const card = await waitFor(async () => (await find(".update-card"))[0], "update card in the main window");
+      assert.match(await text(card), /Cernux 9\.9\.9 is available/);
+      // This test binary was not installed from a package: it can only point to the download.
+      assert.ok(await byText(".update-card button", "Copy download link"), "download link instead of install");
+      await clickText(".update-card button", "What's new");
+      const notes = await waitFor(() => byText(".modal .update-notes", "Better things."), "release notes");
+      assert.match(await text(notes), /\* the first one/);
+      assert.ok(await byText(".modal p", "published on 2026-12-01"), "publication day");
+      await clickText(".modal button", "Close");
+      await clickText(".update-card button", "Later");
+      await waitFor(async () => (await find(".update-card")).length === 0, "card hidden");
+      updates.version = "0.0.1";
+      await inDialog("Settings", async () => {
+        await clickText(`${DLG} button`, "Check now");
+        await waitFor(() => byText(`${DLG} span`, "You have the latest version"), "up to date");
+        await escClose();
+      });
+      await windowGone("Settings");
+    });
 } finally {
   if (sid) await wd("DELETE", `/session/${sid}`).catch(() => {});
   const failed = results.filter((r) => r[0] !== "ok").length;

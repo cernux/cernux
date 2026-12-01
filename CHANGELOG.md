@@ -22,6 +22,15 @@ The first public release, at https://github.com/cernux/cernux and https://cernux
 * Passbolt, through the official `passbolt` CLI: your passphrase is asked when needed, kept in
   memory until Cernux locks, and never stored. Accounts with MFA are not supported yet.
 
+**New: updates from inside the app** (DECISIONS D40)
+* Once a day Cernux asks GitHub whether there is a newer version (Settings › General, on by
+  default; nothing about you is sent). A card at the bottom of the list shows it, with the
+  release notes.
+* "Update and restart" downloads it, checks its signature, closes the SSH sessions and opens the
+  new version: Windows (setup.exe or MSI), macOS, Linux AppImage, and .deb/.rpm through your
+  system's administrator prompt (pkexec). Nothing is installed without your click.
+* Releases are no longer marked as pre-releases (the update check reads the latest release).
+
 **Everything else**
 * Settings › "Source files" is now "Sources" (files and servers together).
 * A host's name from its source shows before the title of its password-manager entry.

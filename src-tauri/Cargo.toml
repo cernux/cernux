@@ -22,6 +22,10 @@ tauri = { version = "2.12", default-features = false, features = ["wry", "compre
 tauri-plugin-dialog = "2.8"
 tauri-plugin-clipboard-manager = "2.5"
 tauri-plugin-single-instance = "2"
+# In-app updates (D40): signed manifest on GitHub Releases, minisign signatures checked against
+# the public key in tauri.conf.json. Default features: rustls (with the ring provider installed at
+# start), system proxy settings, and tar/gzip for the macOS .app.tar.gz.
+tauri-plugin-updater = "2.14.1"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

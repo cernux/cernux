@@ -62,5 +62,17 @@
     "macOS": {
       "minimumSystemVersion": "10.15"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ2ODY3QzdDN0QxM0E4RUEKUldUcXFCTjlmSHlHUnJ5R0grcnhUTmltbTNRS2FTcWRtWjl5c0xwM2hVRldQWHJLRTdZQ1lOWXYK",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://github.com/cernux/cernux/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

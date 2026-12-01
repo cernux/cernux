@@ -672,6 +672,9 @@ pub struct Settings {
     pub default_port: u16,
     pub keepalive_secs: u32,
     pub max_import_mib: u32,
+    /// Look for a new version once a day (D40). The request to GitHub carries nothing about the
+    /// user; installing is always asked.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -682,6 +685,7 @@ impl Default for Settings {
             default_port: 22,
             keepalive_secs: 30,
             max_import_mib: 20,
+            check_updates: true,
         }
     }
 }
