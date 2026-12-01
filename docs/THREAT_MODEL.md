@@ -29,6 +29,7 @@ mitigation, said plainly.
 4. **Backend ↔ SSH server** (network, potentially hostile).
 5. **Backend ↔ Zabbix / Proxmox VE** (network; HTTPS; the answers are untrusted data).
 6. **Imported files** (untrusted data).
+7. **Backend ↔ GitHub Releases** (update check and packages; only signed packages are installed).
 
 ## Threats and mitigations (STRIDE-style)
 
@@ -65,6 +66,8 @@ mitigation, said plainly.
 | API token reaching another server | Stored encrypted; sent only in the `Authorization` header (Proxmox) / header or request body (Zabbix < 6.4) of the configured server; dropped when the address, token id, CA file or confirmed certificate changes, and by a restore without credentials; never sent to the UI (only "a token is stored") | Memory-reading malware while unlocked |
 | Malicious API answers (Zabbix / Proxmox) | Parsed as data; addresses validated like imported ones (no options, no shell, loopback/link-local dropped); names are display text only; at most 10 000 hosts per source and 32 MiB per answer; 10 s connect / 60 s request timeouts; a failing source retried at most every 5 minutes; hosts no longer listed are only flagged, never deleted | A compromised source can add fake hosts to a list (you still choose credentials and confirm their server keys) |
 | `op` / `passbolt` secrets (D39) | No shell; clean environment; private working folder (deleted on lock) and private CLI configuration, so the user's own setup is never read or changed; the Passbolt passphrase on standard input only; no secret on the command line (tests record argv and check); search returns metadata only, the password is read only for the chosen entry; one `op` command at a time | 1Password: the approval granted in the 1Password app lasts as long as the app keeps it. Passbolt: same-user processes could read the child's standard input pipe while it runs |
+| Malicious update (D40) | Packages checked against the built-in minisign public key before anything is installed; the signature names its version (no replay of an old signed package, only newer versions offered); HTTPS; the private key only in repository secrets used by the `sign` job (read-only token, installers checked against the build checksums, no dependency code runs while the key is present) and in the owner's backup; installing only on the user's click; deb/rpm through `pkexec` with absolute paths, never a password typed into Cernux | Theft of the signing key together with control of the releases; a same-user process swapping the verified package in Cernux's private folder before `pkexec` reads it (same-user malware is out of scope) |
+| Update check revealing usage | One request a day to github.com: the URL and the plugin's User-Agent, no identifier; can be switched off | GitHub sees the IP address and the time |
 | Supply chain | Lockfiles, pinned versions, CI audit, SBOM, checksums; new crate versions proposed only after a week | Upstream compromise |
 
 ## Out of scope

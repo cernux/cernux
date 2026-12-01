@@ -110,8 +110,12 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         # Same screen as scripts/test-e2e.sh (xvfb-run's default, 640x480, is too small for the
         # window-arranging checks).
+        # Update step: a simulated Releases page with a throwaway CA that only the app under test
+        # trusts (SSL_CERT_FILE).
         run: |
           HOME="$(mktemp -d)"; export HOME
+          tests/e2e/update-cert.sh "$RUNNER_TEMP/e2e-update"
+          export SSL_CERT_FILE="$RUNNER_TEMP/e2e-update/ca.pem" CERNUX_UPDATE_URL=https://127.0.0.1:18443/latest.json E2E_UPDATE_DIR="$RUNNER_TEMP/e2e-update"
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -c 'tauri-driver --port 4444 & sleep 2; node tests/e2e/run.mjs'
       - name: failure screenshot
         if: failure()

@@ -52,7 +52,11 @@ and the head is Cernux, where they meet.
   default, set in Settings › General), Cernux locks and asks for your master password again.
   Your password managers are locked with it; your SSH sessions keep running in the background,
   or close, if you prefer.
-* **Private:** no account, no telemetry, no cloud. Free and open source.
+* **Updates when you say so:** once a day Cernux checks GitHub for a new version and shows a
+  notice. Updates are signed, and "Update and restart" waits for your click.
+* **Private:** no account, no telemetry, no cloud. The only thing Cernux asks the internet by
+  itself is whether there is a new version (nothing about you is sent; switch it off in Settings ›
+  General). Free and open source.
 
 Windows and Linux are used every day. macOS builds are made by the CI but have not been tried on a
 real Mac yet.

@@ -225,6 +225,22 @@ export interface Settings {
   default_port: number;
   keepalive_secs: number;
   max_import_mib: number;
+  /** Look for a new version once a day (D40). */
+  check_updates: boolean;
+}
+
+/** A newer version found by the update check (D40). */
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  /** Release notes, plain text. */
+  notes: string;
+  /** Publication day, YYYY-MM-DD. */
+  date: string | null;
+  /** How it installs here; null: this copy can only download it (built from source). */
+  install: "nsis" | "msi" | "app" | "appimage" | "deb" | "rpm" | null;
+  /** The Releases page. */
+  url: string;
 }
 
 export interface StateView {

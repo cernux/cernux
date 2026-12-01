@@ -20,6 +20,7 @@ mod sftp;
 mod sources;
 mod ssh;
 mod state;
+mod update;
 mod vault;
 mod windrag;
 mod winstate;
@@ -97,6 +98,9 @@ fn harden_process() {
 
 pub fn run() {
     harden_process();
+    // TLS for the updater's HTTP client (reqwest with rustls, no provider of its own): ring, as in
+    // net.rs. Cernux's own HTTPS client passes its provider explicitly.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     tauri::Builder::default()
         // A second instance would race on the vault file: focus the first one instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -105,6 +109,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Used from Rust only (update.rs); no capability grants its commands to the interface.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             vault::ensure_private_dir(&dir)?;
@@ -118,6 +124,8 @@ pub fn run() {
             let _ = st.app.set(app.handle().clone());
             st.spawn_auto_lock();
             sources::spawn_watcher(st.clone());
+            app.manage(update::Updates::default());
+            update::spawn_scheduler(app.handle().clone(), st.clone());
             windrag::init();
             // Window positions: written at most every 2 s, only when something moved.
             {
@@ -265,6 +273,9 @@ pub fn run() {
             commands::sftp_remove,
             commands::sftp_upload,
             commands::sftp_download,
+            update::update_status,
+            update::update_check,
+            update::update_install,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cernux")

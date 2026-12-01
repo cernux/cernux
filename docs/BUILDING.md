@@ -78,6 +78,23 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 gh attestation verify <file> --repo cernux/cernux
 ```
 
+### Update signing key (DECISIONS D40)
+The workflow's `sign` job signs every installer for the in-app updater and writes `latest.json`,
+which the app reads from the latest published release. It needs two repository secrets:
+`TAURI_SIGNING_PRIVATE_KEY` (the content of the private key file) and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The public key is `plugins.updater.pubkey` in
+`src-tauri/tauri.conf.json`.
+
+* Keep a copy of the private key and its password outside GitHub (a password manager). Without
+  them, installed copies can no longer update themselves; users would have to reinstall once.
+* To replace the key: publish one release, signed with the old key, whose `tauri.conf.json`
+  carries the new public key; sign the following releases with the new key.
+* Local builds never need the key (only the release workflow signs).
+* The app reads another manifest when `CERNUX_UPDATE_URL=https://…/latest.json` is set (tests,
+  private mirrors); packages must still be signed with the release key.
+* Signatures name their version (`tauri signer sign --app-version`, required by
+  `requireSignedVersion`).
+
 ## Automated GUI tests (Linux)
 `scripts/test-e2e.sh` drives the real app through `tauri-driver` + WebKitWebDriver (W3C
 WebDriver; `tests/e2e/run.mjs`, no npm dependencies) under Xvfb, against the disposable OpenSSH

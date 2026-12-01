@@ -13,6 +13,7 @@ import TerminalView from "./LazyTerminal";
 import { Modal, Toasts, useToasts } from "./ui";
 import { IconClose, IconDetach, IconFolder, IconGrid, IconImport, IconInfo, IconLock, IconPlus, IconSettings, IconWindows } from "./icons";
 import { CernuxMark } from "./Brand";
+import UpdateCard from "./UpdateCard";
 import { clearLegacyCollapsed, getSidebarWidth, getZoom, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN, takeLegacyCollapsed, terminalTheme } from "../prefs";
 
 interface Tab {
@@ -571,6 +572,7 @@ export default function MainView() {
           onProfile={onProfileClick}
           onMenu={onRowMenu}
         />
+        <UpdateCard toast={toast} />
         <div className="side-actions">
           <button className="icon-btn" title="Add a manual connection" aria-label={t("main.add")} onClick={() => openDialog("profile", "new")}>
             <IconPlus />

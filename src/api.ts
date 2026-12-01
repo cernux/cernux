@@ -27,6 +27,7 @@ import type {
   StateView,
   SudoConfig,
   TermEvent,
+  UpdateInfo,
   VaultStatus,
   AppErrorT,
 } from "./types";
@@ -56,6 +57,12 @@ export const api = {
 
   stateGet: () => invoke<StateView>("state_get"),
   settingsUpdate: (settings: Settings) => invoke<void>("settings_update", { settings }),
+  /** The update found by the last check (main window). */
+  updateStatus: () => invoke<UpdateInfo | null>("update_status"),
+  /** "Check now": null when this is the latest version. */
+  updateCheck: () => invoke<UpdateInfo | null>("update_check"),
+  /** Download, verify, install and restart (returns only on failure). */
+  updateInstall: () => invoke<void>("update_install"),
   uiSetCollapsed: (ids: string[]) => invoke<void>("ui_set_collapsed", { ids }),
 
   contextCreate: (name: string) => invoke<string>("context_create", { name }),
