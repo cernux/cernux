@@ -14,7 +14,7 @@ const ELEM = "element-6066-11e4-a52e-4f735466cecf";
 const MASTER = "correct horse battery staple";
 const MODE = process.env.DEMO_MODE ?? "full";
 /** The app's interface scale (Settings › General, Ctrl +/-) in the video: bigger text on the website. */
-const ZOOM = parseFloat(process.env.DEMO_ZOOM || "1.5");
+const ZOOM = parseFloat(process.env.DEMO_ZOOM || "1.8");
 const SCREEN = { w: 2880, h: 1800 };
 mkdirSync(`${OUT}/shots`, { recursive: true });
 mkdirSync(`${OUT}/clips`, { recursive: true });
@@ -92,7 +92,9 @@ const setInput = (el, value) =>
  *  (a user would resize it once; Cernux remembers the size). Logical pixels; 25 for the title bar. */
 const dialogFrame = (width, height) =>
   wd("POST", s("/window/rect"), { x: Math.round((SCREEN.w / 2 - width) / 2), y: Math.max(8, Math.round((SCREEN.h / 2 - height - 25) / 2)), width, height }).catch(() => {});
-const settingsFrame = () => dialogFrame(1300, 840);
+/** Dialog size for the interface scale, at most the screen (1440x900) minus the title bar. */
+const scaled = (w, h) => [Math.min(1400, Math.round(w * ZOOM)), Math.min(860, Math.round(h * ZOOM))];
+const settingsFrame = () => dialogFrame(...scaled(870, 560));
 const setTextarea = (el, value) =>
   js(`Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("input", { bubbles: true }));`, { [ELEM]: el }, value);
 
@@ -332,7 +334,7 @@ try {
   // The Import window's size for the video (remembered by Cernux).
   await clickCss('.side-actions button[aria-label="Import"]', { ms: 50 });
   await inWindow("Import", async () => {
-    await dialogFrame(1200, 820);
+    await dialogFrame(...scaled(800, 547));
     await sleep(2500); // window positions are written every 2 s
     await closeSelf();
   });
@@ -355,6 +357,18 @@ try {
      return localStorage.getItem("ui.zoom");`,
     ZOOM,
   ).then((z) => console.log(`interface scale ${z}`));
+  // The list keeps room for two columns of terminal windows (2 x 480 logical px) in "separate
+  // windows" mode: at large scales it is a little narrower (the user can drag its edge).
+  const listWidth = Math.min(280, Math.floor((SCREEN.w / 2 - 2 * 495) / ZOOM));
+  if (listWidth < 280) {
+    await js(`localStorage.setItem("ui.sidebarWidth", String(arguments[0])); return true;`, listWidth);
+    // Lock and unlock so the main window lays itself out again with it (not recorded).
+    await clickCss('.side-actions button[aria-label="Lock"]', { ms: 50 });
+    const again = await waitFor(async () => (await find('input[type="password"]'))[0], "lock screen");
+    await wd("POST", s(`/element/${again}/value`), { text: MASTER + ENTER });
+    await waitFor(() => find(".sidebar").then((x) => x[0]), "main window");
+    console.log(`list width ${listWidth}`);
+  }
   await sleep(1200);
   shot("empty");
 
@@ -496,7 +510,7 @@ try {
     const btn = await js(`return arguments[0].querySelector('button[title^="SFTP"]')`, { [ELEM]: tab });
     await clickEl(btn[ELEM]);
     await inWindow("SFTP", async () => {
-      await dialogFrame(1320, 840);
+      await dialogFrame(...scaled(880, 560));
       const row = (side, name) => waitFor(() => js(`return document.querySelector('.sftp-pane[data-side="${side}"] .sftp-row[data-name="${name}"]')`), `${side} ${name}`).then((e) => e[ELEM]);
       await sleep(1200);
       await clickEl(await row("remote", "app"));

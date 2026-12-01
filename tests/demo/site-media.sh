@@ -5,11 +5,11 @@ set -euo pipefail
 IN=/out OUT=/site/media
 mkdir -p "$OUT/clips"
 # The Connect dialog with its KeePassXC results (and a little of the window around it).
-convert "$IN/shots/credentials.png" -crop 2536x1550+172+150 +repage -resize 1600x -quality 84 "$OUT/credentials.webp"
+convert "$IN/shots/credentials.png" -crop 2760x1600+60+120 +repage -resize 1600x -quality 84 "$OUT/credentials.webp"
 # Themes: the top-left corner (list, tabs, terminal; below the window title bar) shows the theme at
 # thumbnail size.
 for t in cernux light midnight ember mint ocean; do
-  convert "$IN/shots/theme-$t.png" -crop 2160x1350+0+50 +repage -resize 1000x -quality 84 "$OUT/theme-$t.webp"
+  convert "$IN/shots/theme-$t.png" -crop 2700x1688+0+50 +repage -resize 1000x -quality 84 "$OUT/theme-$t.webp"
 done
 rm -rf "$OUT/clips" && mkdir -p "$OUT/clips"
 for n in hero root sftp sources import themes lock; do
