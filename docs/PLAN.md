@@ -1,6 +1,6 @@
 # Plan and status
 
-Where Cernux stands against its original specification (`SSH_CLIENT_SPEC.md`, in Portuguese),
+Where Cernux stands against its original specification (an internal document, not published),
 phase by phase. The project started from that document alone, with no earlier code.
 
 Legend: ✅ done and tested for real · 🧪 done, tested against a simulation only · ⏳ not started ·

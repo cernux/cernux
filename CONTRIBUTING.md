@@ -1,7 +1,6 @@
 # Contributing
 
-Thanks for wanting to help! Please read `DECISIONS.md` and `SECURITY.md` first (and, if you read
-Portuguese, the original specification in `SSH_CLIENT_SPEC.md`).
+Thanks for wanting to help! Please read `DECISIONS.md` and `SECURITY.md` first.
 
 ## What we accept (for now)
 * **Issues** (bugs, ideas, questions) and discussion of proposals are very welcome.

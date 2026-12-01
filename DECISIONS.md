@@ -1,7 +1,8 @@
 # Technical decisions
 
-Decisions taken while implementing `SSH_CLIENT_SPEC.md` v0.1, with deviations from the
-spec's *proposals*. Product requirements marked **mandatory** in the spec were not changed.
+Decisions taken while implementing Cernux's original specification (v0.1, an internal document,
+not published), with deviations from the spec's *proposals*. Product requirements marked
+**mandatory** in the spec were not changed. References such as "spec §7.3" point to it.
 
 | # | Topic | Decision | Status |
 |---|---|---|---|

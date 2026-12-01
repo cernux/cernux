@@ -11,7 +11,7 @@ the app, the tests and the asset generator read them.
 | `cernux-logo.svg` | full logo: mark, CERNUX wordmark, tagline |
 | `cernux-icon.svg` | square icon on its rounded background |
 | `cernux-icon-transparent.svg` | icon without the background |
-| `cernux-identity.md` | identity and implementation guide (Portuguese, original) |
+| `cernux-identity.md` | identity and implementation guide |
 | `cernux-social-preview.png` | GitHub social preview, generated (`scripts/gen-brand-assets.sh`) |
 
 ## Logo 01A
