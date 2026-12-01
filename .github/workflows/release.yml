@@ -86,6 +86,12 @@ jobs:
           targets: ${{ matrix.target }}
       # No dependency needs an install script (only fsevents has one: optional, macOS file watching).
       - run: npm ci --ignore-scripts
+      # The CI runs the macOS unit tests only weekly: no release without them (native Apple
+      # silicon build; the Intel one is cross-compiled on the same kind of runner).
+      - name: unit tests (macOS)
+        if: matrix.name == 'macos-aarch64'
+        working-directory: src-tauri
+        run: cargo test --locked --lib
       - name: the third-party notices match the locked dependencies
         if: runner.os == 'Linux'
         run: |

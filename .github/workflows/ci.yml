@@ -4,8 +4,8 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # Weekly audit (Mondays 05:17 UTC) of the locked dependencies against new RustSec and npm
-    # advisories; only the audit job runs on this trigger.
+    # Weekly (Mondays 05:17 UTC): audit of the locked dependencies against new RustSec and npm
+    # advisories, and the unit tests on all three systems (macOS included).
     - cron: '17 5 * * 1'
   workflow_dispatch:
 
@@ -18,11 +18,13 @@ permissions:
 
 jobs:
   test:
-    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-22.04, windows-latest, macos-latest]
+        # macOS only weekly and when run by hand: GitHub's macOS runners are often short of
+        # capacity and the job is then cancelled without running, which marks the commit as
+        # failed. The release workflow runs the unit tests on macOS before building.
+        platform: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-22.04", "windows-latest", "macos-latest"]' || '["ubuntu-22.04", "windows-latest"]') }}
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
