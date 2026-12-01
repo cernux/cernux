@@ -5,7 +5,7 @@
 //!   General. The request carries nothing about the user: the URL and a fixed User-Agent
 //!   (`tauri-plugin-updater/<version>`).
 //! * Every package is checked against the minisign public key in tauri.conf.json while it is
-//!   downloaded; nothing unsigned is installed. Only the release workflow's publish job holds the
+//!   downloaded; nothing unsigned is installed. Only the release workflow's sign job uses the
 //!   private key.
 //! * Installing is always the user's choice ("Update and restart"). Windows: the installer Cernux
 //!   was installed with (NSIS or MSI) runs and starts the new version; SSH sessions are closed and

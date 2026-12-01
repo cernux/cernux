@@ -98,9 +98,10 @@ which the app reads from the latest published release. It needs two repository s
 ## Automated GUI tests (Linux)
 `scripts/test-e2e.sh` drives the real app through `tauri-driver` + WebKitWebDriver (W3C
 WebDriver; `tests/e2e/run.mjs`, no npm dependencies) under Xvfb, against the disposable OpenSSH
-container: 30 steps, from creating the vault and connecting (server key, password, sudo) to
+container: 31 steps, from creating the vault and connecting (server key, password, sudo) to
 tabs and detached windows, SFTP, fonts, backups, a simulated Proxmox VE source with a self-signed
-certificate (`tests/e2e/mock-proxmox.mjs`), lock/unlock and restarts. Elements are found by
+certificate (`tests/e2e/mock-proxmox.mjs`), lock/unlock, restarts and the update check against a
+simulated Releases page (`tests/e2e/update-cert.sh`). Elements are found by
 selectors and text, not screen coordinates. The tests make no assumption about the home folder
 (CI starts with an empty one) and use a 1280x800 virtual screen. Requires the release binary
 (`scripts/build-in-docker.sh linux`, or `npx tauri build --no-bundle`) and `tauri-driver`
@@ -125,7 +126,7 @@ database) drive Cernux like a person would and record each scene with ffmpeg
 ## Third-party notices
 `scripts/gen-third-party-notices.sh` writes `public/licenses/THIRD-PARTY.txt` (licences of every
 crate and npm package compiled into the app, shown in Settings → About). Re-run it after any
-dependency change; CI and the release build fail when it is stale. Never edit the file by hand.
+dependency change; CI warns and the release build fails when it is stale. Never edit the file by hand.
 
 ## Manual GUI smoke test (Linux)
 Performed once for v0.1.0 (the automated GUI tests now cover the same ground) in a clean `debian:bookworm-slim` container with Xvfb and `xdotool`:

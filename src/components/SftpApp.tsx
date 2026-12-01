@@ -12,7 +12,8 @@ import { Modal } from "./ui";
 /**
  * SFTP window: local files on the left, server files on the right. Drag between the two panes
  * (or drop files from the system onto the window) to copy. Remote: new folder, rename, delete.
- * The local side is only browsed, never modified (except by downloads into the shown folder).
+ * Local side: new folder, rename, delete (to the Recycle Bin / Trash; permanent only with
+ * Shift+Delete and a confirmation), and downloads into the shown folder.
  * The folders shown are remembered per host (encrypted vault). Each side has a name filter:
  * typing letters while a side is selected starts filtering it (Esc clears). Column widths
  * (drag the separators in the header, double-click resets) are remembered on this computer.

@@ -9,7 +9,7 @@ What runs where, and how sure we are.
 
 | | Linux x64 | Windows x64 | macOS (Apple silicon / Intel) |
 |---|---|---|---|
-| Installer | ✅ .deb, .rpm, AppImage | ✅ setup.exe and .msi | 🔨 .dmg, built by the CI, not run on a Mac |
+| Installer | ✅ .deb, .rpm, AppImage | ✅ setup.exe; 🔨 .msi (built by the CI, not tried yet) | 🔨 .dmg, built by the CI, not run on a Mac |
 | Master password, lock, import, sources | ✅ unit tests | ✅ unit tests (CI) | ✅ unit tests (CI) |
 | SSH: password, key, server key, sudo | ✅ automated, against a real OpenSSH | ✅ daily use | ❔ |
 | SSH agent | 🔨 `SSH_AUTH_SOCK` | 🔨 OpenSSH agent pipe, then Pageant | 🔨 `SSH_AUTH_SOCK` |

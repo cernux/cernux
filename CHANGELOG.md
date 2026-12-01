@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.2.0 — 2026-11-30
+## 0.2.0 — not released yet
 The first public release, at https://github.com/cernux/cernux and https://cernux.github.io.
 
 **New: your servers from Zabbix and Proxmox VE** (Settings › Sources, DECISIONS D38)
@@ -23,8 +23,8 @@ The first public release, at https://github.com/cernux/cernux and https://cernux
   memory until Cernux locks, and never stored. Accounts with MFA are not supported yet.
 
 **New: updates from inside the app** (DECISIONS D40)
-* Once a day Cernux asks GitHub whether there is a newer version (Settings › General, on by
-  default; nothing about you is sent). A card at the bottom of the list shows it, with the
+* Shortly after you unlock it, and then once a day, Cernux asks GitHub whether there is a newer
+  version (Settings › General, on by default; nothing about you is sent). A card at the bottom of the list shows it, with the
   release notes.
 * "Update and restart" downloads it, checks its signature, closes the SSH sessions and opens the
   new version: Windows (setup.exe or MSI), macOS, Linux AppImage, and .deb/.rpm through your

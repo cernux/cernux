@@ -9,9 +9,9 @@ mitigation, said plainly.
 | Asset | Where it lives |
 |---|---|
 | SSH / sudo passwords | Password managers; in Cernux memory only during a connection |
-| Password-manager master passwords | Typed by the user, passed once to the provider (bw) and wiped; never stored |
+| Password-manager master passwords | Typed by the user, passed once to the provider (bw) and wiped; never stored, except the Bitwarden master password when the user switches on "Remember" (encrypted vault, see below) |
 | Bitwarden personal API key | Encrypted vault; child-process environment during `bw login` |
-| Zabbix / Proxmox VE API tokens (read-only) | Encrypted vault; memory during a sync; the `Authorization` header to the configured server only |
+| Zabbix / Proxmox VE API tokens (Cernux only reads; read-only tokens recommended) | Encrypted vault; memory during a sync; the `Authorization` header to the configured server only |
 | Passbolt passphrase | Typed by the user; memory only until lock; the `passbolt` child's standard input |
 | 1Password authorization | Held by the 1Password app and the `op` session; Cernux stores nothing |
 | `BW_SESSION` | Cernux memory; child-process environment during `bw` calls |
@@ -67,7 +67,7 @@ mitigation, said plainly.
 | Malicious API answers (Zabbix / Proxmox) | Parsed as data; addresses validated like imported ones (no options, no shell, loopback/link-local dropped); names are display text only; at most 10 000 hosts per source and 32 MiB per answer; 10 s connect / 60 s request timeouts; a failing source retried at most every 5 minutes; hosts no longer listed are only flagged, never deleted | A compromised source can add fake hosts to a list (you still choose credentials and confirm their server keys) |
 | `op` / `passbolt` secrets (D39) | No shell; clean environment; private working folder (deleted on lock) and private CLI configuration, so the user's own setup is never read or changed; the Passbolt passphrase on standard input only; no secret on the command line (tests record argv and check); search returns metadata only, the password is read only for the chosen entry; one `op` command at a time | 1Password: the approval granted in the 1Password app lasts as long as the app keeps it. Passbolt: same-user processes could read the child's standard input pipe while it runs |
 | Malicious update (D40) | Packages checked against the built-in minisign public key before anything is installed; the signature names its version (no replay of an old signed package, only newer versions offered); HTTPS; the private key only in repository secrets used by the `sign` job (read-only token, installers checked against the build checksums, no dependency code runs while the key is present) and in the owner's backup; installing only on the user's click; deb/rpm through `pkexec` with absolute paths, never a password typed into Cernux | Theft of the signing key together with control of the releases; a same-user process swapping the verified package in Cernux's private folder before `pkexec` reads it (same-user malware is out of scope) |
-| Update check revealing usage | One request a day to github.com: the URL and the plugin's User-Agent, no identifier; can be switched off | GitHub sees the IP address and the time |
+| Update check revealing usage | One request shortly after unlocking and then once a day (hourly while it fails) to github.com, redirected to GitHub's download host: the URL and the plugin's User-Agent, no identifier; can be switched off | GitHub sees the IP address and the time |
 | Supply chain | Lockfiles, pinned versions, CI audit, SBOM, checksums; new crate versions proposed only after a week | Upstream compromise |
 
 ## Out of scope

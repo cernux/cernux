@@ -36,7 +36,8 @@ and the head is Cernux, where they meet.
 ## What you get
 
 * **Hosts from what you already have:** text files of any kind (kept in sync when they change),
-  pasted text, Zabbix and Proxmox VE (read-only API tokens, synced on a schedule).
+  pasted text, Zabbix and Proxmox VE (synced on a schedule; Cernux only reads, so a read-only
+  API token is enough).
 * **Credentials from your password manager:** KeePassXC, KeePass 2 (through KeePassNatMsg),
   Bitwarden and Vaultwarden, 1Password, Passbolt. Several at once, limited per context if you
   like (only the client's vault for the client's servers).
@@ -52,10 +53,12 @@ and the head is Cernux, where they meet.
   default, set in Settings › General), Cernux locks and asks for your master password again.
   Your password managers are locked with it; your SSH sessions keep running in the background,
   or close, if you prefer.
-* **Updates when you say so:** once a day Cernux checks GitHub for a new version and shows a
-  notice. Updates are signed, and "Update and restart" waits for your click.
-* **Private:** no account, no telemetry, no cloud. The only thing Cernux asks the internet by
-  itself is whether there is a new version (nothing about you is sent; switch it off in Settings ›
+* **Updates when you say so:** shortly after you unlock it, and then once a day, Cernux checks
+  GitHub for a new version and shows a notice. Updates are signed, and "Update and restart" waits
+  for your click.
+* **Private:** no account, no telemetry, no cloud. Apart from the servers you set up (SSH, your
+  password managers, Zabbix, Proxmox VE), the only thing Cernux asks the internet by itself is
+  whether there is a new version (nothing about you is sent; switch it off in Settings ›
   General). Free and open source.
 
 Windows and Linux are used every day. macOS builds are made by the CI but have not been tried on a

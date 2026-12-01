@@ -83,4 +83,4 @@ the owner's request: a simple SFTP window, D22, and an encrypted backup, D23.)
 | A30 | 🧪 | isolated `BITWARDENCLI_APPDATA_DIR`; fake CLI test asserts no secrets in argv |
 | A31 | — | phase 3 |
 | A32 | ✅ | `destroy_removes_vault`, reset flow |
-| A33 | ✅ by design | no network except SSH, password managers and the Zabbix / Proxmox VE servers you add |
+| A33 | ✅ by design | no network except SSH, password managers, the Zabbix / Proxmox VE servers you add, and the update check to GitHub (can be switched off) |

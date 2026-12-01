@@ -61,8 +61,8 @@ otherwise travel across the network in the clear.
 
 The token is stored inside Cernux's encrypted data, like everything else. It is never shown in
 the window again, never written to logs, and sent only to the server you configured. If you
-change the server address, the token is deleted and Cernux asks for it again, so it can never
-end up at another server by mistake. Backups made "without credentials" leave it out.
+change the server address, the CA file or the certificate you confirmed, the token is deleted
+and Cernux asks for it again, so it can never end up at another server by mistake. Backups made "without credentials" leave it out.
 
 ## When something goes wrong
 

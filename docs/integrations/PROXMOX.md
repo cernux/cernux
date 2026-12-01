@@ -63,8 +63,9 @@ stays.
 ## Where the token lives
 
 Exactly as for Zabbix: inside Cernux's encrypted data, never shown again, sent only to the
-configured server, deleted if you change the server or the token ID, and left out of backups
-made without credentials.
+configured server, deleted if you change the server, the token ID, the CA file or the
+certificate you confirmed (after confirming a renewed certificate, enter the token again), and
+left out of backups made without credentials.
 
 ## When something goes wrong
 

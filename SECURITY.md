@@ -29,12 +29,14 @@ itself; it only lets anyone check. A security review is planned before version 1
   changed blocks the connection.
 * **Connections to Zabbix and Proxmox VE.** HTTPS only, with the operating system's certificates,
   your CA file, or a server certificate you confirmed after comparing its fingerprint. A changed
-  certificate is refused with a warning. Tokens are read-only, sent only to the server they were
-  entered for, and forgotten if you point the source at another server.
+  certificate is refused with a warning. Cernux only reads with the API tokens (give it read-only
+  ones); they are sent only to the server they were entered for, and forgotten if you point the
+  source at another server or change its certificate settings.
 * **Updates.** Every update is signed with a key that only the release workflow uses; Cernux
   installs nothing whose signature does not match, and the signature names the version, so an
   old package cannot be passed off as a new one. Installing always waits for your click. The
-  daily check sends only the request itself (switch it off in Settings › General).
+  check (after unlocking, then once a day) sends only the request itself (switch it off in Settings
+  › General).
 * **The interface.** The window (WebView) never receives secrets, has no access to your files or
   to a shell, and runs under a strict content policy. Every action is checked in the backend:
   is Cernux unlocked, and is the window allowed to do this?
