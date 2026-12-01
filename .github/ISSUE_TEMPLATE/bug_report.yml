@@ -1,0 +1,84 @@
+name: Bug report
+description: Something does not work as described
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report it.
+
+        **Never paste passwords, private keys, API tokens or real server addresses.** Use made-up values (for example `10.0.0.10`, `user`).
+        Security problems go to the [private reporting form](https://github.com/cernux/cernux/security/advisories/new), not to a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Cernux version
+      description: Settings › About
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - macOS (Apple silicon)
+        - macOS (Intel)
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Installed with
+      options:
+        - setup.exe
+        - .msi
+        - .deb
+        - .rpm
+        - AppImage
+        - .dmg
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - SSH connection or terminal
+        - SFTP
+        - KeePassXC
+        - KeePass 2 (KeePassNatMsg)
+        - Bitwarden or Vaultwarden
+        - 1Password
+        - Passbolt
+        - Zabbix
+        - Proxmox VE
+        - Importing files
+        - Updates
+        - Lock or master password
+        - Something else
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. …
+        2. …
+  - type: textarea
+    id: details
+    attributes:
+      label: Error message and versions
+      description: The exact message Cernux shows helps most, plus the versions of the other software involved (KeePassXC, bw, op, passbolt CLI, Zabbix, Proxmox VE, the OpenSSH server).
+      render: text

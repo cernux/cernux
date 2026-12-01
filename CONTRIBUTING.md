@@ -1,6 +1,7 @@
 # Contributing
 
-Thanks for wanting to help! Please read `DECISIONS.md` and `SECURITY.md` first.
+Thanks for wanting to help! Please read `DECISIONS.md` and `SECURITY.md` first, and follow the
+[code of conduct](CODE_OF_CONDUCT.md) in issues and discussions.
 
 ## What we accept (for now)
 * **Issues** (bugs, ideas, questions) and discussion of proposals are very welcome.

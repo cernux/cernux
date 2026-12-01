@@ -1,0 +1,33 @@
+name: Idea or request
+description: Something Cernux could do better, or does not do yet
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before asking, a quick look at [what Cernux does not do yet](https://github.com/cernux/cernux/blob/main/docs/LIMITATIONS.md) may already answer it.
+  - type: textarea
+    id: want
+    attributes:
+      label: What would you like to do
+      description: Describe the situation, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today
+      description: With Cernux or another tool.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - SSH connection or terminal
+        - SFTP
+        - Password managers
+        - Host sources (files, Zabbix, Proxmox VE)
+        - Windows and tabs
+        - Security
+        - Something else
