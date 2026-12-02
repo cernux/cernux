@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.3 — 2026-12-02
+
 **Changed**
 * "Connect as root" uses the remembered credential and the method saved for the host, like
   "Connect": the dialog only opens the first time.
