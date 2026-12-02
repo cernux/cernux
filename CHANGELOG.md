@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.2 — 2026-12-02
+
 **Fixed**
 * "Become root" failed on servers where sudo needs no password only for a shell or for `su`
   (rules such as `NOPASSWD: /bin/bash` or `NOPASSWD: /usr/bin/su -`): Cernux first ran
