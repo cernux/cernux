@@ -55,7 +55,7 @@ state     = XChaCha20-Poly1305-Open(K_state, state_nonce, state_ciphertext, AAD_
 See `src-tauri/src/model.rs`. Contents: contexts, inventories (names, synced source files, and
 live sources: Zabbix / Proxmox VE address, token id, filter, CA file path, confirmed certificate
 fingerprint, last sync results), hosts (normalized address, port, optional
-label/hostname/username, credential **references**, "become root" opt-in, method and password choice), provider instances (non-secret
+label/hostname/username, credential **references**, "become root" opt-in and method), provider instances (non-secret
 config, including the 1Password account/vault and the Passbolt private key file *path*), provider
 auth material (Bitwarden personal API key; KeePass association id + public identification key),
 live source API tokens (`source_secrets`, DECISIONS D38), manual

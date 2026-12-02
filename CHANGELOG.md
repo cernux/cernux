@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Changed**
+* "Connect as root" uses the remembered credential and the method saved for the host, like
+  "Connect": the dialog only opens the first time.
+* No password choice for "become root" any more: if sudo asks, the login password is typed once
+  into sudo's own prompt; if there is none, or sudo rejects it, you type it in the terminal.
+  "Ask me" and "no password" (0.2.2) now work like this, and a vault that 0.2.2 saved with them
+  opens again in 0.2.1 or older once this version has saved it (DECISIONS D41).
+
 ## 0.2.2 — 2026-12-02
 
 **Fixed**

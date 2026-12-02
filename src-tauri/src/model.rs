@@ -345,18 +345,18 @@ pub struct CredentialRef {
     pub credential_ref: String,
 }
 
+/// Which password answers sudo's one-time prompt, only when sudo asks for one (D08, D41).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SudoSource {
-    /// Use the password of the same credential used for SSH (only for password logins).
+    /// The password of the login credential (the entry chosen with a key included). Without
+    /// one, or when sudo rejects it, the prompt is left to the user. "manual" (until 0.2.2) and
+    /// "no_password" (0.2.2) are read as this since 0.2.3: the choice was removed (D41).
     #[default]
+    #[serde(alias = "manual", alias = "no_password")]
     SamePassword,
-    /// Ask the user at the time of elevation.
-    Manual,
-    /// A different credential from a provider.
+    /// A different credential from a provider (no interface sets it; kept for existing data).
     ProviderRef { provider_id: String, credential_ref: String },
-    /// Never send a password (NOPASSWD rules); if sudo asks anyway, the user answers (D41).
-    NoPassword,
 }
 
 /// How to become root, typed in the shell like the user would (D41).
@@ -779,6 +779,18 @@ pub fn normalize_address(a: &str) -> AppResult<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removed_sudo_choices_read_as_automatic() {
+        use super::{SudoConfig, SudoMethod, SudoSource};
+        for old in ["manual", "no_password", "same_password"] {
+            let c: SudoConfig = serde_json::from_str(&format!(r#"{{"enabled":true,"source":{{"type":"{old}"}}}}"#)).unwrap();
+            assert_eq!(c.source, SudoSource::SamePassword);
+            assert_eq!(c.method, SudoMethod::SudoI);
+            // Written back in the form 0.2.1 and older can read.
+            assert!(serde_json::to_string(&c).unwrap().contains(r#""source":{"type":"same_password"}"#));
+        }
+    }
+
     use super::*;
 
     #[test]

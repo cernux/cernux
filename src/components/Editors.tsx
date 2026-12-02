@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
-import type { AgentIdentityView, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig, SudoMethod, SudoSource } from "../types";
+import type { AgentIdentityView, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig, SudoMethod } from "../types";
 import { Field, Modal, StateBadge, SecretInput } from "./ui";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
@@ -13,47 +13,31 @@ export const SUDO_METHODS: { value: SudoMethod; label: string }[] = [
   { value: "sudo_i", label: "sudo -i" },
   { value: "sudo_s", label: "sudo -s" },
   { value: "sudo_su", label: "sudo su -" },
-  { value: "su", label: "su - (root's password)" },
+  { value: "su", label: "su - (you type root's password)" },
 ];
 
 /**
- * How to become root, and which password answers sudo's prompt (only when sudo asks for one).
- * `su -` asks for root's password: the user types it (never answered automatically).
+ * How to become root. There is no password choice (D41): if sudo's own prompt asks, the login
+ * password is typed once; without one, or when sudo rejects it, the user types it.
  */
-export function SudoSelects(props: {
-  method: SudoMethod;
-  source: SudoSource;
-  allowSame: boolean;
-  onChange: (method: SudoMethod, source: SudoSource) => void;
-}) {
-  const src = props.source.type === "provider_ref" ? "manual" : props.source.type;
-  const toSource = (t: string): SudoSource =>
-    t === "no_password" ? { type: "no_password" } : t === "same_password" ? { type: "same_password" } : { type: "manual" };
+export function SudoMethodSelect(props: { method: SudoMethod; onChange: (method: SudoMethod) => void }) {
   return (
-    <>
-      <select aria-label="How to become root" value={props.method} onChange={(e) => props.onChange(e.target.value as SudoMethod, props.source)}>
-        {SUDO_METHODS.map((m) => (
-          <option key={m.value} value={m.value}>
-            {m.label}
-          </option>
-        ))}
-      </select>
-      {props.method === "su" ? (
-        <select aria-label="Root password" disabled value="typed">
-          <option value="typed">you type root's password</option>
-        </select>
-      ) : (
-        <select aria-label="sudo password" value={src} onChange={(e) => props.onChange(props.method, toSource(e.target.value))}>
-          {(props.allowSame || src === "same_password") && <option value="same_password">password: automatic (login credential)</option>}
-          <option value="manual">password: ask me</option>
-          <option value="no_password">no password (NOPASSWD)</option>
-        </select>
-      )}
-    </>
+    <select
+      aria-label="How to become root"
+      title="If sudo asks for a password, the login password is typed once; otherwise you type it"
+      value={props.method}
+      onChange={(e) => props.onChange(e.target.value as SudoMethod)}
+    >
+      {SUDO_METHODS.map((m) => (
+        <option key={m.value} value={m.value}>
+          {m.label}
+        </option>
+      ))}
+    </select>
   );
 }
 
-function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => void; allowSame: boolean }) {
+function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => void }) {
   const v = props.value;
   return (
     <div className="row">
@@ -61,14 +45,7 @@ function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => voi
         <input type="checkbox" checked={v.enabled} onChange={(e) => props.onChange({ ...v, enabled: e.target.checked })} /> Become root after
         login
       </label>
-      {v.enabled && (
-        <SudoSelects
-          method={v.method}
-          source={v.source}
-          allowSame={props.allowSame}
-          onChange={(method, source) => props.onChange({ ...v, method, source })}
-        />
-      )}
+      {v.enabled && <SudoMethodSelect method={v.method} onChange={(method) => props.onChange({ ...v, method })} />}
     </div>
   );
 }
@@ -182,7 +159,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
           <input value={label} onChange={(e) => setLabel(e.target.value)} />
         </Field>
       </div>
-      <SudoEditor value={sudo} onChange={setSudo} allowSame />
+      <SudoEditor value={sudo} onChange={setSudo} />
       <LoginKeyField value={loginKey} onChange={setLoginKey} state={props.state} toast={props.toast} />
       {h.entry_title && (
         <p className="small muted">
@@ -498,11 +475,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       {(auth.type === "search" || auth.type === "provider_ref" || auth.type === "ask_password") && (
         <LoginKeyField value={loginKey} onChange={setLoginKey} state={st} toast={props.toast} />
       )}
-      <SudoEditor
-        value={sudo}
-        onChange={setSudo}
-        allowSame={auth.type === "ask_password" || auth.type === "provider_ref" || auth.type === "search"}
-      />
+      <SudoEditor value={sudo} onChange={setSudo} />
       <div className="actions">
         <button
           className="primary"

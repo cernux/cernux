@@ -74,7 +74,7 @@ the owner's request: a simple SFTP window, D22, and an encrypted backup, D23.)
 | A19/A20 | ✅ | picker; no automatic attempts; `autoPick` tests |
 | A21 | ✅ password/key · ⏳ agent on real agent | `it_tests` |
 | A22 | ✅ | `it_tests::ssh_it_password_hostkey_and_sudo` |
-| A23/A24 | ✅ | `it_tests` (same password, manual wrong password, NOPASSWD) |
+| A23/A24 | ✅ | `it_tests` (same password, rejected password then typed by the user, NOPASSWD) |
 | A25 | ✅ | `sudo_watch_split_markers_and_echo_safety` |
 | A26 | ✅ Linux GUI end-to-end · ⏳ Windows/macOS | detach → type → re-attach without reconnect |
 | A27 | ✅ by design | sessions independent of providers |

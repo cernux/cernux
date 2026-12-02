@@ -98,7 +98,6 @@ pub enum InputKind {
     Username,
     Password,
     KeyPassphrase,
-    SudoPassword,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -886,7 +885,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
 
     // ---- 5. Optional sudo (opt-in)
     if let Some(src) = &req.sudo {
-        run_sudo(ctx, &session, req.sudo_method, src, password.take(), &query, &plan).await;
+        run_sudo(ctx, &session, req.sudo_method, src, password.take(), &query).await;
     }
     drop(password);
     Ok(())
@@ -1409,7 +1408,6 @@ async fn run_sudo(
     src: &SudoSource,
     mut same_password: Option<Zeroizing<String>>,
     query: &HostQuery,
-    plan: &Plan,
 ) {
     let emit = |status: SudoStatus, message: &str| ctx.emit(ConnectEvent::Sudo { status, message: message.into() });
     let cmd = sudo::label(method);
@@ -1436,9 +1434,7 @@ async fn run_sudo(
     }
     let src_desc = match src {
         SudoSource::SamePassword => "password of the login credential".to_string(),
-        SudoSource::Manual => "password typed by you".to_string(),
         SudoSource::ProviderRef { provider_id, .. } => format!("password from {}", provider_name(&ctx.app, provider_id).await),
-        SudoSource::NoPassword => "no password".to_string(),
     };
     emit(SudoStatus::Started, &format!("Becoming root with {cmd}..."));
     let deadline = tokio::time::Instant::now() + SUDO_TIMEOUT;
@@ -1469,17 +1465,11 @@ async fn run_sudo(
                 // Fetching the password may take a while (dialog, KeePassXC confirmation, bw):
                 // never longer than sudo itself waits by default (5 minutes).
                 let resolve = async { match src {
-                    SudoSource::NoPassword => Err((
+                    // Without a login password (key or agent) the prompt is the user's (D41).
+                    SudoSource::SamePassword => same_password.take().ok_or((
                         SudoStatus::NotConfirmed,
-                        "sudo asks for a password, but this host is set to \"no password\". Type it in the terminal.".into(),
+                        "sudo asks for a password and this login has none (key or agent). Type it in the terminal.".into(),
                     )),
-                    SudoSource::SamePassword => same_password
-                        .take()
-                        .ok_or((SudoStatus::Failed, "No SSH password available for sudo (key/agent login). Type it in the terminal.".into())),
-                    SudoSource::Manual => ctx
-                        .ask_input(InputKind::SudoPassword, format!("sudo password on {}", plan.address))
-                        .await
-                        .map_err(|_| (SudoStatus::Cancelled, "sudo password not provided. Type it in the terminal or cancel with Ctrl+C.".into())),
                     SudoSource::ProviderRef { provider_id, credential_ref } => match ctx.app.provider(provider_id).await {
                         Ok(p) => p.resolve(credential_ref, query).await.map(|r| r.password).map_err(|e| (SudoStatus::Failed, e.to_string())),
                         Err(e) => Err((SudoStatus::Failed, e.to_string())),

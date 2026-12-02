@@ -117,12 +117,8 @@ export interface Association {
   last_verified_at: number | null;
 }
 
-export type SudoSource =
-  | { type: "same_password" }
-  | { type: "manual" }
-  | { type: "provider_ref"; provider_id: string; credential_ref: string }
-  /** Never send a password (NOPASSWD); if sudo asks anyway, the user answers. */
-  | { type: "no_password" };
+/** Password typed into sudo's own prompt, only if sudo asks, once (D41); otherwise the user types it. */
+export type SudoSource = { type: "same_password" } | { type: "provider_ref"; provider_id: string; credential_ref: string };
 
 /** How to become root, typed in the shell: sudo -i, sudo -s, sudo su -, su - (root's password). */
 export type SudoMethod = "sudo_i" | "sudo_s" | "sudo_su" | "su";
@@ -348,7 +344,7 @@ export interface ConnectRequest {
   purpose?: "shell" | "sftp";
 }
 
-export type InputKind = "username" | "password" | "key_passphrase" | "sudo_password";
+export type InputKind = "username" | "password" | "key_passphrase";
 export type SudoStatus = "started" | "password_sent" | "elevated" | "rejected" | "not_confirmed" | "cancelled" | "failed";
 
 export interface AgentIdentityView {

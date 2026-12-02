@@ -203,17 +203,6 @@ async fn ssh_it_password_hostkey_and_sudo() {
     assert_eq!(evs.iter().find(|e| e["type"] == "failed").unwrap()["credential_status"], "rejected");
     assert_eq!(evs.iter().filter(|e| e["type"] == "input_required").count(), 1);
 
-    // Wrong sudo password: sent once, then "rejected"; never retried.
-    let evs = drive(
-        &h,
-        req(CredentialChoice::AskPassword, Some(SudoSource::Manual)),
-        vec![("password", Some("alice-pass-123".into())), ("sudo_password", Some("bad-sudo".into()))],
-        false,
-    )
-    .await;
-    let sudo: Vec<_> = evs.iter().filter(|e| e["type"] == "sudo").map(|e| e["status"].as_str().unwrap().to_string()).collect();
-    assert!(sudo.contains(&"rejected".to_string()), "{sudo:?}");
-
     // A22: changed host key blocks BEFORE authentication.
     h.app
         .mutate(|s| {
@@ -236,19 +225,45 @@ async fn ssh_it_nopasswd_sudo_sends_no_secret() {
     let h = harness(&addr, port, "bob").await;
     let evs = drive(
         &h,
-        req(CredentialChoice::AskPassword, Some(SudoSource::Manual)),
+        req(CredentialChoice::AskPassword, Some(SudoSource::SamePassword)),
         vec![("password", Some("bob-pass-123".into()))],
         true,
     )
     .await;
-    let sudo: Vec<_> = evs.iter().filter(|e| e["type"] == "sudo").map(|e| e["status"].as_str().unwrap().to_string()).collect();
+    let sudo = sudo_statuses(&evs);
     assert!(sudo.contains(&"elevated".to_string()), "{sudo:?}");
     assert!(!sudo.contains(&"password_sent".to_string()), "NOPASSWD must not send a secret");
-    // The manual sudo prompt was never shown.
+    // Only the login password was asked.
     assert_eq!(evs.iter().filter(|e| e["type"] == "input_required").count(), 1);
-    // "No password" on a NOPASSWD server.
-    let evs = drive(&h, req(CredentialChoice::AskPassword, Some(SudoSource::NoPassword)), vec![("password", Some("bob-pass-123".into()))], false).await;
-    assert!(sudo_statuses(&evs).contains(&"elevated".to_string()), "{evs:?}");
+    h.app.sessions.close_all().await;
+}
+
+/// `Defaults:gina rootpw`: sudo asks for root's password, so the login password is rejected.
+/// It is sent once, never again; the prompt is left to the user, who types root's password,
+/// and the root shell is recognised.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_sudo_rejected_then_typed_by_user() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "gina").await;
+    let evs = drive(
+        &h,
+        req(CredentialChoice::AskPassword, Some(SudoSource::SamePassword)),
+        vec![("password", Some("gina-pass-123".into()))],
+        true,
+    )
+    .await;
+    let sudo = sudo_statuses(&evs);
+    assert_eq!(sudo.iter().filter(|s| *s == "password_sent").count(), 1, "{sudo:?}");
+    assert!(sudo.contains(&"rejected".to_string()) && !sudo.contains(&"elevated".to_string()), "{sudo:?}");
+    let sid = session_id(&evs);
+    assert!(!h.app.sessions.list().into_iter().find(|s| s.id == sid).unwrap().summary.elevated);
+    let out = run_cmd(&h, &sid, "root-pass-123\n", "root@").await;
+    assert!(!out.contains("root-pass-123") && !out.contains("gina-pass-123"), "{out}");
+    let sum = wait_elevated(&h, &sid, true).await;
+    assert!(sum.elevated, "{sum:?}");
+    let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
+    assert!(out.contains("UID=0"), "{out}");
     h.app.sessions.close_all().await;
 }
 
@@ -307,7 +322,7 @@ async fn ssh_it_sudo_su_only_nopasswd() {
     let h = harness(&addr, port, "frank").await;
     let evs = drive(
         &h,
-        req_m(CredentialChoice::AskPassword, Some(SudoSource::NoPassword), SudoMethod::SudoSu),
+        req_m(CredentialChoice::AskPassword, Some(SudoSource::SamePassword), SudoMethod::SudoSu),
         vec![("password", Some("frank-pass-123".into()))],
         true,
     )
@@ -329,8 +344,8 @@ async fn ssh_it_sudo_methods_with_password_and_su() {
     let h = harness(&addr, port, "alice").await;
     let evs = drive(
         &h,
-        req_m(CredentialChoice::AskPassword, Some(SudoSource::Manual), SudoMethod::SudoS),
-        vec![("password", Some("alice-pass-123".into())), ("sudo_password", Some("alice-pass-123".into()))],
+        req_m(CredentialChoice::AskPassword, Some(SudoSource::SamePassword), SudoMethod::SudoS),
+        vec![("password", Some("alice-pass-123".into()))],
         true,
     )
     .await;
@@ -350,17 +365,18 @@ async fn ssh_it_sudo_methods_with_password_and_su() {
     let sudo = sudo_statuses(&evs);
     assert!(sudo.contains(&"password_sent".to_string()) && sudo.contains(&"elevated".to_string()), "{sudo:?}");
 
-    // Host set to "no password" but sudo asks: the prompt is left to the user, nothing is sent.
+    // Key login (no password to send) and sudo asks: the prompt is left to the user.
+    let Some((_, _, key)) = env() else { return };
     let evs = drive(
         &h,
-        req_m(CredentialChoice::AskPassword, Some(SudoSource::NoPassword), SudoMethod::SudoI),
-        vec![("password", Some("alice-pass-123".into()))],
+        req_m(CredentialChoice::KeyFile { path: key, passphrase_ref: None, entry: None }, Some(SudoSource::SamePassword), SudoMethod::SudoI),
+        vec![("key_passphrase", Some("key-pass-123".into()))],
         false,
     )
     .await;
     let sudo = sudo_statuses(&evs);
     assert!(sudo.contains(&"not_confirmed".to_string()) && !sudo.contains(&"password_sent".to_string()), "{sudo:?}");
-    assert!(sudo_message(&evs, "not_confirmed").contains("no password"), "{evs:?}");
+    assert!(sudo_message(&evs, "not_confirmed").contains("has none"), "{evs:?}");
     // The prompt is shown; the user answers it and the root shell is recognised.
     let sid = session_id(&evs);
     let out = run_cmd(&h, &sid, "", "SSHC%").await;

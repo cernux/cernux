@@ -712,7 +712,7 @@ export default function MainView() {
           {menu.host && (
             <>
               <button onClick={() => (setMenu(null), connectHost(menu.host!))}>{t("menu.connect")}</button>
-              <button onClick={() => (setMenu(null), connectHost(menu.host!, "pick", true))}>{t("menu.connectRoot")}</button>
+              <button onClick={() => (setMenu(null), connectHost(menu.host!, "auto", true))}>{t("menu.connectRoot")}</button>
               <button onClick={() => (setMenu(null), connectHost(menu.host!, "pick"))}>{t("menu.otherCredential")}</button>
               <button onClick={() => (setMenu(null), connectHost(menu.host!, "all"))}>{t("menu.searchAll")}</button>
               <button onClick={() => (setMenu(null), startFlow({ target: { type: "host", host_id: menu.host!.id }, host: menu.host!, mode: "auto", asRoot: false, purpose: "sftp" }))}>

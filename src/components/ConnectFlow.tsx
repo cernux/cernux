@@ -4,7 +4,7 @@ import { api, errorMessage } from "../api";
 import { autoPick, rememberedCredential } from "../logic";
 import type { ConnectEvent, ConnectRequest, CredentialChoice, Host, Profile, ProviderResult, SearchResult, SearchTarget, SudoMethod, SudoSource, Target, SaveOffer } from "../types";
 import { Modal, SecretInput, StateBadge } from "./ui";
-import { SudoSelects } from "./Editors";
+import { SudoMethodSelect } from "./Editors";
 
 export interface FlowSpec {
   key: string;
@@ -66,7 +66,8 @@ export default function ConnectFlow(props: {
   const [asRoot, setAsRoot] = useState(
     !isSftp && (spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot)),
   );
-  const [sudoSrc, setSudoSrc] = useState<SudoSource>(host?.sudo.source ?? spec.profile?.sudo.source ?? { type: "same_password" });
+  // Kept as saved (no choice in the interface, D41).
+  const [sudoSrc] = useState<SudoSource>(host?.sudo.source ?? spec.profile?.sudo.source ?? { type: "same_password" });
   const [sudoMethod, setSudoMethod] = useState<SudoMethod>(host?.sudo.method ?? spec.profile?.sudo.method ?? "sudo_i");
   const [rememberSudo, setRememberSudo] = useState(true);
   const [rememberChoice, setRememberChoice] = useState(true);
@@ -520,15 +521,7 @@ export default function ConnectFlow(props: {
             <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root after login
           </label>
           {asRoot && (
-            <SudoSelects
-              method={sudoMethod}
-              source={sudoSrc}
-              allowSame
-              onChange={(m, src) => {
-                setSudoMethod(m);
-                setSudoSrc(src);
-              }}
-            />
+            <SudoMethodSelect method={sudoMethod} onChange={setSudoMethod} />
           )}
           {host && (asRoot || host.sudo.enabled) && (
             <label className="check small">
