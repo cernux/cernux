@@ -4,9 +4,10 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # Weekly (Mondays 05:17 UTC): audit of the locked dependencies against new RustSec and npm
-    # advisories, and the unit tests on all three systems (macOS included).
-    - cron: '17 5 * * 1'
+    # Weekly (Sundays 12:17 UTC): audit of the locked dependencies against new RustSec and npm
+    # advisories, and the unit tests on all three systems (macOS included). Finished before the
+    # maintainer's Sunday afternoon check, also in summer time and when GitHub starts it late.
+    - cron: '17 12 * * 0'
   workflow_dispatch:
 
 permissions:
