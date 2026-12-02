@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-02
+
 **Fixed**
 * "Separate windows" could open the same terminal in two windows when it was turned on right
   after a window had been re-attached as a tab. A terminal now always has at most one window.

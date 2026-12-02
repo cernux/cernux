@@ -1,6 +1,6 @@
 [package]
 name = "cernux"
-version = "0.2.0"
+version = "0.2.1"
 description = "Cernux - where hosts meet credentials. Open-source SSH client that finds your servers in inventories, logs, Zabbix and Proxmox VE, and takes their passwords from the password managers you already use"
 authors = ["The Cernux authors"]
 license = "GPL-3.0-or-later"
