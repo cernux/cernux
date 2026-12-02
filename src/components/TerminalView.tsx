@@ -550,8 +550,7 @@ function PasswordChooser(props: { sessionId: string; onClose: () => void }) {
       </div>
       {err && <div className="error small">{err}</div>}
       <p className="muted small">
-        The password is typed only if the last terminal line is a password prompt (e.g. "[sudo] password for…:", "Password:"). Enter sends,
-        Esc cancels.
+        The password is typed only if the last terminal line is a password prompt (e.g. "[sudo] password for…:", "Password:").
       </p>
       <div className="actions">
         <button className="primary" disabled={!list?.length || sending} onClick={() => send(list?.[sel])}>

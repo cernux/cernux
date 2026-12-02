@@ -425,7 +425,7 @@ export default function SftpApp() {
   /** Shift+→ / Shift+←: copy the selection of `from` to the other side. */
   const copyToOther = (from: Side) => {
     const names = pane(from).sel;
-    if (!names.length) return setHint("Select files first (↑/↓, Shift+↑/↓ or the mouse).");
+    if (!names.length) return setHint("Select files first.");
     if (from === "local")
       upload(
         names.map((n) => localJoin(local.path, n)),
@@ -569,7 +569,7 @@ export default function SftpApp() {
   /** F2 / Ctrl+R: rename the selected item in place. */
   const startRename = (side: Side) => {
     const p = pane(side);
-    if (p.sel.length !== 1) return setHint("Select one file or folder to rename (F2 or Ctrl+R).");
+    if (p.sel.length !== 1) return setHint("Select one file or folder to rename.");
     setRenaming({ side, name: p.sel[0] });
   };
   const finishRename = async (side: Side, from: string, to: string | null) => {
@@ -912,10 +912,10 @@ export default function SftpApp() {
         <div className="sftp-head">
           <b>{side === "local" ? "This computer" : `Server: ${info.title}`}</b>
           <div className="sftp-tools">
-            <button className="icon" title="Back (mouse back button)" aria-label="Back" disabled={!hist[side].back.length} onClick={() => goHist(side, "back")}>
+            <button className="icon" title="Back" aria-label="Back" disabled={!hist[side].back.length} onClick={() => goHist(side, "back")}>
               <IconBack />
             </button>
-            <button className="icon" title="Forward (mouse forward button)" aria-label="Forward" disabled={!hist[side].fwd.length} onClick={() => goHist(side, "fwd")}>
+            <button className="icon" title="Forward" aria-label="Forward" disabled={!hist[side].fwd.length} onClick={() => goHist(side, "fwd")}>
               <IconForward />
             </button>
             <button className="icon" title="Home folder" onClick={() => (side === "local" ? loadLocal(info.local_home) : loadRemote(info.remote_home))}>
@@ -936,7 +936,7 @@ export default function SftpApp() {
           />
           <button
             className={rp?.side === side ? "icon sftp-recent-btn active" : "icon sftp-recent-btn"}
-            title="Recent folders (Ctrl+↓: hold Ctrl, press ↓ to choose, release to open)"
+            title="Recent folders (Ctrl+↓)"
             aria-label="Recent folders"
             onClick={() => (rp?.side === side ? setRp(null) : (setFocus(side), openRecents(side, "click", 1)))}
           >
@@ -949,7 +949,7 @@ export default function SftpApp() {
             aria-label={side === "local" ? "Filter this computer's files" : "Filter the server's files"}
             title={
               filterError ??
-              "Text: names containing it. * = any characters, ? = one character (e.g. *cli*, *.log, cli?.txt). /…/ = regular expression. Typing while this side is selected starts it; Esc clears."
+              "* = any characters, ? = one character, /…/ = regular expression. Typing while this side is selected starts the filter."
             }
             value={filter}
             spellCheck={false}
@@ -976,7 +976,7 @@ export default function SftpApp() {
         {rp?.side === side && (
             <div className="sftp-recent" role="listbox" aria-label="Recent folders">
               <div className="sftp-recent-head muted">
-                Recent folders · {rp.via === "ctrl" ? "release Ctrl to open" : "Enter or click opens, Esc closes"}
+                Recent folders{rp.via === "ctrl" ? " · release Ctrl to open" : ""}
               </div>
               {recents[side].map((path, i) => (
                 <div
@@ -1015,11 +1015,11 @@ export default function SftpApp() {
           <span />
           <span className="sftp-col name">
             Name
-            <i className="sftp-resize" title="Drag to resize (double-click resets)" onPointerDown={(e) => startResize(side, "name", e)} onDoubleClick={() => resetCols(side)} />
+            <i className="sftp-resize" onPointerDown={(e) => startResize(side, "name", e)} onDoubleClick={() => resetCols(side)} />
           </span>
           <span className="sftp-col size">
             Size
-            <i className="sftp-resize" title="Drag to resize (double-click resets)" onPointerDown={(e) => startResize(side, "size", e)} onDoubleClick={() => resetCols(side)} />
+            <i className="sftp-resize" onPointerDown={(e) => startResize(side, "size", e)} onDoubleClick={() => resetCols(side)} />
           </span>
           <span className="sftp-col date">Modified</span>
         </div>
@@ -1046,7 +1046,7 @@ export default function SftpApp() {
           />
           {!p.loading && !p.entries.length && !p.error && <div className="muted small sftp-empty">Empty folder</div>}
           {!p.loading && p.entries.length > 0 && !list.length && (
-            <div className="muted small sftp-empty">No names match “{filter.trim()}” (Esc clears the filter).</div>
+            <div className="muted small sftp-empty">No names match “{filter.trim()}”.</div>
           )}
         </div>
       </section>
@@ -1072,7 +1072,7 @@ export default function SftpApp() {
         <div className="sftp-hint">
           <span className={hint ? "" : "muted"}>
             {hint ??
-              "↑↓ files · Shift+↑↓ select · ←→ / Tab side · Enter open · Backspace up · mouse ◀▶ back/forward · F2 / Ctrl+R rename · Shift+→ / Shift+← copy to the other side · Del delete (Shift+Del permanently) · Ctrl+↓ recent folders · type to filter · drag to copy"}
+              "Shift+→ / Shift+← copy to the other side · Ctrl+↓ recent folders · type to filter"}
           </span>
           {finished >= 2 && (
             <button className="link" onClick={() => setTransfers((ts) => ts.filter((t) => t.state === "running" || t.state === "queued"))}>

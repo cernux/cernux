@@ -503,7 +503,7 @@ export default function ConnectFlow(props: {
         {total > 0 && (
         <label className="check small">
           <input type="checkbox" checked={rememberChoice} onChange={(e) => setRememberChoice(e.target.checked)} /> Remember this choice
-          {host ? " for this host" : " for this connection"} (next time it connects directly; if it fails you choose again)
+          {host ? " for this host" : " for this connection"}
         </label>
         )}
         {!isSftp && (
@@ -554,7 +554,7 @@ export default function ConnectFlow(props: {
           <button onClick={() => ((pickedRef.current = true), startConnect({ type: "ask_password" }))}>Type password</button>
           <button onClick={() => ((pickedRef.current = true), startConnect({ type: "agent", fingerprint: null }))}>SSH agent</button>
           <button
-            title={selected ? "Log in with a key file; the selected entry gives the username, passphrase and sudo password" : "Log in with a key file"}
+            title={selected ? "The selected entry gives the username, passphrase and sudo password" : undefined}
             onClick={async () => {
               const p = await open({ multiple: false, directory: false, title: "Select private key" });
               if (typeof p === "string") {

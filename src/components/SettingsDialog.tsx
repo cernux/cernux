@@ -487,7 +487,7 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
                       key={p.id}
                       className={all ? "pill-toggle on dim" : allowed.includes(p.id) ? "pill-toggle on" : "pill-toggle"}
                       aria-pressed={all || allowed.includes(p.id)}
-                      title={all ? `${p.name} (included in All; click to exclude it)` : allowed.includes(p.id) ? `${p.name}: searched (click to exclude)` : `${p.name}: not searched (click to include)`}
+                      title={all ? "Included in All" : undefined}
                       onClick={() => toggle(p.id)}
                     >
                       {p.name}
@@ -586,7 +586,6 @@ function InlineName(props: {
   return (
     <button
       className={`inline-name ${props.className}`}
-      title="Click to rename"
       onClick={() => {
         done.current = false;
         setName(props.value);
@@ -798,7 +797,7 @@ function Appearance() {
         <Field label="App icon">
           <div
             className="row brand-preview"
-            title="The logo and the icons of the windows, taskbar, tray and Dock follow the theme (where the system allows it). Installers and shortcuts keep the official icon."
+            title="Follows the theme (where the system allows it); installers and shortcuts keep the official icon."
           >
             <CernuxMark size={32} background />
             <CernuxMark size={16} background />

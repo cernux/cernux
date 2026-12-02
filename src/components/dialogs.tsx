@@ -95,7 +95,6 @@ function ConfirmDialog(props: { title: string; message: string; ok: string; dang
           Cancel
         </button>
       </div>
-      <p className="muted small">← → choose · Enter confirms · Esc cancels</p>
     </Modal>
   );
 }

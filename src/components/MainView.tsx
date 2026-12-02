@@ -585,8 +585,8 @@ export default function MainView() {
             className={windowMode ? "icon-btn on" : "icon-btn"}
             title={
               windowMode
-                ? "Separate windows is on: every terminal opens in its own window. Click to go back to tabs."
-                : "Separate windows: every terminal in its own window, only this list stays here"
+                ? "Separate windows is on: click to go back to tabs"
+                : "Separate windows: every terminal in its own window"
             }
             aria-label="Separate windows"
             aria-pressed={windowMode}
@@ -597,7 +597,7 @@ export default function MainView() {
           {windowMode && (
             <button
               className="icon-btn"
-              title="Organize windows: the list on the left, the terminal windows filling the screen(s)"
+              title="Organize windows"
               aria-label="Organize windows"
               onClick={organizeWindows}
             >
@@ -613,7 +613,7 @@ export default function MainView() {
         </div>
       </aside>
       {!windowMode && (
-        <div className="splitter" onMouseDown={startResize} onDoubleClick={() => (setSideWidth(280), setSidebarWidth(280))} title="Drag to resize" />
+        <div className="splitter" onMouseDown={startResize} onDoubleClick={() => (setSideWidth(280), setSidebarWidth(280))} />
       )}
 
       {!windowMode && (
@@ -676,7 +676,7 @@ export default function MainView() {
                   <IconFolder />
                 </button>
               )}
-              <button className="icon" title="Disconnect and close (also middle click)" onClick={(e) => (e.stopPropagation(), closeTab(tab))}>
+              <button className="icon" title="Disconnect and close" onClick={(e) => (e.stopPropagation(), closeTab(tab))}>
                 <IconClose />
               </button>
             </div>

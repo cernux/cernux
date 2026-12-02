@@ -129,7 +129,7 @@ export default function DetachedApp() {
         {!windowMode && !titleDrag && (
         <button
           className={drag ? "reattach dragging" : "reattach"}
-          title="Re-attach to the main window (click, or drag onto the main window's tabs)"
+          title="Re-attach to the main window"
           aria-label="Re-attach"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}

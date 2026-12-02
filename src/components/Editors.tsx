@@ -327,8 +327,8 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       </Field>
       {auth.type === "search" && (
         <p className="muted small">
-          When you connect, the password managers allowed for the context are searched for {address || "this address"}. You choose the
-          entry; it is then remembered (only a reference, never the password). Right-click → "Search all allowed managers" to change it.
+          The entry you choose when connecting is remembered (only a reference, never the password). Right-click → "Search all allowed
+          managers" to change it.
         </p>
       )}
       {auth.type === "key_file" && (
