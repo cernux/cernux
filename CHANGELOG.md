@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Fixed**
+* "Separate windows" could open the same terminal in two windows when it was turned on right
+  after a window had been re-attached as a tab. A terminal now always has at most one window.
+
 ## 0.2.0 — 2026-12-01
 The first public release, at https://github.com/cernux/cernux and https://cernux.github.io.
 

@@ -1908,7 +1908,34 @@ pub async fn window_detach(
     let own_place = keys.len() > 1 && st.winstate.get(&keys[..1]).is_some();
     let needs_place = mode == "windows" && at_cursor != Some(true) && (!own_place || offset > 0.0);
     let label = format!("term-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-    st.detached.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone(), session_id);
+    // One window per session: a second request for a session that already has its own window (a
+    // tab that came back, or a retry, while that window was being created) brings that window to
+    // the front instead of opening a second view of the same terminal.
+    let existing: Vec<String> = st
+        .detached
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, sid)| **sid == session_id)
+        .map(|(l, _)| l.clone())
+        .collect();
+    for l in &existing {
+        if let Some(win) = app.get_webview_window(l) {
+            let _ = win.set_focus();
+            return Ok(());
+        }
+    }
+    {
+        let mut detached = st.detached.lock().unwrap_or_else(|e| e.into_inner());
+        for l in &existing {
+            detached.remove(l); // its window is gone
+        }
+        // Checked and claimed under one lock: two requests at the same time open one window.
+        if detached.values().any(|sid| *sid == session_id) {
+            return Ok(());
+        }
+        detached.insert(label.clone(), session_id);
+    }
     let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
     let mut b = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
         .title(format!("{title} - Cernux"))

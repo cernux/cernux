@@ -163,7 +163,8 @@ export default function MainView() {
       setDropIndex(null);
       api.sessionList().then((list) => {
         const s = list.find((x) => x.id === e.payload.session_id);
-        if (!s) return;
+        // Already shown by another window again (a late event): it does not come back as a tab.
+        if (!s || (s.window && s.window !== "main")) return;
         setTabs((tabs) => {
           if (tabs.some((t) => t.sessionId === s.id)) return tabs;
           const n = [...tabs];
