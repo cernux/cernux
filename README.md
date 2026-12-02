@@ -6,7 +6,7 @@
 
 **Where hosts meet credentials.** Cernux is a desktop SSH client for people who look after a lot
 of servers. It finds your servers in the places you already keep them (infrastructure as code
-such as Ansible inventories and Terraform files, logs, Zabbix, Proxmox VE) and takes their
+such as Ansible inventories and Terraform files, Zabbix, Proxmox VE) and takes their
 passwords from the password manager you already use
 (KeePassXC, Bitwarden, Vaultwarden, 1Password, Passbolt). Nothing is copied into Cernux, and
 nothing goes to a cloud.
@@ -19,9 +19,9 @@ Website, video and downloads: **https://cernux.github.io**
 
 ## How it works
 
-1. **Your servers appear on the left.** Drop an Ansible inventory, a YAML, JSON or CSV file, a log,
-   anything with IP addresses. Or connect Cernux to Zabbix or Proxmox VE, and the list stays up to
-   date by itself.
+1. **Your servers appear on the left.** Drop an Ansible inventory, Terraform files, a YAML, JSON
+   or CSV file, anything with IP addresses. Or connect Cernux to Zabbix or Proxmox VE, and the list
+   stays up to date by itself.
 2. **Click one.** Cernux asks your password managers which entries belong to that server and shows
    them. You choose; nothing is tried behind your back.
 3. **You are in.** The server's key is checked before any password is sent. If you want, Cernux
