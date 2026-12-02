@@ -5,8 +5,9 @@
 # Cernux
 
 **Where hosts meet credentials.** Cernux is a desktop SSH client for people who look after a lot
-of servers. It finds your servers in the places you already keep them (inventories, logs,
-Zabbix, Proxmox VE) and takes their passwords from the password manager you already use
+of servers. It finds your servers in the places you already keep them (infrastructure as code
+such as Ansible inventories and Terraform files, logs, Zabbix, Proxmox VE) and takes their
+passwords from the password manager you already use
 (KeePassXC, Bitwarden, Vaultwarden, 1Password, Passbolt). Nothing is copied into Cernux, and
 nothing goes to a cloud.
 
@@ -38,6 +39,10 @@ and the head is Cernux, where they meet.
 * **Hosts from what you already have:** text files of any kind (kept in sync when they change),
   pasted text, Zabbix and Proxmox VE (synced on a schedule; Cernux only reads, so a read-only
   API token is enough).
+* **Infrastructure as code stays the source of truth:** import the Ansible inventories, Terraform
+  files or `terraform output -json` from your IaC repository, and the host list follows them as
+  the code changes (new hosts appear; removed ones are marked for review, never deleted). Cernux
+  only reads the IP addresses; nothing in the files is ever run.
 * **Credentials from your password manager:** KeePassXC, KeePass 2 (through KeePassNatMsg),
   Bitwarden and Vaultwarden, 1Password, Passbolt. Several at once, limited per context if you
   like (only the client's vault for the client's servers).
