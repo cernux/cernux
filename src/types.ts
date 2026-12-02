@@ -120,11 +120,17 @@ export interface Association {
 export type SudoSource =
   | { type: "same_password" }
   | { type: "manual" }
-  | { type: "provider_ref"; provider_id: string; credential_ref: string };
+  | { type: "provider_ref"; provider_id: string; credential_ref: string }
+  /** Never send a password (NOPASSWD); if sudo asks anyway, the user answers. */
+  | { type: "no_password" };
+
+/** How to become root, typed in the shell: sudo -i, sudo -s, sudo su -, su - (root's password). */
+export type SudoMethod = "sudo_i" | "sudo_s" | "sudo_su" | "su";
 
 export interface SudoConfig {
   enabled: boolean;
   source: SudoSource;
+  method: SudoMethod;
 }
 
 export type LoginKey =
@@ -335,6 +341,7 @@ export interface ConnectRequest {
   credential: CredentialChoice | null;
   username: string | null;
   sudo: SudoSource | null;
+  sudo_method: SudoMethod;
   cols: number;
   rows: number;
   /** "sftp": open an SFTP session instead of a terminal (default "shell"). */
@@ -404,7 +411,7 @@ export interface ConnSummary {
   detail: string | null;
   host_key: string;
   sudo: string | null;
-  /** sudo -i confirmed: root shell. */
+  /** Root shell started by "Become root" and not left yet. */
   elevated: boolean;
   connected_at: number;
 }

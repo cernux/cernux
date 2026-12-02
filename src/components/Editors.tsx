@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
-import type { AgentIdentityView, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig } from "../types";
+import type { AgentIdentityView, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig, SudoMethod, SudoSource } from "../types";
 import { Field, Modal, StateBadge, SecretInput } from "./ui";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
@@ -9,22 +9,65 @@ type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
 /** Ways of logging in that use a password saved in Cernux (alone, or after the key). */
 const usesSavedPassword = (a: ProfileAuth["type"]) => a === "saved_password" || a === "key_file" || a === "agent";
 
+export const SUDO_METHODS: { value: SudoMethod; label: string }[] = [
+  { value: "sudo_i", label: "sudo -i" },
+  { value: "sudo_s", label: "sudo -s" },
+  { value: "sudo_su", label: "sudo su -" },
+  { value: "su", label: "su - (root's password)" },
+];
+
+/**
+ * How to become root, and which password answers sudo's prompt (only when sudo asks for one).
+ * `su -` asks for root's password: the user types it (never answered automatically).
+ */
+export function SudoSelects(props: {
+  method: SudoMethod;
+  source: SudoSource;
+  allowSame: boolean;
+  onChange: (method: SudoMethod, source: SudoSource) => void;
+}) {
+  const src = props.source.type === "provider_ref" ? "manual" : props.source.type;
+  const toSource = (t: string): SudoSource =>
+    t === "no_password" ? { type: "no_password" } : t === "same_password" ? { type: "same_password" } : { type: "manual" };
+  return (
+    <>
+      <select aria-label="How to become root" value={props.method} onChange={(e) => props.onChange(e.target.value as SudoMethod, props.source)}>
+        {SUDO_METHODS.map((m) => (
+          <option key={m.value} value={m.value}>
+            {m.label}
+          </option>
+        ))}
+      </select>
+      {props.method === "su" ? (
+        <select aria-label="Root password" disabled value="typed">
+          <option value="typed">you type root's password</option>
+        </select>
+      ) : (
+        <select aria-label="sudo password" value={src} onChange={(e) => props.onChange(props.method, toSource(e.target.value))}>
+          {(props.allowSame || src === "same_password") && <option value="same_password">password: automatic (login credential)</option>}
+          <option value="manual">password: ask me</option>
+          <option value="no_password">no password (NOPASSWD)</option>
+        </select>
+      )}
+    </>
+  );
+}
+
 function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => void; allowSame: boolean }) {
   const v = props.value;
   return (
     <div className="row">
       <label className="check">
-        <input type="checkbox" checked={v.enabled} onChange={(e) => props.onChange({ ...v, enabled: e.target.checked })} /> Become root with
-        sudo -i after login (opt-in)
+        <input type="checkbox" checked={v.enabled} onChange={(e) => props.onChange({ ...v, enabled: e.target.checked })} /> Become root after
+        login
       </label>
       {v.enabled && (
-        <select
-          value={v.source.type === "provider_ref" ? "manual" : v.source.type}
-          onChange={(e) => props.onChange({ ...v, source: e.target.value === "manual" ? { type: "manual" } : { type: "same_password" } })}
-        >
-          {props.allowSame && <option value="same_password">sudo password = SSH credential</option>}
-          <option value="manual">ask me each time</option>
-        </select>
+        <SudoSelects
+          method={v.method}
+          source={v.source}
+          allowSame={props.allowSame}
+          onChange={(method, source) => props.onChange({ ...v, method, source })}
+        />
       )}
     </div>
   );
@@ -178,7 +221,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
   const [port, setPort] = useState(String(p?.port ?? st.settings.default_port));
   const [username, setUsername] = useState(p?.username ?? "");
   const [auth, setAuth] = useState<ProfileAuth>(p?.auth ?? { type: "search" });
-  const [sudo, setSudo] = useState<SudoConfig>(p?.sudo ?? { enabled: false, source: { type: "same_password" } });
+  const [sudo, setSudo] = useState<SudoConfig>(p?.sudo ?? { enabled: false, source: { type: "same_password" }, method: "sudo_i" });
   const [loginKey, setLoginKey] = useState<LoginKey | null>(p?.login_key ?? null);
   const [identities, setIdentities] = useState<AgentIdentityView[] | null>(null);
   const [found, setFound] = useState<ProviderResult[] | null>(null);

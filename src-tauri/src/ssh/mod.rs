@@ -70,7 +70,7 @@ pub struct ConnSummary {
     /// e.g. "ssh-ed25519 SHA256:... (trusted since 2026-11-27)".
     pub host_key: String,
     pub sudo: Option<String>,
-    /// `sudo -i` confirmed: the terminal is a root shell (tab badge).
+    /// Root shell started by "Become root" and not left yet (tab badge).
     pub elevated: bool,
     pub connected_at: u64,
 }
@@ -117,27 +117,30 @@ impl Utf8Stream {
     }
 }
 
-/// Signals from the output reader to a running sudo flow.
+/// Signals from the output reader to a running elevation flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SudoSignal {
+    /// sudo's one-time prompt appeared.
     PromptSeen,
-    Confirmed,
+    /// The elevation command ended (failure, or later the user leaving the root shell).
+    Ended,
 }
 
 pub struct SudoWatch {
-    pub prompt_marker: Vec<u8>,
-    pub ok_marker: Vec<u8>,
+    pub prompt_marker: Option<Vec<u8>>,
+    pub end_marker: Vec<u8>,
     tail: Vec<u8>,
     pub tx: mpsc::UnboundedSender<SudoSignal>,
 }
 
 impl SudoWatch {
-    pub fn new(prompt_marker: Vec<u8>, ok_marker: Vec<u8>, tx: mpsc::UnboundedSender<SudoSignal>) -> Self {
-        SudoWatch { prompt_marker, ok_marker, tail: Vec::new(), tx }
+    pub fn new(prompt_marker: Option<Vec<u8>>, end_marker: Vec<u8>, tx: mpsc::UnboundedSender<SudoSignal>) -> Self {
+        SudoWatch { prompt_marker, end_marker, tail: Vec::new(), tx }
     }
 
-    /// Scan output (handles markers split across chunks).
-    pub fn feed(&mut self, data: &[u8]) {
+    /// Scan output (handles markers split across chunks). Returns whether the end marker was
+    /// seen.
+    pub fn feed(&mut self, data: &[u8]) -> bool {
         let mut window = std::mem::take(&mut self.tail);
         let old = window.len();
         window.extend_from_slice(data);
@@ -146,15 +149,20 @@ impl SudoWatch {
         let count = |hay: &[u8], needle: &[u8]| {
             hay.windows(needle.len()).enumerate().filter(|(i, w)| *w == needle && i + needle.len() > old).count()
         };
-        for _ in 0..count(&window, &self.prompt_marker) {
-            let _ = self.tx.send(SudoSignal::PromptSeen);
+        if let Some(pm) = &self.prompt_marker {
+            for _ in 0..count(&window, pm) {
+                let _ = self.tx.send(SudoSignal::PromptSeen);
+            }
         }
-        if count(&window, &self.ok_marker) > 0 {
-            let _ = self.tx.send(SudoSignal::Confirmed);
+        let ended = count(&window, &self.end_marker) > 0;
+        if ended {
+            let _ = self.tx.send(SudoSignal::Ended);
         }
         // Keep enough to find a marker split across chunks.
-        let keep = self.prompt_marker.len().max(self.ok_marker.len()).saturating_sub(1);
+        let pm_len = self.prompt_marker.as_ref().map_or(0, Vec::len);
+        let keep = pm_len.max(self.end_marker.len()).saturating_sub(1);
         self.tail = window[window.len().saturating_sub(keep)..].to_vec();
+        ended
     }
 }
 
@@ -167,6 +175,7 @@ struct Shared {
     attached: Option<(Channel<TermEvent>, String)>,
     decoder: Utf8Stream,
     closed: Option<String>,
+    /// Elevation flow, then (after a root shell started) watching for the user leaving it.
     sudo: Option<SudoWatch>,
     /// Bytes sent to the view and not acknowledged yet (flow control).
     unacked: usize,
@@ -232,34 +241,7 @@ pub fn looks_like_password_prompt(tail: &[u8]) -> bool {
 /// The password prompt shown on the last terminal line, if any (control characters removed), so
 /// the user sees where a password would go (e.g. "bob@other-host's password:").
 pub fn password_prompt_line(tail: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(tail);
-    // Strip ANSI CSI/OSC sequences.
-    let mut clean = String::with_capacity(text.len());
-    let mut it = text.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\u{1b}' {
-            match it.peek() {
-                Some('[') => {
-                    it.next();
-                    while let Some(x) = it.next() {
-                        if ('@'..='~').contains(&x) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    while let Some(x) = it.next() {
-                        if x == '\u{7}' {
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        clean.push(c);
-    }
+    let clean = sudo::strip_ansi(&String::from_utf8_lossy(tail));
     let shown = clean.rsplit(['\n', '\r']).find(|l| !l.trim().is_empty()).unwrap_or("").trim();
     let line = shown.to_lowercase();
     if line.len() > 200 || !(line.ends_with(':') || line.ends_with('：')) {
@@ -285,9 +267,19 @@ pub struct Session {
 impl Session {
     fn on_output(&self, data: &[u8], unlocked: bool) {
         let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        Self::receive(&mut sh, data, unlocked);
+    }
+
+    fn receive(sh: &mut Shared, data: &[u8], unlocked: bool) {
         sh.last_output = std::time::Instant::now();
-        if let Some(w) = sh.sudo.as_mut() {
-            w.feed(data);
+        if sh.sudo.as_mut().is_some_and(|w| w.feed(data)) {
+            // The elevation command ended: failed, or the user left the root shell.
+            sh.sudo = None;
+            if sh.summary.elevated {
+                sh.summary.elevated = false;
+                let prev = sh.summary.sudo.take().unwrap_or_default();
+                sh.summary.sudo = Some(if prev.is_empty() { "Root shell closed".into() } else { format!("{prev}; root shell closed") });
+            }
         }
         if let Some(h) = sh.hold.as_mut() {
             h.extend_from_slice(data);
@@ -296,10 +288,10 @@ impl Session {
             }
             // Safety valve: never retain unbounded output.
             let all = sh.hold.take().unwrap_or_default();
-            Self::display(&mut sh, &all, unlocked);
+            Self::display(sh, &all, unlocked);
             return;
         }
-        Self::display(&mut sh, data, unlocked);
+        Self::display(sh, data, unlocked);
     }
 
     /// Append to scrollback and forward to the attached view.
@@ -395,12 +387,12 @@ impl Session {
     }
 
     /// Stop retaining output. With `drop_through`, everything up to and including the line
-    /// containing that marker is discarded and `prefix` is shown instead; otherwise all the
-    /// retained output is shown unchanged.
+    /// containing the last occurrence of that marker is discarded and `prefix` is shown
+    /// instead; otherwise all the retained output is shown unchanged.
     pub fn release_hold(&self, drop_through: Option<&[u8]>, prefix: &[u8], unlocked: bool) {
         let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         let Some(held) = sh.hold.take() else { return };
-        let shown: Vec<u8> = match drop_through.and_then(|m| held.windows(m.len()).position(|w| w == m).map(|p| (p, m.len()))) {
+        let shown: Vec<u8> = match drop_through.and_then(|m| held.windows(m.len()).rposition(|w| w == m).map(|p| (p, m.len()))) {
             Some((pos, len)) => {
                 let after = pos + len;
                 let line_end = held[after..].iter().position(|&b| b == b'\n').map(|i| after + i + 1).unwrap_or(held.len());
@@ -431,6 +423,41 @@ impl Session {
 
     pub fn set_elevated(&self) {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.elevated = true;
+    }
+
+    /// Output is being retained (elevation exchange hidden).
+    pub fn holding(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).hold.is_some()
+    }
+
+    /// The retained output went quiet for `quiet`: what it shows (None while output flows).
+    pub fn held_settled(&self, quiet: std::time::Duration, tag: &str) -> Option<sudo::Settled> {
+        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let held = sh.hold.as_ref()?;
+        if sh.last_output.elapsed() < quiet {
+            return None;
+        }
+        Some(if sudo::echo_done(held, tag) { sudo::settled(held, tag) } else { sudo::Settled::Waiting })
+    }
+
+    /// Like `held_settled`, for displayed output that arrived after `since`.
+    pub fn visible_settled(&self, quiet: std::time::Duration, since: std::time::Instant, tag: &str) -> Option<sudo::Settled> {
+        let last = self.shared.lock().unwrap_or_else(|e| e.into_inner()).last_output;
+        if last <= since || last.elapsed() < quiet {
+            return None;
+        }
+        Some(sudo::settled(&self.tail(4096), tag))
+    }
+
+    /// Why the elevation command ended (last line of the retained output before the marker).
+    pub fn held_failure_reason(&self, end_marker: &[u8], tag: &str) -> Option<String> {
+        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        sudo::failure_reason(sh.hold.as_deref()?, end_marker, tag)
+    }
+
+    /// The unfinished last line shown in the terminal (normally the user's shell prompt).
+    pub fn last_line(&self) -> Option<String> {
+        sudo::unfinished_line(&self.tail(4096))
     }
 
     /// Last bytes of the terminal output (for the password-prompt safety check).
@@ -648,7 +675,11 @@ impl SessionManager {
             }
             sh.unacked = 0;
             s.acked.notify_one();
-            sh.sudo = None;
+            // An elevation flow still hiding output is interrupted (it hands the terminal over);
+            // watching a root shell for the user leaving it goes on.
+            if sh.hold.is_some() || sh.sudo_input.is_some() {
+                sh.sudo = None;
+            }
             sh.sudo_input = None;
             // An interrupted sudo flow must not keep output hidden (goes to scrollback).
             if let Some(held) = sh.hold.take() {
@@ -680,6 +711,22 @@ impl SessionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_shared() -> Shared {
+        Shared {
+            hold: None,
+            last_output: std::time::Instant::now(),
+            summary: ConnSummary::default(),
+            scrollback: VecDeque::new(),
+            attached: None,
+            decoder: Utf8Stream::default(),
+            closed: None,
+            sudo: None,
+            unacked: 0,
+            trimmed: false,
+            sudo_input: None,
+        }
+    }
 
     #[test]
     fn hold_release_drops_exchange_on_success_only() {
@@ -740,9 +787,9 @@ mod tests {
     #[test]
     fn sudo_watch_split_markers_and_echo_safety() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut w = SudoWatch::new(b"SSHC%abc%:".to_vec(), b"SSHC_abc_OK".to_vec(), tx);
+        let mut w = SudoWatch::new(Some(b"SSHC%abc%:".to_vec()), b"\x1b]5379;abc\x07".to_vec(), tx);
         // Echo of the typed command must not trigger anything.
-        w.feed(b" sudo -p 'SSHC%%abc%%: ' true && printf 'SSHC_%s_OK\\n' abc\r\n");
+        assert!(!w.feed(b" sudo -p 'SSHC%%abc%%: ' -i; printf '\\033]5379;%s\\007' abc\r\n"));
         assert!(rx.try_recv().is_err());
         // Marker split across two chunks.
         w.feed(b"SSHC%a");
@@ -752,8 +799,23 @@ mod tests {
         // A fake generic prompt does nothing.
         w.feed(b"Password: ");
         assert!(rx.try_recv().is_err());
-        w.feed(b"\r\nSSHC_abc_OK\r\n");
-        assert_eq!(rx.try_recv().unwrap(), SudoSignal::Confirmed);
+        // End marker split across chunks.
+        assert!(!w.feed(b"\r\nSorry.\r\n\x1b]53"));
+        assert!(w.feed(b"79;abc\x07user@h:~$ "));
+        assert_eq!(rx.try_recv().unwrap(), SudoSignal::Ended);
+    }
+
+    #[test]
+    fn leaving_the_root_shell_clears_the_badge() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut sh = test_shared();
+        sh.sudo = Some(SudoWatch::new(None, b"\x1b]5379;t\x07".to_vec(), tx));
+        sh.summary.elevated = true;
+        sh.summary.sudo = Some("Elevated with su - (password typed by you)".into());
+        Session::receive(&mut sh, b"root@h:~# exit\r\nlogout\r\n\x1b]5379;t\x07user@h:~$ ", true);
+        assert!(!sh.summary.elevated);
+        assert_eq!(sh.summary.sudo.as_deref(), Some("Elevated with su - (password typed by you); root shell closed"));
+        assert!(sh.sudo.is_none());
     }
 
     #[test]
@@ -772,12 +834,13 @@ mod tests {
 
     #[test]
     fn sudo_watch_never_reports_a_marker_twice() {
-        // Real marker shape: prompt 23 bytes, ok marker 24 bytes.
-        let plan = super::sudo::plan();
+        // Real marker shapes.
+        let plan = super::sudo::plan(crate::model::SudoMethod::SudoI);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut w = SudoWatch::new(plan.prompt_marker.clone(), plan.ok_marker.clone(), tx);
+        let pm = plan.prompt_marker.clone().unwrap();
+        let mut w = SudoWatch::new(Some(pm.clone()), plan.end_marker.clone(), tx);
         // Chunk ends exactly at the end of the prompt marker (before the space).
-        w.feed(&plan.prompt_marker);
+        w.feed(&pm);
         w.feed(b" ");
         w.feed(b"x");
         assert_eq!(rx.try_recv().unwrap(), SudoSignal::PromptSeen);

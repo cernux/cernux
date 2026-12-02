@@ -24,7 +24,7 @@ Website, video and downloads: **https://cernux.github.io**
 2. **Click one.** Cernux asks your password managers which entries belong to that server and shows
    them. You choose; nothing is tried behind your back.
 3. **You are in.** The server's key is checked before any password is sent. If you want, Cernux
-   becomes root with `sudo -i` using the same credential.
+   becomes root (`sudo -i`, `sudo -s`, `sudo su -` or `su -`) using the same credential.
 
 Cernux remembers *where* it found the credential (which entry, in which manager), never the
 password itself.

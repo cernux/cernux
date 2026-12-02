@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::connect::{self, ConnectRequest, CredentialChoice, Ctx, Target};
 use super::TermEvent;
-use crate::model::{Context, Host, SudoConfig, SudoSource};
+use crate::model::{Context, Host, SudoConfig, SudoMethod, SudoSource};
 use crate::state::AppState;
 
 fn env() -> Option<(String, u16, String)> {
@@ -115,7 +115,44 @@ async fn run_cmd(h: &H, session_id: &str, cmd: &str, expect: &str) -> String {
 }
 
 fn req(cred: CredentialChoice, sudo: Option<SudoSource>) -> ConnectRequest {
-    ConnectRequest { target: Target::Host { host_id: "h1".into() }, credential: Some(cred), username: None, sudo, cols: 100, rows: 30, purpose: Default::default() }
+    req_m(cred, sudo, SudoMethod::SudoI)
+}
+
+fn req_m(cred: CredentialChoice, sudo: Option<SudoSource>, sudo_method: SudoMethod) -> ConnectRequest {
+    ConnectRequest {
+        target: Target::Host { host_id: "h1".into() },
+        credential: Some(cred),
+        username: None,
+        sudo,
+        sudo_method,
+        cols: 100,
+        rows: 30,
+        purpose: Default::default(),
+    }
+}
+
+fn sudo_statuses(evs: &[Value]) -> Vec<String> {
+    evs.iter().filter(|e| e["type"] == "sudo").map(|e| e["status"].as_str().unwrap().to_string()).collect()
+}
+
+fn sudo_message(evs: &[Value], status: &str) -> String {
+    evs.iter().find(|e| e["type"] == "sudo" && e["status"] == status).map(|e| e["message"].as_str().unwrap().to_string()).unwrap_or_default()
+}
+
+fn session_id(evs: &[Value]) -> String {
+    evs.iter().find(|e| e["type"] == "connected").expect("connected")["session_id"].as_str().unwrap().to_string()
+}
+
+/// Wait (max 10 s) until the session's "root" badge has the expected value.
+async fn wait_elevated(h: &H, sid: &str, want: bool) -> super::ConnSummary {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let sum = h.app.sessions.list().into_iter().find(|s| s.id == sid).unwrap().summary;
+        if sum.elevated == want || tokio::time::Instant::now() >= deadline {
+            return sum;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -209,6 +246,150 @@ async fn ssh_it_nopasswd_sudo_sends_no_secret() {
     assert!(!sudo.contains(&"password_sent".to_string()), "NOPASSWD must not send a secret");
     // The manual sudo prompt was never shown.
     assert_eq!(evs.iter().filter(|e| e["type"] == "input_required").count(), 1);
+    // "No password" on a NOPASSWD server.
+    let evs = drive(&h, req(CredentialChoice::AskPassword, Some(SudoSource::NoPassword)), vec![("password", Some("bob-pass-123".into()))], false).await;
+    assert!(sudo_statuses(&evs).contains(&"elevated".to_string()), "{evs:?}");
+    h.app.sessions.close_all().await;
+}
+
+/// Owner's report (0.2.1): sudo rule without a password only for the shell
+/// (`erin ALL=(ALL) NOPASSWD: /bin/bash`): `sudo -i` works without a password, but the old
+/// `sudo true` check asked for one (and sent it).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_sudo_shell_only_nopasswd() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "erin").await;
+    for (i, method) in [SudoMethod::SudoI, SudoMethod::SudoS].into_iter().enumerate() {
+        let evs = drive(
+            &h,
+            req_m(CredentialChoice::AskPassword, Some(SudoSource::SamePassword), method),
+            vec![("password", Some("erin-pass-123".into()))],
+            i == 0,
+        )
+        .await;
+        let sudo = sudo_statuses(&evs);
+        assert!(sudo.contains(&"elevated".to_string()), "{method:?}: {sudo:?}");
+        assert!(!sudo.contains(&"password_sent".to_string()), "no password may be sent: {sudo:?}");
+        let sid = session_id(&evs);
+        let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
+        assert!(out.contains("UID=0"), "{out}");
+        assert!(!out.contains("SSHC") && !out.contains("5379"), "exchange hidden: {out}");
+        let sum = wait_elevated(&h, &sid, true).await;
+        assert!(sum.sudo.as_deref().unwrap_or("").contains("no password needed"), "{sum:?}");
+        // Leaving the root shell removes the "root" badge.
+        run_cmd(&h, &sid, "exit\n", "erin@").await;
+        let sum = wait_elevated(&h, &sid, false).await;
+        assert!(!sum.elevated, "{sum:?}");
+        assert!(sum.sudo.as_deref().unwrap_or("").ends_with("root shell closed"), "{sum:?}");
+    }
+    // "sudo su -" is not allowed for erin: sudo refuses (sudo 1.9 first asks for the password
+    // and it is sent once; sudo-rs refuses at once). The reason is reported.
+    let evs = drive(
+        &h,
+        req_m(CredentialChoice::AskPassword, Some(SudoSource::SamePassword), SudoMethod::SudoSu),
+        vec![("password", Some("erin-pass-123".into()))],
+        false,
+    )
+    .await;
+    let sudo = sudo_statuses(&evs);
+    assert!(sudo.contains(&"failed".to_string()) && !sudo.contains(&"elevated".to_string()), "{sudo:?}");
+    let m = sudo_message(&evs, "failed");
+    assert!(m.contains("not allowed") || m.contains("can't do that"), "{evs:?}");
+    h.app.sessions.close_all().await;
+}
+
+/// `frank ALL=(ALL) NOPASSWD: /usr/bin/su -`: only "sudo su -" works without a password.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_sudo_su_only_nopasswd() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "frank").await;
+    let evs = drive(
+        &h,
+        req_m(CredentialChoice::AskPassword, Some(SudoSource::NoPassword), SudoMethod::SudoSu),
+        vec![("password", Some("frank-pass-123".into()))],
+        true,
+    )
+    .await;
+    let sudo = sudo_statuses(&evs);
+    assert!(sudo.contains(&"elevated".to_string()) && !sudo.contains(&"password_sent".to_string()), "{sudo:?}");
+    let sid = session_id(&evs);
+    let out = run_cmd(&h, &sid, "echo UID=$(id -u) HOME=$HOME\n", "UID=0").await;
+    assert!(out.contains("UID=0 HOME=/root"), "{out}");
+    h.app.sessions.close_all().await;
+}
+
+/// Methods with a password (alice: `ALL=(ALL) ALL`), and `su -` with root's password typed by
+/// the user: Cernux never answers su's generic prompt, but recognises the root shell.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_sudo_methods_with_password_and_su() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    let evs = drive(
+        &h,
+        req_m(CredentialChoice::AskPassword, Some(SudoSource::Manual), SudoMethod::SudoS),
+        vec![("password", Some("alice-pass-123".into())), ("sudo_password", Some("alice-pass-123".into()))],
+        true,
+    )
+    .await;
+    let sudo = sudo_statuses(&evs);
+    assert!(sudo.contains(&"password_sent".to_string()) && sudo.contains(&"elevated".to_string()), "{sudo:?}");
+    let sid = session_id(&evs);
+    let out = run_cmd(&h, &sid, "echo UID=$(id -u) PWD=$PWD\n", "UID=0").await;
+    assert!(out.contains("UID=0 PWD=/home/alice"), "sudo -s keeps the folder: {out}");
+
+    let evs = drive(
+        &h,
+        req_m(CredentialChoice::AskPassword, Some(SudoSource::SamePassword), SudoMethod::SudoSu),
+        vec![("password", Some("alice-pass-123".into()))],
+        false,
+    )
+    .await;
+    let sudo = sudo_statuses(&evs);
+    assert!(sudo.contains(&"password_sent".to_string()) && sudo.contains(&"elevated".to_string()), "{sudo:?}");
+
+    // Host set to "no password" but sudo asks: the prompt is left to the user, nothing is sent.
+    let evs = drive(
+        &h,
+        req_m(CredentialChoice::AskPassword, Some(SudoSource::NoPassword), SudoMethod::SudoI),
+        vec![("password", Some("alice-pass-123".into()))],
+        false,
+    )
+    .await;
+    let sudo = sudo_statuses(&evs);
+    assert!(sudo.contains(&"not_confirmed".to_string()) && !sudo.contains(&"password_sent".to_string()), "{sudo:?}");
+    assert!(sudo_message(&evs, "not_confirmed").contains("no password"), "{evs:?}");
+    // The prompt is shown; the user answers it and the root shell is recognised.
+    let sid = session_id(&evs);
+    let out = run_cmd(&h, &sid, "", "SSHC%").await;
+    assert!(out.contains("SSHC%"), "{out}");
+    run_cmd(&h, &sid, "alice-pass-123\n", "root@").await;
+    assert!(wait_elevated(&h, &sid, true).await.elevated);
+
+    // su -: the prompt is left to the user; nothing is sent automatically.
+    let evs = drive(
+        &h,
+        req_m(CredentialChoice::AskPassword, Some(SudoSource::SamePassword), SudoMethod::Su),
+        vec![("password", Some("alice-pass-123".into()))],
+        false,
+    )
+    .await;
+    let sudo = sudo_statuses(&evs);
+    assert!(sudo.contains(&"not_confirmed".to_string()) && !sudo.contains(&"password_sent".to_string()), "{sudo:?}");
+    assert!(sudo_message(&evs, "not_confirmed").contains("root's password"), "{evs:?}");
+    let sid = session_id(&evs);
+    assert!(!h.app.sessions.list().into_iter().find(|s| s.id == sid).unwrap().summary.elevated);
+    // The user types root's password: the root shell is recognised.
+    let out = run_cmd(&h, &sid, "root-pass-123\n", "root@").await;
+    assert!(!out.contains("root-pass-123"), "{out}");
+    let sum = wait_elevated(&h, &sid, true).await;
+    assert!(sum.elevated && sum.sudo.as_deref().unwrap_or("").contains("typed by you"), "{sum:?}");
+    let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
+    assert!(out.contains("UID=0"), "{out}");
+    run_cmd(&h, &sid, "exit\n", "alice@").await;
+    assert!(!wait_elevated(&h, &sid, false).await.elevated);
     h.app.sessions.close_all().await;
 }
 
@@ -659,6 +840,7 @@ async fn ssh_it_key_then_password_and_saved_password() {
         credential: None,
         username: None,
         sudo: None,
+        sudo_method: Default::default(),
         cols: 100,
         rows: 30,
         purpose: Default::default(),

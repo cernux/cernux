@@ -20,13 +20,19 @@ use zeroize::Zeroizing;
 use super::sudo::{self, SudoStatus};
 use super::SudoSignal;
 use crate::error::{AppError, AppResult};
-use crate::model::{now_secs, validate_username, AssociationStatus, CredentialRef, KnownHostKey, LoginKey, SudoSource};
+use crate::model::{now_secs, validate_username, AssociationStatus, CredentialRef, KnownHostKey, LoginKey, SudoMethod, SudoSource};
 use crate::providers::{HostQuery, ResolveError};
 use crate::state::AppState;
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 const TCP_TIMEOUT: Duration = Duration::from_secs(20);
 const SUDO_TIMEOUT: Duration = Duration::from_secs(60);
+/// Output quiet for this long is classified (sudo's prompt, a question, a root shell).
+const SUDO_SETTLE: Duration = Duration::from_millis(300);
+const SUDO_TICK: Duration = Duration::from_millis(100);
+/// After the terminal is left to the user, a root shell is still recognised for this long
+/// (sudo's own password timeout).
+const SUDO_HANDOVER_WATCH: Duration = Duration::from_secs(300);
 const MAX_KEY_FILE: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -68,6 +74,9 @@ pub struct ConnectRequest {
     pub username: Option<String>,
     /// `None` = no elevation (opt-in only).
     pub sudo: Option<SudoSource>,
+    /// How to become root when `sudo` is set.
+    #[serde(default)]
+    pub sudo_method: SudoMethod,
     pub cols: u32,
     pub rows: u32,
     /// "shell" (default) or "sftp" (file transfer window, no terminal, no sudo).
@@ -877,7 +886,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
 
     // ---- 5. Optional sudo (opt-in)
     if let Some(src) = &req.sudo {
-        run_sudo(ctx, &session, src, password.take(), &query, &plan).await;
+        run_sudo(ctx, &session, req.sudo_method, src, password.take(), &query, &plan).await;
     }
     drop(password);
     Ok(())
@@ -1382,22 +1391,37 @@ async fn keyboard_interactive(
     Ok(false)
 }
 
+/// How "Become root" ended in the hidden phase.
+enum Elevation {
+    Elevated,
+    /// sudo/su ended without a root shell.
+    Ended,
+    /// The terminal is left to the user: status, message, summary.
+    Handover(SudoStatus, String, String),
+    /// The session closed or Cernux was locked meanwhile.
+    Interrupted,
+}
+
 async fn run_sudo(
     ctx: &Ctx,
     session: &Arc<super::Session>,
+    method: SudoMethod,
     src: &SudoSource,
     mut same_password: Option<Zeroizing<String>>,
     query: &HostQuery,
     plan: &Plan,
 ) {
     let emit = |status: SudoStatus, message: &str| ctx.emit(ConnectEvent::Sudo { status, message: message.into() });
-    let p = sudo::plan();
+    let cmd = sudo::label(method);
+    let p = sudo::plan(method);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    session.set_sudo_watch(Some(super::SudoWatch::new(p.prompt_marker.clone(), p.ok_marker.clone(), tx)));
+    session.set_sudo_watch(Some(super::SudoWatch::new(p.prompt_marker.clone(), p.end_marker.clone(), tx)));
     // Wait until the shell is ready (login banner/MOTD finished) so nothing legitimate is hidden.
     session.wait_quiet(Duration::from_millis(350), Duration::from_secs(4)).await;
-    // The exchange (typed command, sudo prompt, confirmation marker) is retained and, on success,
-    // removed from the display; on failure it is shown unchanged.
+    // The user's prompt: if exactly it comes back, the command ended without a root shell.
+    let before = session.last_line();
+    // The exchange (typed command, sudo prompt) is retained and, on success, removed from the
+    // display; otherwise it is shown unchanged.
     session.start_hold();
     // While the exchange is hidden, the user's keys are held back (Ctrl+C / Ctrl+D still go
     // through and cancel the automatic answer).
@@ -1407,49 +1431,48 @@ async fn run_sudo(
         session.set_sudo_watch(None);
         session.sudo_input_end();
         session.release_hold(None, b"", unlocked());
-        emit(SudoStatus::Failed, "Could not send the sudo command.");
+        emit(SudoStatus::Failed, &format!("Could not send {cmd}."));
         return;
     }
     let src_desc = match src {
         SudoSource::SamePassword => "password of the login credential".to_string(),
         SudoSource::Manual => "password typed by you".to_string(),
         SudoSource::ProviderRef { provider_id, .. } => format!("password from {}", provider_name(&ctx.app, provider_id).await),
+        SudoSource::NoPassword => "no password".to_string(),
     };
-    emit(SudoStatus::Started, "Elevating with sudo...");
+    emit(SudoStatus::Started, &format!("Becoming root with {cmd}..."));
     let deadline = tokio::time::Instant::now() + SUDO_TIMEOUT;
     let mut sent = false;
-    loop {
-        let sig = tokio::time::timeout_at(deadline, rx.recv()).await;
+    let outcome = loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break Elevation::Handover(
+                SudoStatus::NotConfirmed,
+                format!("{cmd}: no root shell after a minute. Nothing else will be sent automatically."),
+                format!("{cmd} requested; root shell not confirmed"),
+            );
+        }
+        let sig = tokio::time::timeout((deadline - now).min(SUDO_TICK), rx.recv()).await;
         match sig {
-            Err(_) | Ok(None) => {
-                session.release_hold(None, b"", unlocked());
-                session.set_sudo_summary("sudo -i requested but not confirmed".into());
-                emit(SudoStatus::NotConfirmed, "sudo was not confirmed. Nothing else will be sent automatically.");
-                break;
-            }
-            Ok(Some(SudoSignal::Confirmed)) => {
-                // Hide the exchange: clear the user's prompt line; the root prompt follows.
-                session.release_hold(Some(&p.ok_marker), b"\r\x1b[2K", unlocked());
-                session.set_sudo_summary(if sent {
-                    format!("Elevated with sudo -i ({src_desc}, sent once)")
-                } else {
-                    "Elevated with sudo -i (no password needed)".into()
-                });
-                session.set_elevated();
-                emit(SudoStatus::Elevated, "sudo accepted; root shell started (sudo -i).");
-                break;
-            }
+            // The watch was removed: Cernux was locked.
+            Ok(None) => break Elevation::Interrupted,
+            Ok(Some(SudoSignal::Ended)) => break Elevation::Ended,
             Ok(Some(SudoSignal::PromptSeen)) if sent => {
                 // Second prompt => the password was rejected. Never retry automatically.
-                session.release_hold(None, b"", unlocked());
-                session.set_sudo_summary(format!("sudo rejected the {src_desc}"));
-                emit(SudoStatus::Rejected, "sudo rejected the password. You can type it manually in the terminal.");
-                break;
+                break Elevation::Handover(
+                    SudoStatus::Rejected,
+                    "sudo rejected the password. You can type it in the terminal.".into(),
+                    format!("sudo rejected the {src_desc}"),
+                );
             }
             Ok(Some(SudoSignal::PromptSeen)) => {
                 // Fetching the password may take a while (dialog, KeePassXC confirmation, bw):
                 // never longer than sudo itself waits by default (5 minutes).
                 let resolve = async { match src {
+                    SudoSource::NoPassword => Err((
+                        SudoStatus::NotConfirmed,
+                        "sudo asks for a password, but this host is set to \"no password\". Type it in the terminal.".into(),
+                    )),
                     SudoSource::SamePassword => same_password
                         .take()
                         .ok_or((SudoStatus::Failed, "No SSH password available for sudo (key/agent login). Type it in the terminal.".into())),
@@ -1468,15 +1491,15 @@ async fn run_sudo(
                 // Only answer the prompt if it is still the one waiting: not after Ctrl+C, a sudo
                 // timeout or a re-prompt that already went by (the password would otherwise be
                 // typed into the shell, echoed and saved in its history).
-                let mut extra_prompts = 0;
-                let mut confirmed = false;
+                let mut ended = false;
                 while let Ok(sig) = rx.try_recv() {
-                    match sig {
-                        SudoSignal::PromptSeen => extra_prompts += 1,
-                        SudoSignal::Confirmed => confirmed = true,
-                    }
+                    // A re-prompt still showing is answered once, like the first.
+                    ended |= sig == SudoSignal::Ended;
                 }
-                let still_waiting = !session.sudo_aborted() && !confirmed && session.prompt_pending(&p.prompt_marker);
+                if ended {
+                    break Elevation::Ended;
+                }
+                let still_waiting = !session.sudo_aborted() && p.prompt_marker.as_deref().is_some_and(|m| session.prompt_pending(m));
                 let secret = match secret {
                     Ok(_) if !still_waiting => Err((
                         SudoStatus::Cancelled,
@@ -1484,35 +1507,126 @@ async fn run_sudo(
                     )),
                     other => other,
                 };
-                let _ = extra_prompts; // a re-prompt still showing is answered once, like the first
                 match secret {
                     Ok(pw) => {
                         let mut line = Zeroizing::new(Vec::with_capacity(pw.len() + 1));
                         line.extend_from_slice(pw.as_bytes());
                         line.push(b'\n');
                         if session.send(&line).await.is_err() {
-                            session.release_hold(None, b"", unlocked());
-                            emit(SudoStatus::Failed, "The session closed.");
-                            break;
+                            break Elevation::Interrupted;
                         }
                         sent = true;
                         // Answered: the user's keys go to the (root) shell again.
                         session.sudo_input_end();
                         emit(SudoStatus::PasswordSent, "sudo password sent once.");
                     }
-                    Err((st, m)) => {
-                        session.release_hold(None, b"", unlocked());
-                        emit(st, &m);
-                        break;
+                    Err((st, m)) => break Elevation::Handover(st, m, format!("{cmd}: password left to you")),
+                }
+            }
+            Err(_) => {
+                if session.is_closed() || !session.holding() {
+                    // Closed, or the safety valve showed a flood of output.
+                    break Elevation::Interrupted;
+                }
+                match session.held_settled(SUDO_SETTLE, &p.tag) {
+                    None | Some(sudo::Settled::Waiting) => {}
+                    Some(sudo::Settled::Question(q)) => {
+                        break if method == SudoMethod::Su {
+                            Elevation::Handover(
+                                SudoStatus::NotConfirmed,
+                                "su - asks for root's password: type it in the terminal (Ctrl+Shift+P types it from a password manager).".into(),
+                                "su -: root's password typed by you".into(),
+                            )
+                        } else {
+                            Elevation::Handover(SudoStatus::NotConfirmed, format!("{cmd} asks \"{q}\": answer in the terminal."), format!("{cmd}: \"{q}\" answered by you"))
+                        };
                     }
+                    // The user's own prompt again (the end marker was not seen, e.g. in tmux).
+                    Some(sudo::Settled::Shell(line)) if before.as_deref() == Some(line.as_str()) => break Elevation::Ended,
+                    Some(sudo::Settled::Shell(_)) => break Elevation::Elevated,
                 }
             }
         }
-    }
-    session.set_sudo_watch(None);
-    session.sudo_input_end();
-    session.release_hold(None, b"", unlocked());
+    };
     drop(same_password);
+    let aborted = session.sudo_input_end();
+    match outcome {
+        Elevation::Elevated => {
+            // Hide the exchange: clear the user's prompt line; the root shell's output follows.
+            session.release_hold(Some(p.tag.as_bytes()), b"\r\x1b[2K", unlocked());
+            session.set_sudo_summary(if sent {
+                format!("Elevated with {cmd} ({src_desc}, sent once)")
+            } else {
+                format!("Elevated with {cmd} (no password needed)")
+            });
+            session.set_elevated();
+            emit(SudoStatus::Elevated, &format!("root shell opened ({cmd})."));
+            // The watch stays: it notices the user leaving the root shell (tab badge).
+        }
+        Elevation::Ended => {
+            let reason = session.held_failure_reason(&p.end_marker, &p.tag);
+            session.set_sudo_watch(None);
+            session.release_hold(None, b"", unlocked());
+            match (aborted, reason) {
+                (true, _) => {
+                    session.set_sudo_summary(format!("{cmd} cancelled"));
+                    emit(SudoStatus::Cancelled, &format!("{cmd} cancelled with Ctrl+C."));
+                }
+                (false, Some(r)) => {
+                    session.set_sudo_summary(format!("{cmd} failed: {r}"));
+                    emit(SudoStatus::Failed, &format!("{cmd} did not open a root shell: {r}"));
+                }
+                (false, None) => {
+                    session.set_sudo_summary(format!("{cmd} failed"));
+                    emit(SudoStatus::Failed, &format!("{cmd} ended without a root shell."));
+                }
+            }
+        }
+        Elevation::Handover(status, message, summary) => {
+            session.release_hold(None, b"", unlocked());
+            session.set_sudo_summary(summary);
+            emit(status, &message);
+            watch_handover(session.clone(), rx, p.tag, before, cmd);
+        }
+        Elevation::Interrupted => {
+            session.set_sudo_watch(None);
+            session.release_hold(None, b"", unlocked());
+            if !session.is_closed() {
+                session.set_sudo_summary(format!("{cmd} interrupted"));
+                emit(SudoStatus::NotConfirmed, &format!("{cmd} interrupted. Nothing else will be sent automatically."));
+            }
+        }
+    }
+}
+
+/// The terminal was left to the user (password or question Cernux does not answer): recognise
+/// the root shell they open, until sudo's own password timeout. Never sends anything.
+fn watch_handover(session: Arc<super::Session>, mut rx: mpsc::UnboundedReceiver<SudoSignal>, tag: String, before: Option<String>, cmd: &'static str) {
+    tokio::spawn(async move {
+        let since = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + SUDO_HANDOVER_WATCH;
+        loop {
+            match tokio::time::timeout(SUDO_TICK, rx.recv()).await {
+                // Ended without a root shell (the watch removed itself), or Cernux was locked.
+                Ok(Some(SudoSignal::Ended)) | Ok(None) => return,
+                Ok(Some(SudoSignal::PromptSeen)) | Err(_) => {}
+            }
+            if session.is_closed() || tokio::time::Instant::now() >= deadline {
+                session.set_sudo_watch(None);
+                return;
+            }
+            if let Some(sudo::Settled::Shell(line)) = session.visible_settled(SUDO_SETTLE, since, &tag) {
+                if before.as_deref() == Some(line.as_str()) {
+                    session.set_sudo_watch(None);
+                } else {
+                    session.set_sudo_summary(format!("Elevated with {cmd} (password typed by you)"));
+                    session.set_elevated();
+                    // The watch stays: it notices the user leaving the root shell.
+                }
+                return;
+            }
+        }
+    });
 }
 
 

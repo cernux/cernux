@@ -49,7 +49,7 @@ export default function MainView() {
   const [liveKeys, setLiveKeys] = useState<string[]>([]);
   // Typed passwords that worked: "save it?" questions, one at a time (D34).
   const [saveOffers, setSaveOffers] = useState<SaveOffer[]>([]);
-  // Sessions running a root shell (sudo -i confirmed): "root" badge on their tab.
+  // Sessions running a root shell ("Become root" recognised it; cleared when it is left): "root" badge.
   const [rootSids, setRootSids] = useState<string[]>([]);
   // Collapsed sidebar groups: kept in the vault (written immediately, part of backups).
   const [collapsed, setCollapsedState] = useState<Record<string, boolean>>({});
@@ -647,7 +647,7 @@ export default function MainView() {
               />
               <span className="tab-title">{tabLabel(tab)}</span>
               {rootSids.includes(tab.sessionId) && !tab.closed && (
-                <span className="tab-root" title="Root shell (sudo -i)">
+                <span className="tab-root" title="Root shell">
                   root
                 </span>
               )}

@@ -355,6 +355,23 @@ pub enum SudoSource {
     Manual,
     /// A different credential from a provider.
     ProviderRef { provider_id: String, credential_ref: String },
+    /// Never send a password (NOPASSWD rules); if sudo asks anyway, the user answers (D41).
+    NoPassword,
+}
+
+/// How to become root, typed in the shell like the user would (D41).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SudoMethod {
+    /// `sudo -i`: root login shell.
+    #[default]
+    SudoI,
+    /// `sudo -s`: root shell in the current folder.
+    SudoS,
+    /// `sudo su -`: for sudo rules that allow only `su`.
+    SudoSu,
+    /// `su -`: root's password, typed by the user (never answered automatically).
+    Su,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -363,6 +380,8 @@ pub struct SudoConfig {
     pub enabled: bool,
     #[serde(default)]
     pub source: SudoSource,
+    #[serde(default)]
+    pub method: SudoMethod,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

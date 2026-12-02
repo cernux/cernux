@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import { autoPick, rememberedCredential } from "../logic";
-import type { ConnectEvent, ConnectRequest, CredentialChoice, Host, Profile, ProviderResult, SearchResult, SearchTarget, SudoSource, Target, SaveOffer } from "../types";
+import type { ConnectEvent, ConnectRequest, CredentialChoice, Host, Profile, ProviderResult, SearchResult, SearchTarget, SudoMethod, SudoSource, Target, SaveOffer } from "../types";
 import { Modal, SecretInput, StateBadge } from "./ui";
+import { SudoSelects } from "./Editors";
 
 export interface FlowSpec {
   key: string;
@@ -66,6 +67,7 @@ export default function ConnectFlow(props: {
     !isSftp && (spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot)),
   );
   const [sudoSrc, setSudoSrc] = useState<SudoSource>(host?.sudo.source ?? spec.profile?.sudo.source ?? { type: "same_password" });
+  const [sudoMethod, setSudoMethod] = useState<SudoMethod>(host?.sudo.method ?? spec.profile?.sudo.method ?? "sudo_i");
   const [rememberSudo, setRememberSudo] = useState(true);
   const [rememberChoice, setRememberChoice] = useState(true);
   const [unlockPw, setUnlockPw] = useState<Record<string, string>>({});
@@ -80,6 +82,7 @@ export default function ConnectFlow(props: {
   const rememberSudoRef = useRef(rememberSudo);
   const asRootRef = useRef(asRoot);
   const sudoSrcRef = useRef(sudoSrc);
+  const sudoMethodRef = useRef(sudoMethod);
   const pickedRef = useRef(false);
   const fastPathRef = useRef(false);
   const fallbackRef = useRef(false);
@@ -88,6 +91,7 @@ export default function ConnectFlow(props: {
   rememberSudoRef.current = rememberSudo;
   asRootRef.current = asRoot;
   sudoSrcRef.current = sudoSrc;
+  sudoMethodRef.current = sudoMethod;
   const chosen = useRef<CredentialChoice | null>(null);
   const chosenTitle = useRef<string | null>(null);
   const titleOf = (results: ProviderResult[] | undefined, pid: string, cref: string) =>
@@ -157,6 +161,7 @@ export default function ConnectFlow(props: {
       credential: cred,
       username: username.trim() || null,
       sudo: asRoot ? sudoSrc : null,
+      sudo_method: sudoMethod,
       cols: spec.size.cols,
       rows: spec.size.rows,
       purpose: isSftp ? "sftp" : "shell",
@@ -207,7 +212,10 @@ export default function ConnectFlow(props: {
         props.reload(); // "Recent" and associations changed in the backend
         // Remember the explicit sudo choice made in this dialog for the host.
         if (ev.type === "connected" && host && rememberSudoRef.current && pickedRef.current && (asRootRef.current !== host.sudo.enabled || asRootRef.current)) {
-          api.hostSetSudo(host.id, { enabled: asRootRef.current, source: sudoSrcRef.current }).then(props.reload).catch(() => {});
+          api
+            .hostSetSudo(host.id, { enabled: asRootRef.current, source: sudoSrcRef.current, method: sudoMethodRef.current })
+            .then(props.reload)
+            .catch(() => {});
         }
         const keyEntry = chosen.current?.type === "key_file" ? chosen.current.entry : null;
         if (host && keyEntry) {
@@ -509,16 +517,18 @@ export default function ConnectFlow(props: {
         {!isSftp && (
         <div className="row">
           <label className="check">
-            <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root with sudo -i after login
+            <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root after login
           </label>
           {asRoot && (
-            <select
-              value={sudoSrc.type}
-              onChange={(e) => setSudoSrc(e.target.value === "manual" ? { type: "manual" } : { type: "same_password" })}
-            >
-              <option value="same_password">sudo password = same credential</option>
-              <option value="manual">ask me for the sudo password</option>
-            </select>
+            <SudoSelects
+              method={sudoMethod}
+              source={sudoSrc}
+              allowSame
+              onChange={(m, src) => {
+                setSudoMethod(m);
+                setSudoSrc(src);
+              }}
+            />
           )}
           {host && (asRoot || host.sudo.enabled) && (
             <label className="check small">

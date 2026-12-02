@@ -72,9 +72,12 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   certificates are trusted by their key, not checked against a CA), hardware/FIDO keys (`sk-*`),
   and PKCS#8 keys encrypted with old schemes (PKCS#12 PBE, PBES1). Convert such keys with
   `ssh-keygen -p -f <key>`.
-* "Become root" types `sudo -p … true && … && sudo -i` in the shell. It needs a POSIX-like shell
-  (bash, zsh, sh, fish 3+) and sudo caching credentials per terminal; with `timestamp_timeout=0`
-  the final `sudo -i` asks again and you answer it yourself.
+* "Become root" types the chosen command (`sudo -i`, `sudo -s`, `sudo su -` or `su -`) followed
+  by `; printf …` in the shell (D41). It needs a shell where `;` and `printf` work (bash, zsh, sh,
+  dash, fish, tcsh). The root shell is recognised by its prompt: inside tmux/screen, or with a
+  root prompt that ends with `:` or `?`, the ROOT badge may be missing or not cleared on exit.
+* `su -` asks for root's password with a generic prompt that Cernux never answers: you type it
+  (Ctrl+Shift+P types it from a password manager).
 * Ctrl+Shift+P only recognises prompts that end with `:`; anything else is refused (nothing is
   typed).
 * SFTP is deliberately simple: no resuming interrupted transfers, no permission editing, one

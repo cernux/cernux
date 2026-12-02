@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+**Fixed**
+* "Become root" failed on servers where sudo needs no password only for a shell or for `su`
+  (rules such as `NOPASSWD: /bin/bash` or `NOPASSWD: /usr/bin/su -`): Cernux first ran
+  `sudo true`, which asked for a password and sent it. It now types exactly the command you
+  chose. Also tested with sudo-rs (Ubuntu 25.10 and later).
+
+**New**
+* Choose how to become root, per host, connection or in the connect dialog: `sudo -i`,
+  `sudo -s`, `sudo su -` or `su -` (root's password, typed by you), and the password: automatic
+  (the login credential's), ask me, or no password (nothing is ever sent). A password is still
+  sent only to sudo's own one-time prompt, once (DECISIONS D41).
+* The ROOT badge disappears when you leave the root shell, and appears when you open it by
+  typing the password yourself. When sudo refuses, the reason is shown.
+
+**Changed**
+* Fewer hints in the interface: obvious tips (arrow keys in confirmations, Esc, drag to resize,
+  mouse buttons, the long SFTP shortcut list) are gone; tooltips of icon-only buttons are
+  shorter.
+
 ## 0.2.1 — 2026-12-02
 
 **Fixed**
