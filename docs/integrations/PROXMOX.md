@@ -52,6 +52,9 @@ ever changes (a renewal, or someone in between).
 * **Otherwise** (stopped guests, or no agent): the static address in the configuration, the
   cloud-init `ipconfig` of a VM or the `ip=` of a container's network device. DHCP has no
   address to read.
+* **Still listed, but no address now** (stopped with DHCP, agent not answering, node offline):
+  the last address Cernux saw, so the guest stays in the list. Guests on a node that is not
+  online are not asked.
 
 Cernux prefers IPv4, and ignores loopback, link-local and container-engine interfaces
 (`docker0`, `br-…`, `veth…`). Templates are never listed. Guests with no address at all are
@@ -75,17 +78,22 @@ left out of backups made without credentials.
 | "The token may not list the guests" | Give it the PVEAuditor role on `/`. |
 | Many guests "without an address" | Install and enable the QEMU guest agent, and give the token VM.GuestAgent.Audit (9) or VM.Monitor (8). |
 | "No Proxmox VE API at …" | Check the address and the port (usually 8006). |
+| "The server listed no hosts this time" | Nothing was changed. Check the token's permissions and the filter. |
+| "… did not give the guests' addresses within 10 minutes" | Nothing was changed. Use a filter (tags or `pool:name`) or check the nodes. |
 
 ## How it works (for the curious)
 
 Cernux reads `/api2/json/cluster/resources?type=vm` (this also works on a single node), then, for
 each guest, `agent/network-get-interfaces` (VMs), `interfaces` (containers) or `config`, eight at
-a time. Every call is a GET with the `Authorization: PVEAPIToken=…` header.
+a time, skipping guests of nodes that `/cluster/resources?type=node` shows as not online. Every
+call is a GET with the `Authorization: PVEAPIToken=…` header. A guest whose call fails keeps its
+last known address; if more than half fail, the sync fails and nothing changes.
 
 ## Validation
 
 - [x] Simulated API: VMs with the guest agent, containers, stopped VM with a cloud-init address,
-  VM without an address, templates skipped, tag filter, wrong token, self-signed certificate
+  VM without an address, templates skipped, tag filter, wrong token, self-signed certificate,
+  last known addresses, offline node, a failing guest, most guests failing, the 10-minute limit
   (unit tests, and the GUI test "Settings > Sources: Proxmox VE")
 - [ ] A real Proxmox VE 8 cluster (please report)
 - [ ] A real Proxmox VE 9 cluster (please report)

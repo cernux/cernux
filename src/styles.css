@@ -271,6 +271,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .osc-preview { flex-basis: 100%; margin: 0; max-height: 7.5em; overflow: auto; padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
 .osc-ask button { padding: 3px 10px; }
 .osc-more { display: block; margin-top: 4px; color: var(--muted); font-style: italic; }
+/* At the top: the prompt it is about is usually on the last lines, and toasts use the bottom. */
+.sudo-bar { border-color: var(--warn); top: 10px; bottom: auto; }
 .term-note { position: absolute; right: 24px; bottom: 12px; z-index: 6; padding: 4px 10px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--border); color: var(--muted); font-size: 12px; pointer-events: none; }
 
 /* "Separate windows" mode: the main window is only the sidebar */

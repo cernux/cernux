@@ -63,6 +63,10 @@ export const api = {
   updateCheck: () => invoke<UpdateInfo | null>("update_check"),
   /** Download, verify, install and restart (returns only on failure). */
   updateInstall: () => invoke<void>("update_install"),
+  /** What "Update and restart" closes (for its confirmation). */
+  updateOpenWork: () => invoke<{ sessions: number; transfers: number; windows: number; dialogs: number }>("update_open_work"),
+  /** Why the last installation could not start (Windows; once, after the restart). */
+  updateTakeFailure: () => invoke<string | null>("update_take_failure"),
   uiSetCollapsed: (ids: string[]) => invoke<void>("ui_set_collapsed", { ids }),
 
   contextCreate: (name: string) => invoke<string>("context_create", { name }),
@@ -229,6 +233,8 @@ export const api = {
     invoke<{ prompt: string | null; candidates: PasswordCandidate[] }>("session_password_candidates", { sessionId }),
   sessionSendPassword: (sessionId: string, providerId: string, credentialRef: string) =>
     invoke<void>("session_send_password", { sessionId, providerId, credentialRef }),
+  /** "Become root" bar: remember the entry that opened the root shell (true), or close the bar. */
+  sessionSudoAnswer: (sessionId: string, remember: boolean) => invoke<void>("session_sudo_answer", { sessionId, remember }),
 
   sftpFromSession: (sessionId: string) => invoke<void>("sftp_from_session", { sessionId }),
   sftpOpenWindow: (sftpId: string) => invoke<void>("sftp_open_window", { sftpId }),

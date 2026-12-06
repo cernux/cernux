@@ -14,7 +14,7 @@ before relying on Cernux. If something here bothers you, please open an issue.
 | **KeePassXC on Windows and macOS** | Tested for real on Linux only. On Windows the name of KeePassXC's named pipe comes from its source code; three variants are tried, and you can set it yourself. |
 | **Bitwarden cloud** | Vaultwarden is used every day on Windows; the Bitwarden cloud itself was not tried. |
 | **macOS** | Installers are built by the CI, but nobody has run Cernux on a real Mac yet. |
-| **In-app updates** | Tried for real on Windows (setup.exe, update to 0.2.3). The AppImage was only tried with an update signed with a test key; macOS, the MSI, .deb and .rpm not yet. |
+| **In-app updates** | Tried for real on Windows (setup.exe, update to 0.2.3). The AppImage was only tried with an update signed with a test key; macOS, the MSI, .deb and .rpm not yet. When the Windows installer cannot start, Cernux starts again and says why: that path was not tried for real. |
 | **SSH on Windows and macOS** | The automated SSH tests (against a real OpenSSH server) run on Linux; the CI runs the unit tests on Windows at every change and on macOS every week and before each release. Windows is used every day against real servers. |
 
 What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (daily use), Zabbix
@@ -40,13 +40,14 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   the profile are found.
 * Zabbix and Proxmox VE are reached **directly**: a proxy (`HTTPS_PROXY`) is not used.
 * Proxmox VE: a virtual machine's address comes from the QEMU guest agent; without it, only a
-  static cloud-init address can be read.
+  static cloud-init address can be read, or the last address seen while the guest ran.
 
 ## Security
 
 * Wiping secrets from memory is best effort: Rust libraries, the operating system and the WebView
   may keep copies Cernux cannot erase. The SSH password is handed to the SSH library as a string
-  it does not wipe.
+  it does not wipe. The same goes for Zabbix and Proxmox VE API tokens: a sync stopped by the
+  lock drops Cernux's copies, not those the HTTP and TLS libraries may have made.
 * While a password manager's program runs (`bw`, `op`, `passbolt`), other programs of the same user
   (or an administrator) could read what is in its environment, for example Bitwarden's session
   key. That is why Cernux gives secrets on standard input whenever the program allows it.
@@ -73,9 +74,13 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   and PKCS#8 keys encrypted with old schemes (PKCS#12 PBE, PBES1). Convert such keys with
   `ssh-keygen -p -f <key>`.
 * "Become root" types the chosen command (`sudo -i`, `sudo -s`, `sudo su -` or `su -`) followed
-  by `; printf …` in the shell (D41). It needs a shell where `;` and `printf` work (bash, zsh, sh,
-  dash, fish, tcsh). The root shell is recognised by its prompt: inside tmux/screen, or with a
-  root prompt that ends with `:` or `?`, the ROOT badge may be missing or not cleared on exit.
+  by `; printf …` in the shell (D41, D42). It needs a shell where `;` and `printf` work (bash,
+  zsh, sh, dash, fish, tcsh). Inside tmux or screen started by the login profile, Cernux cannot
+  confirm the root shell: it says so and shows no ROOT badge. A root prompt that ends with `:` or
+  `?` may not be recognised.
+* If a server's login profile opens another SSH session at once (a jump host), "Become root" runs
+  on the inner server, and Cernux types the login password there if its sudo asks for a user with
+  the same name. Leave "Become root" off for such hosts.
 * `su -` asks for root's password with a generic prompt that Cernux never answers: you type it
   (Ctrl+Shift+P types it from a password manager).
 * Ctrl+Shift+P only recognises prompts that end with `:`; anything else is refused (nothing is

@@ -112,6 +112,25 @@ export function LiveSourceRow(props: { inv: Inventory; src: LiveSource; busy: bo
   );
 }
 
+/** Fingerprint in any accepted form -> plain lowercase hex, to compare. */
+function fpKey(s: string | null): string {
+  return (s ?? "").replace(/^sha256:/i, "").replace(/[\s:-]/g, "").toLowerCase();
+}
+
+/**
+ * The saved token is only sent to the server, token ID and trust settings it was entered for
+ * (the backend drops it when one of them changes).
+ */
+export function tokenScopeChanged(spec: LiveSourceSpec, saved: LiveSource): boolean {
+  const t = (s: string | null | undefined) => (s ?? "").trim();
+  return (
+    t(spec.url) !== t(saved.url) ||
+    (spec.kind === "proxmox" && t(spec.token_id) !== t(saved.token_id)) ||
+    t(spec.ca_cert_path) !== t(saved.ca_cert_path) ||
+    fpKey(spec.cert_sha256) !== fpKey(saved.cert_sha256)
+  );
+}
+
 /** Add or edit a Zabbix / Proxmox VE source: test it, confirm a self-signed certificate, save. */
 export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource | null; state: StateView; onDone: (saved: [string, string] | null) => void; toast: ToastFn }) {
   const st = props.state;
@@ -122,6 +141,9 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
   const [busy, setBusy] = useState<"test" | "save" | null>(null);
   const isNew = spec.id === null;
   const zbx = spec.kind === "zabbix";
+  // Editing: the saved token stays only while the server and trust settings stay the same.
+  const savedToken = !!props.source?.has_token;
+  const retype = savedToken && props.source !== null && tokenScopeChanged(spec, props.source);
   const set = (patch: Partial<LiveSourceSpec>) => {
     setSpec((s) => ({ ...s, ...patch }));
     setTest(null);
@@ -197,9 +219,15 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
           label={zbx ? "API token" : "Token secret"}
           value={token}
           onChange={(v) => (setToken(v), setTest(null))}
-          placeholder={props.source?.has_token ? "saved; leave empty to keep it" : ""}
+          placeholder={savedToken && !retype ? "saved; leave empty to keep it" : ""}
         />
       </div>
+      {retype && !token && (
+        <p className="warn-text small">
+          The address, token ID or trusted certificate changed: enter the token again. The saved one is only sent to the server it was entered for, and is
+          deleted when you save.
+        </p>
+      )}
       <small className="hint">
         {zbx
           ? "In Zabbix: User settings › API tokens › Create API token (Zabbix 5.4 or later). A user who can read the host groups you want is enough."
@@ -309,7 +337,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
         <button disabled={busy !== null || !spec.url.trim()} onClick={() => runTest()}>
           {busy === "test" ? "Testing…" : "Test connection"}
         </button>
-        <button className="primary" disabled={busy !== null || !spec.url.trim() || (isNew && !token)} onClick={saveIt}>
+        <button className="primary" disabled={busy !== null || !spec.url.trim() || ((isNew || retype) && !token)} onClick={saveIt}>
           {busy === "save" ? "Saving…" : "Save"}
         </button>
         <button onClick={() => props.onDone(null)}>Cancel</button>

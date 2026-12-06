@@ -162,6 +162,20 @@ impl State {
     pub fn profile(&self, id: &str) -> AppResult<&Profile> {
         self.profiles.iter().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("profile".into()))
     }
+    /// The "Become root" settings of a session's subject: a host id, or "p:" + manual
+    /// connection id.
+    pub fn sudo_config(&self, subject: &str) -> AppResult<&SudoConfig> {
+        match subject.strip_prefix("p:") {
+            Some(id) => Ok(&self.profile(id)?.sudo),
+            None => Ok(&self.host(subject)?.sudo),
+        }
+    }
+    pub fn sudo_config_mut(&mut self, subject: &str) -> AppResult<&mut SudoConfig> {
+        match subject.strip_prefix("p:") {
+            Some(id) => Ok(&mut self.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("profile".into()))?.sudo),
+            None => Ok(&mut self.host_mut(subject)?.sudo),
+        }
+    }
     pub fn provider(&self, id: &str) -> Option<&ProviderInstance> {
         self.providers.iter().find(|p| p.id == id)
     }
@@ -273,6 +287,10 @@ pub struct LiveSource {
     /// An API token is stored for this source (computed for the UI, never the token itself).
     #[serde(default)]
     pub has_token: bool,
+    /// Proxmox VE: last address of each guest it lists ("qemu/100" -> address), kept while the
+    /// guest is still listed but shows no address (stopped with DHCP, agent not answering).
+    #[serde(default)]
+    pub known: BTreeMap<String, String>,
 }
 
 pub fn default_sync_minutes() -> u32 {
@@ -355,8 +373,14 @@ pub enum SudoSource {
     #[default]
     #[serde(alias = "manual", alias = "no_password")]
     SamePassword,
-    /// A different credential from a provider (no interface sets it; kept for existing data).
-    ProviderRef { provider_id: String, credential_ref: String },
+    /// A password-manager entry for sudo, learned when the user chose it for this host's sudo
+    /// prompt and the root shell opened (D42). Only a reference; `title` is for display.
+    ProviderRef {
+        provider_id: String,
+        credential_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
 }
 
 /// How to become root, typed in the shell like the user would (D41).
@@ -382,6 +406,11 @@ pub struct SudoConfig {
     pub source: SudoSource,
     #[serde(default)]
     pub method: SudoMethod,
+    /// sudo rejected the login password of this credential (an opaque reference such as
+    /// "entry:<manager>:<ref>", "typed", "saved"; never a secret): it is not sent again
+    /// automatically for this host (D42).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_rejected: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -754,6 +783,35 @@ pub fn clean_path(p: &str) -> Option<String> {
 }
 
 /// Accepts an IP address (normalized) or a DNS hostname (RFC 1123 labels).
+/// Longest display name of a host (characters).
+pub const MAX_DISPLAY_NAME: usize = 120;
+
+/// Bidirectional-text controls: they can make a name display as something else.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A host's display name as typed by the user (`Host::hostname`, display only, never connected
+/// to): trimmed, kept as typed (no lowercasing), at most 120 characters, no control or
+/// bidirectional-text characters. Empty = no name.
+pub fn check_display_name(s: &str) -> AppResult<Option<String>> {
+    let t = s.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    if t.chars().count() > MAX_DISPLAY_NAME || t.chars().any(|c| c.is_control() || is_bidi_control(c)) {
+        return Err(AppError::invalid(format!("Invalid hostname: at most {MAX_DISPLAY_NAME} characters, no control characters.")));
+    }
+    Ok(Some(t.to_string()))
+}
+
+/// A name given by a source (Zabbix, Proxmox VE): the rules of `check_display_name`, applied by
+/// cleaning instead of refusing (control characters become spaces, bidi controls are dropped).
+pub fn clean_display_name(s: &str) -> String {
+    let t: String = s.chars().filter(|c| !is_bidi_control(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    t.trim().chars().take(MAX_DISPLAY_NAME).collect::<String>().trim_end().to_string()
+}
+
 pub fn normalize_address(a: &str) -> AppResult<String> {
     let a = a.trim();
     let inner = a.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(a);
@@ -779,6 +837,21 @@ pub fn normalize_address(a: &str) -> AppResult<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_names() {
+        use super::{check_display_name, clean_display_name};
+        assert_eq!(check_display_name("  Web 01 ").unwrap().as_deref(), Some("Web 01"), "kept as typed, not lowercased");
+        assert_eq!(check_display_name("Zabbix server_2 (prod)").unwrap().as_deref(), Some("Zabbix server_2 (prod)"));
+        assert_eq!(check_display_name("  ").unwrap(), None);
+        let long = "x".repeat(121);
+        for bad in ["a\nb", "evil\u{202E}txt", long.as_str()] {
+            assert!(check_display_name(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(clean_display_name(" db\t01\u{202E}\n "), "db 01");
+        assert_eq!(clean_display_name(&"é".repeat(300)).chars().count(), 120);
+        assert_eq!(clean_display_name("Web 01"), "Web 01");
+    }
+
     #[test]
     fn removed_sudo_choices_read_as_automatic() {
         use super::{SudoConfig, SudoMethod, SudoSource};

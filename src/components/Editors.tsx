@@ -17,14 +17,15 @@ export const SUDO_METHODS: { value: SudoMethod; label: string }[] = [
 ];
 
 /**
- * How to become root. There is no password choice (D41): if sudo's own prompt asks, the login
- * password is typed once; without one, or when sudo rejects it, the user types it.
+ * How to become root. There is no password choice (D41): if sudo's own prompt asks for the login
+ * user's password, the login password is typed once; otherwise (root's password, rejected, key
+ * login) the user types it or chooses an entry, which can then be remembered for the host (D42).
  */
 export function SudoMethodSelect(props: { method: SudoMethod; onChange: (method: SudoMethod) => void }) {
   return (
     <select
       aria-label="How to become root"
-      title="If sudo asks for a password, the login password is typed once; otherwise you type it"
+      title="If sudo asks for your password, the login password is typed once; otherwise you type it or choose an entry"
       value={props.method}
       onChange={(e) => props.onChange(e.target.value as SudoMethod)}
     >
@@ -37,16 +38,33 @@ export function SudoMethodSelect(props: { method: SudoMethod; onChange: (method:
   );
 }
 
-function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => void }) {
+function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => void; providerName: (id: string) => string }) {
   const v = props.value;
+  const src = v.source;
   return (
-    <div className="row">
-      <label className="check">
-        <input type="checkbox" checked={v.enabled} onChange={(e) => props.onChange({ ...v, enabled: e.target.checked })} /> Become root after
-        login
-      </label>
-      {v.enabled && <SudoMethodSelect method={v.method} onChange={(method) => props.onChange({ ...v, method })} />}
-    </div>
+    <>
+      <div className="row">
+        <label className="check">
+          <input type="checkbox" checked={v.enabled} onChange={(e) => props.onChange({ ...v, enabled: e.target.checked })} /> Become root
+          after login
+        </label>
+        {v.enabled && <SudoMethodSelect method={v.method} onChange={(method) => props.onChange({ ...v, method })} />}
+      </div>
+      {src.type === "provider_ref" && (
+        <div className="row small">
+          <span>
+            sudo password: {props.providerName(src.provider_id)} entry <b>{src.title ?? src.credential_ref}</b> (chosen by you for this host)
+          </span>
+          <button onClick={() => props.onChange({ ...v, source: { type: "same_password" } })}>Forget</button>
+        </div>
+      )}
+      {v.login_rejected && src.type !== "provider_ref" && (
+        <div className="row small">
+          <span className="muted">sudo rejected the login password here: it is no longer typed automatically.</span>
+          <button onClick={() => props.onChange({ ...v, login_rejected: null })}>Try it again</button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -159,7 +177,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
           <input value={label} onChange={(e) => setLabel(e.target.value)} />
         </Field>
       </div>
-      <SudoEditor value={sudo} onChange={setSudo} />
+      <SudoEditor value={sudo} onChange={setSudo} providerName={(id) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)"} />
       <LoginKeyField value={loginKey} onChange={setLoginKey} state={props.state} toast={props.toast} />
       {h.entry_title && (
         <p className="small muted">
@@ -475,7 +493,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       {(auth.type === "search" || auth.type === "provider_ref" || auth.type === "ask_password") && (
         <LoginKeyField value={loginKey} onChange={setLoginKey} state={st} toast={props.toast} />
       )}
-      <SudoEditor value={sudo} onChange={setSudo} />
+      <SudoEditor value={sudo} onChange={setSudo} providerName={(id) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)"} />
       <div className="actions">
         <button
           className="primary"

@@ -21,7 +21,7 @@ works with your Passbolt server.
 1. *Settings › Password managers › + Passbolt*.
 2. Fill in the **server address** and select your **private key file**.
 3. If your server uses a certificate from your company's own authority: on Linux, select the CA
-   certificate file; on Windows and macOS, install the CA in the system.
+   certificate file (PEM or DER); on Windows and macOS, install the CA in the system.
 4. Save, then type your passphrase and click **Unlock**.
 
 ## Your passphrase

@@ -238,12 +238,12 @@ async fn ssh_it_nopasswd_sudo_sends_no_secret() {
     h.app.sessions.close_all().await;
 }
 
-/// `Defaults:gina rootpw`: sudo asks for root's password, so the login password is rejected.
-/// It is sent once, never again; the prompt is left to the user, who types root's password,
-/// and the root shell is recognised.
+/// `Defaults:gina rootpw`: sudo asks for root's password (`%p` = root), so the login password is
+/// never sent (no failed attempt in the server's logs, D42); the prompt is left to the user with
+/// the bar, the user types root's password and the root shell is recognised.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
-async fn ssh_it_sudo_rejected_then_typed_by_user() {
+async fn ssh_it_sudo_rootpw_never_tries_the_login_password() {
     let Some((addr, port, _)) = env() else { return };
     let h = harness(&addr, port, "gina").await;
     let evs = drive(
@@ -254,16 +254,80 @@ async fn ssh_it_sudo_rejected_then_typed_by_user() {
     )
     .await;
     let sudo = sudo_statuses(&evs);
-    assert_eq!(sudo.iter().filter(|s| *s == "password_sent").count(), 1, "{sudo:?}");
-    assert!(sudo.contains(&"rejected".to_string()) && !sudo.contains(&"elevated".to_string()), "{sudo:?}");
+    assert!(!sudo.contains(&"password_sent".to_string()) && !sudo.contains(&"rejected".to_string()), "{sudo:?}");
+    assert!(sudo_message(&evs, "not_confirmed").contains("root's password"), "{evs:?}");
     let sid = session_id(&evs);
-    assert!(!h.app.sessions.list().into_iter().find(|s| s.id == sid).unwrap().summary.elevated);
+    let s = h.app.sessions.get(&sid).unwrap();
+    assert_eq!(s.sudo_ui(), Some(super::SudoUi::NeedsPassword { command: "sudo -i".into(), for_user: Some("root".into()) }));
+    assert!(!s.summary().elevated);
     let out = run_cmd(&h, &sid, "root-pass-123\n", "root@").await;
     assert!(!out.contains("root-pass-123") && !out.contains("gina-pass-123"), "{out}");
     let sum = wait_elevated(&h, &sid, true).await;
-    assert!(sum.elevated, "{sum:?}");
+    assert!(sum.elevated && sum.sudo.as_deref().unwrap_or("").contains("typed by you"), "{sum:?}");
+    assert_eq!(s.sudo_ui(), None, "typed by hand: nothing to remember");
     let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
     assert!(out.contains("UID=0"), "{out}");
+    // Nothing was rejected, so nothing is remembered as rejected.
+    assert_eq!(h.app.read(|st| st.hosts[0].sudo.login_rejected.clone()).await.unwrap(), None);
+    h.app.sessions.close_all().await;
+}
+
+/// The user chooses a password-manager entry for the waiting sudo prompt (the bar /
+/// Ctrl+Shift+P); the root shell opens and Cernux offers to remember it; remembered, the next
+/// "Connect as root" sends it once by itself (D42).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_sudo_entry_chosen_then_remembered() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "gina").await;
+    add_test_vault(&h).await;
+    let evs = drive(
+        &h,
+        req(CredentialChoice::AskPassword, Some(SudoSource::SamePassword)),
+        vec![("password", Some("gina-pass-123".into()))],
+        true,
+    )
+    .await;
+    let sid = session_id(&evs);
+    let s = h.app.sessions.get(&sid).unwrap();
+    assert!(matches!(s.sudo_ui(), Some(super::SudoUi::NeedsPassword { .. })), "{:?}", s.sudo_ui());
+    // Nothing to remember yet.
+    assert!(crate::commands::sudo_answer(&h.app, &sid, true).await.is_err());
+    crate::commands::send_password_to_prompt(&h.app, &sid, "vault", "root-entry").await.unwrap();
+    let sum = wait_elevated(&h, &sid, true).await;
+    assert!(sum.sudo.as_deref().unwrap_or("").contains("chosen by you"), "{sum:?}");
+    let ui = s.sudo_ui();
+    assert!(
+        matches!(&ui, Some(super::SudoUi::Remember { provider_id, credential_ref, .. }) if provider_id == "vault" && credential_ref == "root-entry"),
+        "{ui:?}"
+    );
+    crate::commands::sudo_answer(&h.app, &sid, true).await.unwrap();
+    assert_eq!(s.sudo_ui(), None);
+    let src = h.app.read(|st| st.hosts[0].sudo.source.clone()).await.unwrap();
+    assert!(matches!(&src, SudoSource::ProviderRef { credential_ref, title: Some(_), .. } if credential_ref == "root-entry"), "{src:?}");
+    h.app.sessions.close_all().await;
+    // Next time: sent once, automatically.
+    let evs = drive(&h, req(CredentialChoice::AskPassword, Some(src)), vec![("password", Some("gina-pass-123".into()))], false).await;
+    let sudo = sudo_statuses(&evs);
+    assert!(sudo.contains(&"password_sent".to_string()) && sudo.contains(&"elevated".to_string()), "{sudo:?}");
+    let sid = session_id(&evs);
+    let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
+    assert!(out.contains("UID=0") && !out.contains("SSHC"), "{out}");
+    h.app.sessions.close_all().await;
+    // A learned entry that sudo rejects (root's password changed) is sent once, then forgotten.
+    let stale = SudoSource::ProviderRef { provider_id: "vault".into(), credential_ref: "carol-wrong".into(), title: Some("old".into()) };
+    let saved = stale.clone();
+    h.app.mutate(move |st| Ok(st.hosts[0].sudo.source = saved)).await.unwrap();
+    let evs = drive(&h, req(CredentialChoice::AskPassword, Some(stale)), vec![("password", Some("gina-pass-123".into()))], false).await;
+    let sudo = sudo_statuses(&evs);
+    assert_eq!(sudo.iter().filter(|s| *s == "password_sent").count(), 1, "{sudo:?}");
+    assert!(sudo_message(&evs, "rejected").contains("no longer used for this host"), "{evs:?}");
+    let src = h.app.read(|st| st.hosts[0].sudo.source.clone()).await.unwrap();
+    assert_eq!(src, SudoSource::SamePassword);
+    h.app.sessions.close_all().await;
+    // And nothing is sent next time (sudo wants root's password, not gina's).
+    let evs = drive(&h, req(CredentialChoice::AskPassword, Some(src)), vec![("password", Some("gina-pass-123".into()))], false).await;
+    assert!(!sudo_statuses(&evs).contains(&"password_sent".to_string()), "{evs:?}");
     h.app.sessions.close_all().await;
 }
 
@@ -364,6 +428,15 @@ async fn ssh_it_sudo_methods_with_password_and_su() {
     .await;
     let sudo = sudo_statuses(&evs);
     assert!(sudo.contains(&"password_sent".to_string()) && sudo.contains(&"elevated".to_string()), "{sudo:?}");
+
+    // A narrow terminal: the shell breaks the echo of the command over several lines.
+    let mut narrow = req_m(CredentialChoice::AskPassword, Some(SudoSource::SamePassword), SudoMethod::SudoI);
+    narrow.cols = 40;
+    let evs = drive(&h, narrow, vec![("password", Some("alice-pass-123".into()))], false).await;
+    let sudo = sudo_statuses(&evs);
+    assert!(sudo.contains(&"password_sent".to_string()) && sudo.contains(&"elevated".to_string()), "{sudo:?}");
+    let out = run_cmd(&h, &session_id(&evs), "echo UID=$(id -u)\n", "UID=0").await;
+    assert!(out.contains("UID=0") && !out.contains("SSHC"), "{out}");
 
     // Key login (no password to send) and sudo asks: the prompt is left to the user.
     let Some((_, _, key)) = env() else { return };
@@ -509,6 +582,8 @@ impl crate::providers::CredentialProvider for TestVault {
             "key-entry" => ("alice", "key-pass-123"),
             "carol-entry" => ("carol", "carol-pass-123"),
             "alice-entry" => ("alice", "alice-pass-123"),
+            "root-entry" => ("root", "root-pass-123"),
+            "carol-wrong" => ("carol", "not-carols-password"),
             _ => ("alice", "unrelated"),
         };
         Ok(crate::providers::Resolved { username: Some(user.into()), password: zeroize::Zeroizing::new(pw.into()), title: Some(r.into()) })
@@ -624,6 +699,35 @@ async fn ssh_it_key_only_login_with_entry_password_for_sudo() {
     // Second time: still fully automatic.
     let evs = drive(&h, req(cred, Some(SudoSource::SamePassword)), vec![], false).await;
     assert!(has(&evs, "connected") && !has(&evs, "input_required"), "{evs:?}");
+    h.app.sessions.close_all().await;
+}
+
+/// sudo rejects the entry's password (key login, the entry is only for sudo): it is sent once,
+/// remembered as rejected for this host, and not sent again next time (D42).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_sudo_rejected_password_not_sent_again() {
+    let Some((addr, port, _)) = env() else { return };
+    let Ok(home) = std::env::var("SSHC_IT_HOME") else { return };
+    std::env::set_var("HOME", &home);
+    std::env::remove_var("SSH_AUTH_SOCK");
+    let h = harness(&addr, port, "carol").await;
+    add_test_vault(&h).await;
+    let cred = CredentialChoice::ProviderRef { provider_id: "vault".into(), credential_ref: "carol-wrong".into() };
+    let evs = drive(&h, req(cred.clone(), Some(SudoSource::SamePassword)), vec![], true).await;
+    assert!(has(&evs, "connected"), "{evs:?}");
+    let sudo = sudo_statuses(&evs);
+    assert_eq!(sudo.iter().filter(|s| *s == "password_sent").count(), 1, "{sudo:?}");
+    assert!(sudo.contains(&"rejected".to_string()), "{sudo:?}");
+    let sid = session_id(&evs);
+    assert!(matches!(h.app.sessions.get(&sid).unwrap().sudo_ui(), Some(super::SudoUi::NeedsPassword { .. })));
+    let rejected = h.app.read(|st| st.hosts[0].sudo.login_rejected.clone()).await.unwrap();
+    assert_eq!(rejected.as_deref(), Some("entry:vault:carol-wrong"));
+    h.app.sessions.close_all().await;
+    let evs = drive(&h, req(cred, Some(SudoSource::SamePassword)), vec![], false).await;
+    let sudo = sudo_statuses(&evs);
+    assert!(!sudo.contains(&"password_sent".to_string()), "{sudo:?}");
+    assert!(sudo_message(&evs, "not_confirmed").contains("rejected the login password on this host before"), "{evs:?}");
     h.app.sessions.close_all().await;
 }
 

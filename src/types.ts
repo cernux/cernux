@@ -118,7 +118,10 @@ export interface Association {
 }
 
 /** Password typed into sudo's own prompt, only if sudo asks, once (D41); otherwise the user types it. */
-export type SudoSource = { type: "same_password" } | { type: "provider_ref"; provider_id: string; credential_ref: string };
+/** Login password, or a password-manager entry learned for this host's sudo prompt (D42). */
+export type SudoSource =
+  | { type: "same_password" }
+  | { type: "provider_ref"; provider_id: string; credential_ref: string; title?: string | null };
 
 /** How to become root, typed in the shell: sudo -i, sudo -s, sudo su -, su - (root's password). */
 export type SudoMethod = "sudo_i" | "sudo_s" | "sudo_su" | "su";
@@ -127,6 +130,8 @@ export interface SudoConfig {
   enabled: boolean;
   source: SudoSource;
   method: SudoMethod;
+  /** sudo rejected this login credential's password here: not typed automatically again (D42). */
+  login_rejected?: string | null;
 }
 
 export type LoginKey =
@@ -397,7 +402,16 @@ export type TermEvent =
   /** Live output; `n` (bytes) is acknowledged with session_ack once the terminal processed it. */
   | { type: "data"; data: string; n: number }
   | { type: "closed"; reason: string }
-  | { type: "locked" };
+  | { type: "locked" }
+  /** "Become root" bar above the terminal (null: none). */
+  | { type: "sudo"; ui: SudoUi | null };
+
+/** What the "Become root" bar shows (D42). */
+export type SudoUi =
+  /** sudo/su waits for a password Cernux does not send by itself (for_user: whose, when known). */
+  | { type: "needs_password"; command: string; for_user: string | null }
+  /** The root shell opened with this entry, chosen by the user: remember it for this host? */
+  | { type: "remember"; command: string; provider_id: string; credential_ref: string; title: string };
 
 export interface ConnSummary {
   user: string;

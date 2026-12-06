@@ -1330,6 +1330,95 @@ try {
       });
       await windowGone("Settings");
     });
+
+  // Last: from here on a password manager is configured (the D34 step expects none).
+  await step("become root: sudo asks for root's password; an entry chosen from the bar is remembered and typed next time (D42)", async () => {
+    // Bitwarden through a simulated bw CLI (tests/e2e/fake-bw): one entry, root of the test server.
+    await openSettings();
+    await inDialog("Settings", async () => {
+      await clickText(`${DLG} .settings-tabs button`, "Password managers");
+      await clickText(`${DLG} button`, "+ Bitwarden / Vaultwarden");
+      const name = await inputByLabel("Display name");
+      await js("arguments[0].focus(); arguments[0].select();", { [ELEM]: name });
+      await type(name, "E2E Vault");
+      await type(await inputByLabel("Server URL"), "https://vault.example.test");
+      await type(await inputByLabel("Personal API key client_id"), "user.e2e-client");
+      await type(await inputByLabel("client_secret"), "e2e-client-secret");
+      await type(await inputByLabel("Path to the bw executable"), new URL("./fake-bw", import.meta.url).pathname);
+      await clickText(`${DLG} button`, "Save");
+      await waitFor(() => byText(`${DLG} .provider-block`, "E2E Vault"), "password manager listed");
+      await type(await waitFor(async () => (await find(`${DLG} input[placeholder="Bitwarden master password"]`))[0], "unlock field"), "e2e bw master");
+      await clickText(`${DLG} .provider-block button`, "Unlock");
+      await waitFor(() => js(`return [...document.querySelectorAll(".provider-block")].some((b) => b.textContent.includes("E2E Vault") && /ready/i.test(b.textContent))`), "password manager unlocked", 30000);
+      await escClose();
+    });
+    await windowGone("Settings");
+    // gina: `Defaults rootpw`, so sudo asks for root's password, not for hers (the login password).
+    await click((await find('.side-actions button[aria-label="Add"]'))[0]);
+    await inDialog("New manual connection", async () => {
+      await type(await inputByLabel("Name"), "rootpw-srv");
+      await type(await inputByLabel("Host / IP"), "127.0.0.1");
+      const port = await inputByLabel("Port");
+      await js("arguments[0].focus(); arguments[0].select();", { [ELEM]: port });
+      await type(port, "2222");
+      await type(await inputByLabel("Username"), "gina");
+      await js(
+        `Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], "ask_password"); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`,
+        { [ELEM]: await inputByLabel("Authentication") },
+      );
+      await clickText(`${DLG} button`, "Save");
+    });
+    await windowGone("New manual connection");
+    await waitFor(() => byText(".sidebar .host", "rootpw-srv"), "rootpw-srv in the sidebar");
+    const tabsN = async () => (await find(".tabs .tab")).length;
+    const n = await tabsN();
+    /** "Connect as root" from the context menu; the login password typed when asked. */
+    const connectAsRoot = async () => {
+      await js(`const h=[...document.querySelectorAll(".sidebar .host")].find(x=>x.textContent.includes("rootpw-srv")); const r=h.getBoundingClientRect(); h.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:r.x+10,clientY:r.y+10}));`);
+      await clickText(".context-menu button", "root");
+      await type(await waitFor(async () => (await find('.modal input[type="password"]'))[0], "login password prompt"), "gina-pass-123" + ENTER);
+      await waitFor(async () => (await tabsN()) === n + 1, "root tab");
+    };
+    const bar = () => byText(".sudo-bar", "");
+    await connectAsRoot();
+    // The typed login password worked: the save offer (D34) comes first; not for this one.
+    const offer = await waitFor(async () => (await byText(".modal button", "Never for this connection")) || (await bar()), "save offer or sudo bar");
+    if (await byText(".modal button", "Never for this connection")) {
+      await click(offer);
+      await waitFor(async () => (await find(".modal")).length === 0, "save offer closed");
+    }
+    const ask = await waitFor(bar, "sudo bar", 20000);
+    assert.match(await text(ask), /sudo -i asks for root's password/);
+    // Above the terminal: never under the toasts (bottom right) nor over the prompt (last lines).
+    const pos = await js(`const b = arguments[0].getBoundingClientRect(), p = arguments[0].offsetParent.getBoundingClientRect(); return [b.top - p.top, p.height]`, { [ELEM]: ask });
+    assert.ok(pos[0] < pos[1] / 4, `sudo bar at the top of the terminal: ${JSON.stringify(pos)}`);
+    assert.equal((await find(".tabs .tab.active .tab-root")).length, 0, "no root badge before the password");
+    await clickText(".sudo-bar button", "Choose an entry");
+    await waitFor(() => byText(".modal .small", "Prompt:"), "chooser sees the sudo prompt");
+    await click(await waitFor(() => byText(".modal .pw-row", "test-srv root"), "the root entry offered"));
+    await clickText(".modal button", "Send password");
+    const remember = await waitFor(() => byText(".sudo-bar", "Root shell opened with"), "offer to remember the entry", 20000);
+    assert.match(await text(remember), /test-srv root/);
+    await waitFor(async () => (await find(".tabs .tab.active .tab-root")).length === 1, "root badge", 15000);
+    await clickText(".sudo-bar button", "Use it");
+    await waitFor(async () => !(await bar()), "bar closed");
+    assert.ok(!(await termText()).includes("root-pass-123"), "the password is never shown");
+    await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
+    await waitFor(async () => (await tabsN()) === n, "root tab closed");
+    // Next time the remembered entry is typed into sudo's prompt: no bar, root at once.
+    await connectAsRoot();
+    let barSeen = false;
+    await waitFor(async () => {
+      if (await bar()) barSeen = true;
+      return (await find(".tabs .tab.active .tab-root")).length === 1;
+    }, "root badge with the remembered entry", 20000);
+    assert.ok(!barSeen, "no bar: the remembered entry answered sudo");
+    await click((await find(".xterm-helper-textarea"))[0]).catch(() => {});
+    await keys('echo "WHO=$(id -un)"' + ENTER);
+    await waitFor(async () => (await termText()).includes("WHO=root"), "id -un prints root");
+    await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
+    await waitFor(async () => (await tabsN()) === n, "closed");
+  });
 } finally {
   if (sid) await wd("DELETE", `/session/${sid}`).catch(() => {});
   const failed = results.filter((r) => r[0] !== "ok").length;

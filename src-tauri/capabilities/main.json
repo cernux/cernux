@@ -1,16 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "Main window: app commands are additionally checked in the backend (lock state, window label).",
+  "description": "Main window: only the Tauri APIs its interface uses (events incl. drag and drop, zoom, file dialogs, clipboard text); no core:default (tray, menu, image-from-path, emit). App commands are additionally checked in the backend (lock state, window label). Channels need no permission.",
   "windows": [
     "main"
   ],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:webview:allow-set-webview-zoom",
     "dialog:allow-open",
     "dialog:allow-save",
     "clipboard-manager:allow-read-text",
-    "clipboard-manager:allow-write-text",
-    "core:webview:allow-set-webview-zoom"
+    "clipboard-manager:allow-write-text"
   ]
 }

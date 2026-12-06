@@ -2,22 +2,27 @@
 //!
 //! * The manifest (`latest.json`, attached to the latest GitHub release) is fetched once after
 //!   unlocking and then once a day, unless "Check for updates" is switched off in Settings ›
-//!   General. The request carries nothing about the user: the URL and a fixed User-Agent
-//!   (`tauri-plugin-updater/<version>`).
+//!   General; an hour after a failure (offline, GitHub unreachable). "A day" is counted on the
+//!   wall clock, so time spent suspended counts, and at the same time on the monotonic clock, so a
+//!   clock set backwards cannot postpone the check by more than a day of running time. The request
+//!   carries nothing about the user: the URL and a fixed User-Agent (`tauri-plugin-updater/<version>`).
 //! * Every package is checked against the minisign public key in tauri.conf.json while it is
 //!   downloaded; nothing unsigned is installed. Only the release workflow's sign job uses the
 //!   private key.
 //! * Installing is always the user's choice ("Update and restart"). Windows: the installer Cernux
 //!   was installed with (NSIS or MSI) runs and starts the new version; SSH sessions are closed and
-//!   Cernux locks first. macOS (.app) and Linux AppImage: the app is replaced in place, then
-//!   Cernux closes its sessions, locks and restarts. Linux .deb/.rpm: `pkexec dpkg -i` or
-//!   `pkexec rpm -U` (the system's own administrator prompt), nothing else.
-//! * A copy that was not installed from a Cernux package (built from source) is only told that a
-//!   new version exists.
+//!   Cernux locks first. If the installer cannot be started, the current version starts again and
+//!   says why. macOS (.app) and Linux AppImage: the app is replaced in place, then Cernux closes
+//!   its sessions, locks and restarts. Linux .deb/.rpm: `pkexec dpkg -i` or `pkexec rpm -U` (the
+//!   system's own administrator prompt), nothing else.
+//! * A copy that was not installed from a Cernux package (built from source; on macOS, a program
+//!   that does not run from an application bundle) is only told that a new version exists.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tauri::utils::config::BundleType;
@@ -34,18 +39,69 @@ const DAY: Duration = Duration::from_secs(24 * 3600);
 const RETRY: Duration = Duration::from_secs(3600);
 /// The first automatic check waits a little after unlocking (the app is busy starting up).
 const FIRST_DELAY: Duration = Duration::from_secs(20);
+/// "Update and restart" waits at most this long for a running check (its request times out
+/// after 30 s).
+const CHECK_WAIT: Duration = Duration::from_secs(45);
 /// Where a copy that cannot update itself finds the new version.
 pub const RELEASES_URL: &str = "https://github.com/cernux/cernux/releases/latest";
 /// Testing and private mirrors only: another HTTPS manifest URL. The packages it announces are
 /// still checked against the built-in public key.
 const URL_OVERRIDE_ENV: &str = "CERNUX_UPDATE_URL";
+/// Left in the private runtime folder when the Windows installer could not be started, for the
+/// main window to show after the restart.
+const FAILURE_NOTE: &str = "last-failure.txt";
 
 #[derive(Default)]
 pub struct Updates {
     found: Mutex<Option<tauri_plugin_updater::Update>>,
-    last_check: Mutex<Option<Instant>>,
+    /// When the next automatic check is due (None: not checked yet).
+    next_check: Mutex<Option<Due>>,
     /// One check or installation at a time.
     busy: tokio::sync::Mutex<()>,
+    /// An installation is running: a second "Update and restart" is refused at once.
+    installing: AtomicBool,
+}
+
+/// A due time on both clocks. The wall clock counts time spent suspended (a laptop that sleeps
+/// most of the day still checks once a day); the monotonic clock cannot be set backwards (a clock
+/// moved back by a week does not postpone the check by a week). Whichever is reached first wins.
+/// Only additions: subtracting from an `Instant` fails on Windows during the first hours after
+/// boot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Due {
+    wall: SystemTime,
+    mono: Instant,
+}
+
+impl Due {
+    fn after(wait: Duration, wall: SystemTime, mono: Instant) -> Due {
+        Due { wall: wall.checked_add(wait).unwrap_or(wall), mono: mono.checked_add(wait).unwrap_or(mono) }
+    }
+
+    fn reached(&self, wall: SystemTime, mono: Instant) -> bool {
+        wall >= self.wall || mono >= self.mono
+    }
+}
+
+impl Updates {
+    /// The next automatic check: `wait` from now.
+    fn schedule(&self, wait: Duration) {
+        *self.next_check.lock().unwrap_or_else(|e| e.into_inner()) = Some(Due::after(wait, SystemTime::now(), Instant::now()));
+    }
+
+    fn due(&self) -> bool {
+        let next = *self.next_check.lock().unwrap_or_else(|e| e.into_inner());
+        next.is_none_or(|d| d.reached(SystemTime::now(), Instant::now()))
+    }
+}
+
+/// Clears the "installing" flag when the installation returns (it only returns on failure).
+struct Installing<'a>(&'a AtomicBool);
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 /// What the interface shows about an available update.
@@ -63,6 +119,17 @@ pub struct UpdateInfo {
     pub url: &'static str,
 }
 
+/// What "Update and restart" closes (for its confirmation).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct OpenWork {
+    pub sessions: usize,
+    pub transfers: usize,
+    /// Detached terminal and SFTP windows.
+    pub windows: usize,
+    /// Dialog windows (Settings, Import, editors): unsaved changes there are lost.
+    pub dialogs: usize,
+}
+
 #[derive(Serialize, Clone)]
 struct Progress {
     done: u64,
@@ -71,7 +138,14 @@ struct Progress {
 
 /// The package this copy was installed from (patched into the binary by the bundler).
 fn install_kind() -> Option<&'static str> {
-    kind_of(tauri::utils::platform::bundle_type()?)
+    let kind = kind_of(tauri::utils::platform::bundle_type()?)?;
+    // macOS reports `App` for every program, also one that does not run from an application
+    // bundle (built from source, `tauri dev`). The updater would then replace, and delete, the
+    // folder that holds it: only a real bundle is updated in place.
+    if kind == "app" && !tauri::utils::platform::current_exe().is_ok_and(|exe| in_app_bundle(&exe)) {
+        return None;
+    }
+    Some(kind)
 }
 
 fn kind_of(b: BundleType) -> Option<&'static str> {
@@ -85,6 +159,16 @@ fn kind_of(b: BundleType) -> Option<&'static str> {
         #[allow(unreachable_patterns)]
         _ => None,
     }
+}
+
+/// True for a program at `<name>.app/Contents/MacOS/<program>`.
+fn in_app_bundle(exe: &Path) -> bool {
+    let macos = exe.parent();
+    let contents = macos.and_then(Path::parent);
+    let bundle = contents.and_then(Path::parent);
+    macos.and_then(Path::file_name) == Some(OsStr::new("MacOS"))
+        && contents.and_then(Path::file_name) == Some(OsStr::new("Contents"))
+        && bundle.and_then(Path::extension) == Some(OsStr::new("app"))
 }
 
 fn info_of(u: &tauri_plugin_updater::Update, install: Option<&'static str>) -> UpdateInfo {
@@ -130,7 +214,7 @@ async fn check(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
     let ups = app.state::<Updates>();
     let _one = ups.busy.lock().await;
     let found = updater(app)?.check().await.map_err(|e| format!("Could not check for updates: {e}"))?;
-    *ups.last_check.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    ups.schedule(DAY);
     let info = found.as_ref().map(|u| info_of(u, install_kind()));
     *ups.found.lock().unwrap_or_else(|e| e.into_inner()) = found;
     Ok(info)
@@ -154,8 +238,7 @@ pub fn spawn_scheduler(app: AppHandle, st: Arc<AppState>) {
                 continue;
             }
             let ups = app.state::<Updates>();
-            let due = ups.last_check.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t.elapsed() >= DAY);
-            if !due {
+            if !ups.due() {
                 continue;
             }
             match check(&app).await {
@@ -163,10 +246,8 @@ pub fn spawn_scheduler(app: AppHandle, st: Arc<AppState>) {
                     let _ = app.emit_to(MAIN, "update-available", info);
                 }
                 Ok(None) => {}
-                Err(_) => {
-                    // Offline or GitHub unreachable: quietly try again later.
-                    *ups.last_check.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now().checked_sub(DAY - RETRY);
-                }
+                // Offline or GitHub unreachable: quietly try again later.
+                Err(_) => ups.schedule(RETRY),
             }
         }
     });
@@ -203,6 +284,45 @@ pub async fn update_check(app: AppHandle, w: WebviewWindow, st: State<'_, Arc<Ap
     Ok(info)
 }
 
+/// Terminal/SFTP windows and dialog windows among these window labels (the main window aside).
+fn other_windows<'a>(labels: impl IntoIterator<Item = &'a str>) -> (usize, usize) {
+    labels.into_iter().filter(|l| *l != MAIN).fold((0, 0), |(windows, dialogs), l| {
+        if l.starts_with(crate::commands::DLG) {
+            (windows, dialogs + 1)
+        } else {
+            (windows + 1, dialogs)
+        }
+    })
+}
+
+/// What "Update and restart" would close: sessions, running SFTP transfers, other windows.
+#[tauri::command]
+pub async fn update_open_work(app: AppHandle, w: WebviewWindow, st: State<'_, Arc<AppState>>) -> AppResult<OpenWork> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let labels = app.webview_windows();
+    let (windows, dialogs) = other_windows(labels.keys().map(String::as_str));
+    Ok(OpenWork { sessions: st.sessions.list().len(), transfers: st.sftp.transfer_count(), windows, dialogs })
+}
+
+/// The note left by an installation that could not start (shown once after the restart).
+#[tauri::command]
+pub async fn update_take_failure(w: WebviewWindow, st: State<'_, Arc<AppState>>) -> AppResult<Option<String>> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let path = st.runtime_dir().join("update").join(FAILURE_NOTE);
+    let text = std::fs::read_to_string(&path).ok();
+    let _ = std::fs::remove_file(&path);
+    Ok(text.map(|t| clean_notes(&t)).filter(|t| !t.is_empty()))
+}
+
+fn leave_failure_note(st: &AppState, text: &str) {
+    let dir = st.runtime_dir().join("update");
+    if crate::vault::ensure_private_dir(&dir).is_ok() {
+        let _ = crate::vault::atomic_write(&dir.join(FAILURE_NOTE), text.as_bytes());
+    }
+}
+
 /// "Update and restart": download and verify, install, then close the sessions, lock and start
 /// the new version. Returns only on failure.
 #[tauri::command]
@@ -211,13 +331,18 @@ pub async fn update_install(app: AppHandle, w: WebviewWindow, st: State<'_, Arc<
     st.require_unlocked()?;
     let st = st.inner().clone();
     let ups = app.state::<Updates>();
-    let Ok(_one) = ups.busy.try_lock() else {
-        return Err(AppError::invalid("An update check or installation is already running."));
-    };
     let Some(kind) = install_kind() else {
         return Err(AppError::invalid(
             "This copy of Cernux was not installed from a Cernux package: download the new version from the Releases page.",
         ));
+    };
+    if ups.installing.swap(true, Ordering::SeqCst) {
+        return Err(AppError::invalid("The update is already being installed."));
+    }
+    let _installing = Installing(&ups.installing);
+    // A running check (automatic or "Check now") finishes first; it may replace the update found.
+    let Ok(_one) = tokio::time::timeout(CHECK_WAIT, ups.busy.lock()).await else {
+        return Err(AppError::invalid("An update check is still running: try again in a moment."));
     };
     let Some(mut update) = ups.found.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
         return Err(AppError::invalid("No update is available."));
@@ -240,14 +365,28 @@ pub async fn update_install(app: AppHandle, w: WebviewWindow, st: State<'_, Arc<
         .await
         .map_err(|e| AppError::Other(format!("The update could not be downloaded or verified: {e}")))?;
     if cfg!(target_os = "windows") {
-        // The installer replaces the running program: everything is closed first (the plugin
-        // exits right after starting the installer).
+        // The installer replaces the running program: everything is closed first.
         shutdown(&st).await;
-        update.install(&bytes).map_err(|e| AppError::Other(format!("The installer could not be started: {e}")))?;
-        return Err(AppError::Other("The installer could not be started.".into()));
+        // `install` exits the process once the installer has started, so it returns only when
+        // the installer could not be started (for example blocked by a policy or an antivirus).
+        // By then the plugin has already run Tauri's exit cleanup (windows hidden, tray icon
+        // removed, single-instance lock released): staying alive would leave an invisible
+        // Cernux. The current version starts again instead, and tells why after unlocking.
+        let why = match update.install(&bytes) {
+            Err(e) => e.to_string(),
+            Ok(()) => "no error reported".into(),
+        };
+        leave_failure_note(
+            &st,
+            &format!(
+                "The installer of Cernux {} could not be started ({why}), so Cernux {} started again. You can download the new version from the Releases page.",
+                update.version, update.current_version
+            ),
+        );
+        app.restart();
     }
     match kind {
-        "deb" | "rpm" => install_package(&st.runtime_dir().join("update"), kind, &bytes).await?,
+        "deb" | "rpm" => install_package(&st.runtime_dir().join("update"), kind, &bytes, &file_name_of(&update.download_url)).await?,
         _ => update.install(&bytes).map_err(|e| AppError::Other(format!("The update could not be installed: {e}")))?,
     }
     shutdown(&st).await;
@@ -283,10 +422,54 @@ fn package_command(kind: &str, file: &Path) -> AppResult<(PathBuf, Vec<std::ffi:
     Ok((pkexec.to_path_buf(), vec![tool.as_os_str().to_owned(), arg.into(), file.as_os_str().to_owned()]))
 }
 
-/// Write the package into Cernux's private runtime folder and install it with pkexec.
-async fn install_package(dir: &Path, kind: &str, bytes: &[u8]) -> AppResult<()> {
+/// The package's file name on the Releases page (from its download URL), for the manual
+/// installation command.
+fn file_name_of(url: &tauri::Url) -> String {
+    url.path_segments()
+        .and_then(|s| s.last())
+        .filter(|n| !n.is_empty() && n.len() <= 128 && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+        .map(str::to_string)
+        .unwrap_or_else(|| "the package".into())
+}
+
+/// How to install the package by hand.
+fn manual_install(kind: &str, file: &str) -> String {
+    if kind == "deb" {
+        format!("To install it yourself, download {file} from the Releases page and run: sudo apt install ./{file}")
+    } else {
+        format!("To install it yourself, download {file} from the Releases page and run: sudo dnf install ./{file} (openSUSE: sudo zypper install ./{file})")
+    }
+}
+
+/// The error for an installation through pkexec that did not succeed. `code`: pkexec's exit
+/// status, which is the package tool's own once it has run.
+fn package_failure(kind: &str, code: Option<i32>, file: &str) -> AppError {
+    let manual = manual_install(kind, file);
+    match code {
+        // pkexec: the authentication dialog was dismissed.
+        Some(126) => AppError::Cancelled,
+        // pkexec: not authorised, or no authentication agent was there to ask for the password.
+        Some(127) => AppError::Other(format!(
+            "The system did not authorise the installation: no administrator password could be asked for (no authentication agent is running) or this user may not install software. {manual}"
+        )),
+        _ => {
+            let (tool, hint) = if kind == "deb" {
+                ("dpkg", " If it reported missing dependencies, sudo apt-get install -f completes the installation.")
+            } else {
+                ("rpm", "")
+            };
+            let status = code.map_or_else(|| "it was stopped".to_string(), |c| format!("exit status {c}"));
+            AppError::Other(format!("{tool} could not install the package ({status}).{hint} {manual}"))
+        }
+    }
+}
+
+/// Write the package into Cernux's private runtime folder (a local user cannot swap it between
+/// the signature check and pkexec) and install it with pkexec.
+async fn install_package(dir: &Path, kind: &str, bytes: &[u8], file_name: &str) -> AppResult<()> {
     crate::vault::ensure_private_dir(dir)?;
     let file = dir.join(format!("cernux-update.{kind}"));
+    let (program, args) = package_command(kind, &file)?;
     let _ = std::fs::remove_file(&file);
     {
         use std::io::Write;
@@ -298,15 +481,12 @@ async fn install_package(dir: &Path, kind: &str, bytes: &[u8]) -> AppResult<()> 
         f.write_all(bytes)?;
         f.sync_all()?;
     }
-    let (program, args) = package_command(kind, &file)?;
     let status = tokio::process::Command::new(program).args(args).status().await;
     let _ = std::fs::remove_file(&file);
     match status {
         Ok(s) if s.success() => Ok(()),
-        // pkexec: 126 = the administrator password was not given, 127 = not authorised.
-        Ok(s) if matches!(s.code(), Some(126) | Some(127)) => Err(AppError::Cancelled),
-        Ok(s) => Err(AppError::Other(format!("The package could not be installed (exit status {}).", s.code().unwrap_or(-1)))),
-        Err(e) => Err(AppError::Other(format!("The package could not be installed: {e}"))),
+        Ok(s) => Err(package_failure(kind, s.code(), file_name)),
+        Err(e) => Err(AppError::Other(format!("pkexec could not be started: {e}. {}", manual_install(kind, file_name)))),
     }
 }
 
@@ -326,6 +506,56 @@ mod tests {
     }
 
     #[test]
+    fn only_a_program_inside_an_application_bundle_is_updated_in_place_on_macos() {
+        assert!(in_app_bundle(Path::new("/Applications/Cernux.app/Contents/MacOS/cernux")));
+        assert!(in_app_bundle(Path::new("/Users/me/Applications/Cernux.app/Contents/MacOS/cernux")));
+        // Built from source / `tauri dev`, or a binary copied elsewhere: the updater would replace
+        // the folder holding it.
+        assert!(!in_app_bundle(Path::new("/Users/me/src/cernux/src-tauri/target/debug/cernux")));
+        assert!(!in_app_bundle(Path::new("/Users/me/bin/cernux")));
+        assert!(!in_app_bundle(Path::new("/opt/Contents/MacOS/cernux")));
+        assert!(!in_app_bundle(Path::new("/Applications/Cernux.app/Contents/Resources/cernux")));
+        assert!(!in_app_bundle(Path::new("cernux")));
+    }
+
+    #[test]
+    fn checks_are_due_a_day_later_on_the_wall_clock_or_the_monotonic_clock() {
+        let (wall, mono) = (SystemTime::now(), Instant::now());
+        let next = Due::after(DAY, wall, mono);
+        let hour = Duration::from_secs(3600);
+        assert!(!next.reached(wall + 23 * hour, mono + 23 * hour));
+        assert!(next.reached(wall + DAY, mono + DAY));
+        // Suspended for most of the day: the monotonic clock stood still, the wall clock did not.
+        assert!(next.reached(wall + 25 * hour, mono + 2 * hour));
+        // The clock was set back by a week: a day of running time still makes it due.
+        assert!(!next.reached(wall - 7 * DAY, mono + 23 * hour));
+        assert!(next.reached(wall - 7 * DAY, mono + DAY));
+    }
+
+    #[test]
+    fn a_failed_check_is_retried_an_hour_later_also_right_after_boot() {
+        // The old code moved the last check back by 23 hours (`Instant::checked_sub`), which is
+        // None on Windows during the first 23 hours after boot and made every 10-second tick
+        // check again. Only additions now.
+        let ups = Updates::default();
+        assert!(ups.due(), "never checked: due");
+        ups.schedule(RETRY);
+        assert!(!ups.due(), "just failed: not due for an hour");
+        let next = ups.next_check.lock().unwrap().unwrap();
+        let (wall, mono) = (SystemTime::now(), Instant::now());
+        assert!(!next.reached(wall + Duration::from_secs(10), mono + Duration::from_secs(10)));
+        assert!(next.reached(wall + RETRY, mono + RETRY));
+        ups.schedule(DAY);
+        assert!(!ups.due());
+    }
+
+    #[test]
+    fn the_restart_confirmation_counts_the_other_windows() {
+        assert_eq!(other_windows(["main"]), (0, 0));
+        assert_eq!(other_windows(["main", "term-1", "sftp-2", "dlg-settings", "dlg-host-abc"]), (2, 2));
+    }
+
+    #[test]
     fn the_manifest_url_can_only_be_replaced_by_https() {
         assert_eq!(override_url(None), Ok(None));
         assert_eq!(override_url(Some("  ")), Ok(None));
@@ -342,6 +572,33 @@ mod tests {
     fn release_notes_are_plain_bounded_text() {
         assert_eq!(clean_notes("New:\n* one\t(two)\u{1b}[31m red\r\n\n"), "New:\n* one\t(two)[31m red");
         assert_eq!(clean_notes(&"x".repeat(30_000)).len(), 20_000);
+    }
+
+    #[test]
+    fn a_failed_package_installation_says_what_happened_and_how_to_install_by_hand() {
+        let deb = "Cernux_0.2.4_amd64.deb";
+        assert!(matches!(package_failure("deb", Some(126), deb), AppError::Cancelled));
+        let no_agent = package_failure("deb", Some(127), deb).to_string();
+        assert!(no_agent.contains("authentication agent"), "{no_agent}");
+        assert!(no_agent.contains("sudo apt install ./Cernux_0.2.4_amd64.deb"), "{no_agent}");
+        let dpkg = package_failure("deb", Some(1), deb).to_string();
+        assert!(dpkg.starts_with("dpkg could not install the package (exit status 1)."), "{dpkg}");
+        assert!(dpkg.contains("apt-get install -f"), "{dpkg}");
+        let rpm = package_failure("rpm", Some(2), "Cernux-0.2.4-1.x86_64.rpm").to_string();
+        assert!(rpm.starts_with("rpm could not install the package (exit status 2)."), "{rpm}");
+        assert!(rpm.contains("sudo dnf install ./Cernux-0.2.4-1.x86_64.rpm"), "{rpm}");
+        assert!(package_failure("rpm", None, "x.rpm").to_string().contains("it was stopped"));
+    }
+
+    #[test]
+    fn the_manual_installation_names_the_release_file() {
+        let url = |s: &str| tauri::Url::parse(s).unwrap();
+        assert_eq!(
+            file_name_of(&url("https://github.com/cernux/cernux/releases/download/v0.2.4/Cernux_0.2.4_amd64.deb")),
+            "Cernux_0.2.4_amd64.deb"
+        );
+        assert_eq!(file_name_of(&url("https://example.com/x/a%20b.deb")), "the package");
+        assert_eq!(file_name_of(&url("https://example.com/")), "the package");
     }
 
     #[cfg(unix)]

@@ -257,6 +257,7 @@ pub fn run() {
             commands::dialog_init,
             commands::session_password_candidates,
             commands::session_send_password,
+            commands::session_sudo_answer,
             commands::sftp_from_session,
             commands::sftp_open_window,
             commands::sftp_window_info,
@@ -276,6 +277,8 @@ pub fn run() {
             update::update_status,
             update::update_check,
             update::update_install,
+            update::update_open_work,
+            update::update_take_failure,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cernux")

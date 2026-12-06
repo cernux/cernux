@@ -9,6 +9,11 @@
 //!   `ipconfigN` / container `netN`). Loopback, link-local and container-engine bridges
 //!   (docker0, br-*, veth*...) are ignored; IPv4 is preferred.
 //! * Filter: tags (any of them), or "pool:name".
+//! * A guest that is still listed but shows no address now (stopped with DHCP, agent not
+//!   answering, node offline) keeps its last known address. Guests on a node that is not online
+//!   are not asked (each call would wait for that node). One sync takes at most 10 minutes.
+
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
@@ -17,6 +22,9 @@ use crate::net::{self, Trust};
 
 /// Requests in parallel when asking every guest for its addresses.
 const PARALLEL: usize = 8;
+
+/// Longest one sync may take (a large cluster, slow nodes); nothing is changed past it.
+pub const SYNC_DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// "user@realm!tokenname".
 pub fn valid_token_id(id: &str) -> bool {
@@ -39,6 +47,28 @@ pub struct Guest {
     pub name: String,
     pub kind: String,
     pub running: bool,
+    /// Its node is not online (status "unknown"): not asked for an address.
+    pub offline: bool,
+}
+
+impl Guest {
+    /// Key of its last known address ("qemu/100"; vmids are unique in a cluster).
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.kind, self.vmid)
+    }
+}
+
+/// Nodes of `/cluster/resources?type=node` that are not online.
+pub fn offline_nodes(data: &Value) -> std::collections::HashSet<String> {
+    data.as_array()
+        .map(|l| {
+            l.iter()
+                .filter(|n| n.get("type").and_then(Value::as_str).is_none_or(|t| t == "node"))
+                .filter(|n| n.get("status").and_then(Value::as_str).is_some_and(|s| s != "online"))
+                .filter_map(|n| n.get("node").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn tags_of(v: &Value) -> Vec<String> {
@@ -67,7 +97,8 @@ pub fn parse_guests(data: &Value, filter: &[String]) -> Result<Vec<Guest>, LiveE
         }
         let (Some(node), Some(vmid)) = (v.get("node").and_then(Value::as_str), v.get("vmid").and_then(Value::as_u64)) else { continue };
         let name = v.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{kind} {vmid}"));
-        out.push(Guest { node: node.to_string(), vmid, name, kind: kind.to_string(), running: v.get("status").and_then(Value::as_str) == Some("running") });
+        let status = v.get("status").and_then(Value::as_str);
+        out.push(Guest { node: node.to_string(), vmid, name, kind: kind.to_string(), running: status == Some("running"), offline: status == Some("unknown") });
     }
     Ok(out)
 }
@@ -137,7 +168,7 @@ pub fn address_from_config(data: &Value) -> Option<String> {
 struct Api {
     base: String,
     auth: zeroize::Zeroizing<String>,
-    trust: Trust,
+    http: net::Client,
 }
 
 impl Api {
@@ -145,7 +176,7 @@ impl Api {
     /// that guest, guest gone), which only means "no address from this call".
     async fn get(&self, path: &str) -> Result<Option<Value>, LiveError> {
         let url = format!("{}/api2/json{path}", self.base);
-        let resp = net::request("GET", &url, &[("authorization", self.auth.as_str())], None, &self.trust).await?;
+        let resp = self.http.request("GET", &url, &[("authorization", self.auth.as_str())], None).await?;
         match resp.status {
             200 => {}
             401 => return Err(LiveError::Auth("Proxmox refused the API token (wrong token ID or secret, or the token expired).".into())),
@@ -174,19 +205,56 @@ impl Api {
     }
 }
 
-pub async fn fetch(url: &str, token_id: &str, secret: &str, filter: &[String], trust: &Trust) -> Result<Fetched, LiveError> {
+/// `known`: last known address of each guest (from the previous sync), kept for a guest that is
+/// still listed but shows no address now.
+pub async fn fetch(url: &str, token_id: &str, secret: &str, filter: &[String], known: &BTreeMap<String, String>, trust: &Trust) -> Result<Fetched, LiveError> {
+    fetch_within(url, token_id, secret, filter, known, trust, SYNC_DEADLINE).await
+}
+
+async fn fetch_within(
+    url: &str,
+    token_id: &str,
+    secret: &str,
+    filter: &[String],
+    known: &BTreeMap<String, String>,
+    trust: &Trust,
+    deadline: std::time::Duration,
+) -> Result<Fetched, LiveError> {
     if !valid_token_id(token_id) {
         return Err(LiveError::Config("Proxmox token ID: user@realm!tokenname.".into()));
     }
-    if secret.chars().any(|c| c.is_whitespace() || c.is_control()) || secret.len() > 200 {
-        return Err(LiveError::Config("The Proxmox token secret is invalid.".into()));
+    if secret.is_empty() || !secret.chars().all(|c| c.is_ascii_graphic()) || secret.len() > 200 {
+        return Err(LiveError::Config("The Proxmox token secret contains spaces or characters that are not allowed: copy it again from Proxmox.".into()));
     }
-    let api = Api { base: base(url), auth: zeroize::Zeroizing::new(format!("PVEAPIToken={token_id}={secret}")), trust: trust.clone() };
+    let api = Api { base: base(url), auth: zeroize::Zeroizing::new(format!("PVEAPIToken={token_id}={secret}")), http: net::Client::new(trust.clone()) };
+    match tokio::time::timeout(deadline, fetch_guests(api, filter, known)).await {
+        Ok(r) => r,
+        Err(_) => Err(LiveError::Api(format!(
+            "Proxmox VE did not give the guests' addresses within {} minutes, so nothing was changed. Sync fewer guests with a filter (tags or pool:name), or check the nodes.",
+            deadline.as_secs() / 60
+        ))),
+    }
+}
+
+async fn fetch_guests(api: Api, filter: &[String], known: &BTreeMap<String, String>) -> Result<Fetched, LiveError> {
     let data = api.get("/cluster/resources?type=vm").await?.ok_or_else(|| LiveError::Auth("The token may not list the guests (give it the PVEAuditor role).".into()))?;
-    let guests = parse_guests(&data, filter)?;
+    let mut guests = parse_guests(&data, filter)?;
     if guests.len() > super::MAX_HOSTS {
         return Err(LiveError::Api(format!("Proxmox lists {} guests: use a filter (tags or pool).", guests.len())));
     }
+    // Guests of a node that is not online cannot answer (each call would wait for that node).
+    // Not available (old version, no permission): every guest is asked.
+    if guests.iter().any(|g| !g.offline) {
+        match api.get("/cluster/resources?type=node").await {
+            Ok(Some(nodes)) => {
+                let off = offline_nodes(&nodes);
+                guests.iter_mut().filter(|g| off.contains(&g.node)).for_each(|g| g.offline = true);
+            }
+            Err(e @ LiveError::Auth(_)) => return Err(e),
+            _ => {}
+        }
+    }
+    let total = guests.len();
     let api = std::sync::Arc::new(api);
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(PARALLEL));
     let mut set = tokio::task::JoinSet::new();
@@ -194,27 +262,55 @@ pub async fn fetch(url: &str, token_id: &str, secret: &str, filter: &[String], t
         let api = api.clone();
         let sem = sem.clone();
         set.spawn(async move {
+            if g.offline {
+                return (i, g, Ok(None));
+            }
             let _permit = sem.acquire_owned().await;
-            (i, api.address(&g).await.map(|a| (g.name, a)))
+            let r = api.address(&g).await;
+            (i, g, r)
         });
     }
     let mut results = Vec::new();
+    let mut failed = 0;
+    let mut first_error = None;
     while let Some(r) = set.join_next().await {
-        let (i, r) = r.map_err(|_| LiveError::Api("internal error".into()))?;
-        results.push((i, r?));
+        let (i, g, r) = r.map_err(|_| LiveError::Api("internal error".into()))?;
+        let current = match r {
+            Ok(a) => a,
+            // A refused token stops everything; any other problem only concerns this guest.
+            Err(e @ LiveError::Auth(_)) => return Err(e),
+            Err(e) => {
+                failed += 1;
+                if first_error.is_none() {
+                    first_error = Some(e);
+                }
+                None
+            }
+        };
+        results.push((i, g, current));
+    }
+    // A few guests failing (a reset connection, one node slow): they keep their last address.
+    // Most of them failing: the server has a problem, and this answer is not used.
+    if failed * 2 > total {
+        return Err(first_error.unwrap_or_else(|| LiveError::Api("internal error".into())));
     }
     // Same order as Proxmox lists the guests (the first name wins for a shared address).
-    results.sort_by_key(|(i, _)| *i);
+    results.sort_by_key(|(i, _, _)| *i);
     let mut hosts = Vec::new();
+    let mut now_known = BTreeMap::new();
     let mut skipped = 0;
-    for (_, r) in results {
-        match r {
-            (name, Some(a)) => hosts.push((a, name)),
-            (_, None) => skipped += 1,
+    for (_, g, current) in results {
+        let key = g.key();
+        match current.or_else(|| known.get(&key).cloned()) {
+            Some(a) => {
+                now_known.insert(key, a.clone());
+                hosts.push((a, g.name));
+            }
+            None => skipped += 1,
         }
     }
     dedup(&mut hosts);
-    Ok(Fetched { hosts, skipped })
+    Ok(Fetched { hosts, skipped, known: now_known })
 }
 
 #[cfg(test)]
@@ -282,7 +378,10 @@ mod tests {
     async fn fetch_from_a_simulated_proxmox() {
         use crate::net::testing::*;
         let p = pki();
-        let port = serve_with(&p, |r| {
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let log = asked.clone();
+        let port = serve_with(&p, move |r| {
+            log.lock().unwrap().push(r.path.clone());
             if r.header("authorization") != Some("PVEAPIToken=cernux@pve!sync=11111111-2222-3333-4444-555555555555") {
                 return ("401 authentication failure", b"{\"data\":null}".to_vec());
             }
@@ -292,7 +391,14 @@ mod tests {
                     { "type": "lxc", "vmid": 200, "name": "dns01", "node": "pve2", "status": "running" },
                     { "type": "qemu", "vmid": 102, "name": "db01", "node": "pve2", "status": "stopped", "tags": "db" },
                     { "type": "qemu", "vmid": 103, "name": "nobody", "node": "pve2", "status": "running" },
+                    { "type": "qemu", "vmid": 104, "name": "flaky", "node": "pve1", "status": "running", "tags": "flaky" },
+                    { "type": "qemu", "vmid": 300, "name": "far", "node": "pve3", "status": "unknown" },
                     { "type": "qemu", "vmid": 900, "name": "tpl", "node": "pve1", "status": "stopped", "template": 1 }
+                ]}),
+                ("GET", "/api2/json/cluster/resources?type=node") => json!({ "data": [
+                    { "type": "node", "node": "pve1", "status": "online" },
+                    { "type": "node", "node": "pve2", "status": "online" },
+                    { "type": "node", "node": "pve3", "status": "offline" }
                 ]}),
                 ("GET", "/api2/json/nodes/pve1/qemu/100/agent/network-get-interfaces") => json!({ "data": { "result": [
                     { "name": "lo", "ip-addresses": [{ "ip-address": "127.0.0.1" }] },
@@ -303,6 +409,8 @@ mod tests {
                 // VM 103: guest agent not running, DHCP: no address anywhere.
                 ("GET", "/api2/json/nodes/pve2/qemu/103/agent/network-get-interfaces") => return ("500 QEMU guest agent is not running", b"{\"data\":null}".to_vec()),
                 ("GET", "/api2/json/nodes/pve2/qemu/103/config") => json!({ "data": { "ipconfig0": "ip=dhcp" } }),
+                // VM 104: an answer that makes no sense (only this guest is affected).
+                ("GET", "/api2/json/nodes/pve1/qemu/104/agent/network-get-interfaces") => return ("418 I'm a teapot", b"{}".to_vec()),
                 _ => return ("404 Not Found", b"{\"data\":null}".to_vec()),
             };
             ("200 OK", serde_json::to_vec(&body).unwrap())
@@ -310,15 +418,46 @@ mod tests {
         .await;
         let url = format!("https://127.0.0.1:{port}/");
         let secret = "11111111-2222-3333-4444-555555555555";
-        let f = fetch(&url, "cernux@pve!sync", secret, &[], &pinned(&p)).await.unwrap();
+        let none = BTreeMap::new();
+        let f = fetch(&url, "cernux@pve!sync", secret, &[], &none, &pinned(&p)).await.unwrap();
         assert_eq!(
             f.hosts,
             vec![("10.20.0.11".to_string(), "web01".to_string()), ("10.20.0.53".to_string(), "dns01".to_string()), ("10.20.0.21".to_string(), "db01".to_string())]
         );
-        assert_eq!(f.skipped, 1, "the VM without an address");
-        let web = fetch(&url, "cernux@pve!sync", secret, &["web".to_string()], &pinned(&p)).await.unwrap();
+        assert_eq!(f.skipped, 3, "no address (103), a failed answer (104), offline node (300)");
+        assert!(!asked.lock().unwrap().iter().any(|p| p.contains("/nodes/pve3/")), "guests of an offline node are not asked");
+
+        // Next sync: guests still listed without an address keep their last known one; guests
+        // no longer listed are forgotten.
+        let mut known = f.known.clone();
+        known.extend([("qemu/103", "10.20.0.99"), ("qemu/104", "10.20.0.40"), ("qemu/300", "10.20.0.30"), ("qemu/999", "10.9.9.9")].map(|(k, a)| (k.to_string(), a.to_string())));
+        let g = fetch(&url, "cernux@pve!sync", secret, &[], &known, &pinned(&p)).await.unwrap();
+        let names: Vec<(&str, &str)> = g.hosts.iter().map(|(a, n)| (a.as_str(), n.as_str())).collect();
+        assert_eq!(names, vec![("10.20.0.11", "web01"), ("10.20.0.53", "dns01"), ("10.20.0.21", "db01"), ("10.20.0.99", "nobody"), ("10.20.0.40", "flaky"), ("10.20.0.30", "far")]);
+        assert_eq!(g.skipped, 0);
+        assert_eq!(g.known.len(), 6);
+        assert!(!g.known.contains_key("qemu/999"));
+
+        let web = fetch(&url, "cernux@pve!sync", secret, &["web".to_string()], &none, &pinned(&p)).await.unwrap();
         assert_eq!(web.hosts.len(), 1);
-        assert!(matches!(fetch(&url, "cernux@pve!sync", "wrong", &[], &pinned(&p)).await, Err(LiveError::Auth(_))));
-        assert!(matches!(fetch(&url, "cernux@pve!sync", secret, &[], &crate::net::Trust::default()).await, Err(LiveError::Net(crate::net::NetError::Untrusted { .. }))));
+        // Most guests failing: the answer is not used.
+        assert!(matches!(fetch(&url, "cernux@pve!sync", secret, &["flaky".to_string()], &none, &pinned(&p)).await, Err(LiveError::Api(_))));
+        assert!(matches!(fetch(&url, "cernux@pve!sync", "wrong", &[], &none, &pinned(&p)).await, Err(LiveError::Auth(_))));
+        assert!(matches!(fetch(&url, "cernux@pve!sync", "bad secret", &[], &none, &pinned(&p)).await, Err(LiveError::Config(_))));
+        assert!(matches!(fetch(&url, "cernux@pve!sync", secret, &[], &none, &crate::net::Trust::default()).await, Err(LiveError::Net(crate::net::NetError::Untrusted { .. }))));
+        // The deadline of one sync.
+        match fetch_within(&url, "cernux@pve!sync", secret, &[], &none, &pinned(&p), std::time::Duration::ZERO).await {
+            Err(LiveError::Api(m)) => assert!(m.contains("nothing was changed"), "{m}"),
+            other => panic!("expected the deadline error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn offline_node_list() {
+        let nodes = json!([{ "type": "node", "node": "a", "status": "online" }, { "type": "node", "node": "b", "status": "offline" }, { "node": "c" }]);
+        assert_eq!(offline_nodes(&nodes).into_iter().collect::<Vec<_>>(), vec!["b".to_string()]);
+        let g = parse_guests(&json!([{ "type": "qemu", "vmid": 7, "node": "b", "status": "unknown" }]), &[]).unwrap();
+        assert!(g[0].offline && !g[0].running);
+        assert_eq!(g[0].key(), "qemu/7");
     }
 }

@@ -72,7 +72,7 @@ struct Client<'a> {
     url: String,
     token: &'a str,
     header_auth: bool,
-    trust: &'a Trust,
+    http: net::Client,
     id: u32,
 }
 
@@ -91,7 +91,7 @@ impl Client<'_> {
         }
         let body = zeroize::Zeroizing::new(serde_json::to_vec(&req).map_err(|e| LiveError::Api(e.to_string()))?);
         crate::secret::scrub_json(&mut req);
-        let resp = net::request("POST", &self.url, &headers, Some(&body), self.trust).await?;
+        let resp = self.http.request("POST", &self.url, &headers, Some(&body)).await?;
         if resp.status == 401 || resp.status == 403 {
             return Err(LiveError::Auth("Zabbix refused the API token.".into()));
         }
@@ -116,8 +116,17 @@ impl Client<'_> {
     }
 }
 
+/// A Zabbix API token is printable ASCII without spaces (64 hexadecimal digits); anything else is
+/// a copy-paste accident (a space, a line break, a look-alike character).
+pub fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 1024 && token.chars().all(|c| c.is_ascii_graphic())
+}
+
 pub async fn fetch(base: &str, token: &str, groups: &[String], trust: &Trust) -> Result<Fetched, LiveError> {
-    let mut c = Client { url: endpoint(base), token, header_auth: true, trust, id: 0 };
+    if !valid_token(token) {
+        return Err(LiveError::Config("The Zabbix API token contains spaces or characters that are not allowed: copy it again from Zabbix (only letters and digits).".into()));
+    }
+    let mut c = Client { url: endpoint(base), token, header_auth: true, http: net::Client::new(trust.clone()), id: 0 };
     let version = c.call("apiinfo.version", json!([]), false).await?;
     let (major, minor) = version.as_str().and_then(parse_version).ok_or_else(|| LiveError::Api("Zabbix: unknown API version.".into()))?;
     if major < 5 || (major == 5 && minor < 4) {
@@ -141,7 +150,7 @@ pub async fn fetch(base: &str, token: &str, groups: &[String], trust: &Trust) ->
     }
     let result = c.call("host.get", params, true).await?;
     let (hosts, skipped) = parse_hosts(&result)?;
-    Ok(Fetched { hosts, skipped })
+    Ok(Fetched { hosts, skipped, ..Default::default() })
 }
 
 #[cfg(test)]
@@ -156,6 +165,16 @@ mod tests {
         assert_eq!(parse_version("7.0.5"), Some((7, 0)));
         assert_eq!(parse_version("6.4"), Some((6, 4)));
         assert_eq!(parse_version("x"), None);
+    }
+
+    #[tokio::test]
+    async fn token_with_spaces_or_odd_characters() {
+        assert!(valid_token(&"0a".repeat(32)));
+        // Refused before anything is sent (the address does not even exist).
+        for bad in ["0a0a 0a0a", "0a0a\u{a0}0a", "t\u{f6}ken", ""] {
+            let r = fetch("https://zbx.invalid", bad, &[], &Trust::default()).await;
+            assert!(matches!(r, Err(LiveError::Config(_))), "{bad:?}: {r:?}");
+        }
     }
 
     #[test]

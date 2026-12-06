@@ -14,11 +14,16 @@ use crate::net::{self, NetError, Trust};
 /// Hard cap on what one source may add (a typo in a filter must not flood the sidebar).
 pub const MAX_HOSTS: usize = 10_000;
 
+/// How long reading the CA certificate file may take (it may sit on a network share).
+const CA_FILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// What a sync found: (address, name) pairs, and how many machines had no usable address.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Fetched {
     pub hosts: Vec<(String, String)>,
     pub skipped: usize,
+    /// Proxmox VE: address of each listed guest ("qemu/100"), current or last known.
+    pub known: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,15 +92,31 @@ pub async fn fetch(src: &LiveSource, token: &str) -> Result<Fetched, LiveError> 
     if token.trim().is_empty() {
         return Err(LiveError::Config("The API token is missing: edit the source and enter it.".into()));
     }
-    let trust = trust_for(src)?;
+    // The CA file is read off the async workers, with a time limit (a hung network share).
+    let s2 = src.clone();
+    let trust = tokio::time::timeout(CA_FILE_TIMEOUT, tokio::task::spawn_blocking(move || trust_for(&s2)))
+        .await
+        .map_err(|_| LiveError::Config("The CA certificate file could not be read in time (is it on a network share that does not answer?).".into()))?
+        .map_err(|_| LiveError::Api("internal error".into()))??;
     let mut f = match src.kind {
         LiveSourceKind::Zabbix => zabbix::fetch(&src.url, token.trim(), &src.filter, &trust).await?,
-        LiveSourceKind::Proxmox => proxmox::fetch(&src.url, src.token_id.as_deref().unwrap_or("").trim(), token.trim(), &src.filter, &trust).await?,
+        LiveSourceKind::Proxmox => proxmox::fetch(&src.url, src.token_id.as_deref().unwrap_or("").trim(), token.trim(), &src.filter, &src.known, &trust).await?,
     };
     if f.hosts.len() > MAX_HOSTS {
         f.hosts.truncate(MAX_HOSTS);
     }
     Ok(f)
+}
+
+/// A source that listed hosts and now lists none: more likely a token that lost its permissions
+/// (or a filter that matches nothing) than a server emptied at once, so nothing is changed and
+/// the user is asked to check. `previous`: how many hosts the last successful sync listed.
+pub fn empty_answer(previous: usize, f: &Fetched) -> Option<String> {
+    (previous > 0 && f.hosts.is_empty()).then(|| {
+        format!(
+            "The server listed no hosts this time (it listed {previous} before), so nothing was changed. Check the token's permissions and the filter; remove the source if the server really has no hosts any more."
+        )
+    })
 }
 
 /// An address worth listing: an IP that is not loopback / unspecified / link-local, or a DNS
@@ -157,6 +178,7 @@ mod tests {
             ip_count: 0,
             skipped: 0,
             has_token: false,
+            known: Default::default(),
         };
         validate(&s).unwrap();
         s.token_id = Some("cernux".into());
@@ -167,5 +189,17 @@ mod tests {
         s.url = "https://pve.example.test:8006".into();
         s.sync_minutes = 5000;
         assert!(validate(&s).is_err());
+        s.sync_minutes = 30;
+        s.url = "https://pve.example.test:8006/?x".into();
+        assert!(validate(&s).is_err(), "no query in the base address");
+    }
+
+    #[test]
+    fn empty_answer_guard() {
+        let one = Fetched { hosts: vec![("10.0.0.1".into(), "a".into())], ..Default::default() };
+        let none = Fetched { skipped: 3, ..Default::default() };
+        assert!(empty_answer(5, &none).is_some_and(|e| e.contains("listed 5 before")));
+        assert_eq!(empty_answer(0, &none), None, "a source that never listed hosts may stay empty");
+        assert_eq!(empty_answer(5, &one), None);
     }
 }

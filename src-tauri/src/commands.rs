@@ -257,6 +257,7 @@ pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
                 for l in &mut i.live_sources {
                     l.addresses.clear();
                     l.names.clear();
+                    l.known.clear();
                     l.has_token = s.source_secrets.get(&l.id).is_some_and(|t| !t.is_empty());
                 }
                 i
@@ -663,6 +664,7 @@ fn live_from_spec(spec: &LiveSourceSpec, existing: Option<&LiveSource>) -> LiveS
         ip_count: 0,
         skipped: 0,
         has_token: false,
+        known: Default::default(),
     });
     l.kind = spec.kind;
     l.name = spec.name.trim().to_string();
@@ -680,26 +682,40 @@ fn find_live<'a>(s: &'a crate::model::State, id: &str) -> Option<(&'a Inventory,
     s.inventories.iter().find_map(|i| i.live_sources.iter().find(|l| l.id == id).map(|l| (i, l)))
 }
 
+/// The saved token is only sent to the server, token id and trust settings it was entered for.
+const LIVE_TOKEN_SCOPE_CHANGED: &str =
+    "The address, token ID or trusted certificate changed: enter the API token again (the saved one is only sent to the server it was entered for).";
+
 /// Try a source without saving it: how many hosts it would list, or why it cannot.
 #[tauri::command]
 pub async fn live_source_test(w: WebviewWindow, st: S<'_>, spec: LiveSourceSpec, token: Option<Sensitive>) -> AppResult<LiveTestResult> {
     data_window(&w)?;
     st.require_unlocked()?;
-    let (src, stored) = st
+    let epoch = st.epoch();
+    let (src, stored, held_back) = st
         .read(|s| {
             let existing = spec.id.as_deref().and_then(|id| find_live(s, id)).map(|(_, l)| l);
             let src = live_from_spec(&spec, existing);
             // The stored token only goes to the server it was entered for.
-            let stored = existing.filter(|e| e.same_secret_scope(&src)).and_then(|e| s.source_secrets.get(&e.id).cloned());
-            (src, stored)
+            let has = existing.is_some_and(|e| s.source_secrets.contains_key(&e.id));
+            let same = existing.is_some_and(|e| e.same_secret_scope(&src));
+            let stored = existing.filter(|_| same).and_then(|e| s.source_secrets.get(&e.id).cloned());
+            (src, stored, has && !same)
         })
         .await?;
-    let token = token.filter(|t| !t.is_empty()).or(stored).unwrap_or_default();
+    let typed = token.filter(|t| !t.is_empty());
     let fail = |error: String, fingerprint: Option<String>, cert_changed: bool| LiveTestResult { ok: false, count: 0, skipped: 0, sample: vec![], error: Some(error), fingerprint, cert_changed };
+    if typed.is_none() && held_back {
+        return Ok(fail(LIVE_TOKEN_SCOPE_CHANGED.into(), None, false));
+    }
+    let token = typed.or(stored).unwrap_or_default();
     if let Err(e) = crate::live::validate(&src) {
         return Ok(fail(e, None, false));
     }
-    Ok(match crate::live::fetch(&src, token.expose()).await {
+    let Some(res) = crate::sources::unless_locked(&st, epoch, crate::live::fetch(&src, token.expose())).await else {
+        return Err(AppError::Locked);
+    };
+    Ok(match res {
         Ok(f) => LiveTestResult {
             ok: true,
             count: f.hosts.len(),
@@ -723,9 +739,11 @@ pub async fn live_source_save(w: WebviewWindow, st: S<'_>, spec: LiveSourceSpec,
     data_window(&w)?;
     let list_name = opt_name(spec.list_name.clone(), "list name")?;
     let new_ctx = opt_name(spec.new_context_name.clone(), "context name")?;
-    let token = token.filter(|t| !t.is_empty());
-    if token.as_ref().is_some_and(|t| t.expose().len() > 1024 || t.expose().chars().any(char::is_control)) {
-        return Err(AppError::invalid("Invalid API token."));
+    let token = token.map(|t| Sensitive::new(t.expose().trim().to_string())).filter(|t| !t.is_empty());
+    // API tokens (Zabbix, Proxmox VE) are printable ASCII without spaces: anything else is a
+    // copy-paste accident that would only fail later, less clearly.
+    if token.as_ref().is_some_and(|t| t.expose().len() > 1024 || !t.expose().chars().all(|c| c.is_ascii_graphic())) {
+        return Err(AppError::invalid("The API token contains spaces or characters that are not allowed: copy it again."));
     }
     st.mutate(move |s| {
         if let Some(id) = &spec.id {
@@ -805,6 +823,13 @@ pub async fn live_source_sync(w: WebviewWindow, st: S<'_>, inventory_id: String,
     crate::sources::sync_live(&st, &inventory_id, &source_id).await
 }
 
+/// API tokens of live sources that no longer exist (the list was deleted, or by versions that
+/// left them behind) are removed from the vault.
+fn prune_source_secrets(s: &mut crate::model::State) {
+    let ids: std::collections::HashSet<String> = s.inventories.iter().flat_map(|i| i.live_sources.iter().map(|l| l.id.clone())).collect();
+    s.source_secrets.retain(|id, _| ids.contains(id));
+}
+
 /// Stop syncing a server. Its hosts stay in the list (now "kept"); the token is deleted.
 #[tauri::command]
 pub async fn live_source_remove(w: WebviewWindow, st: S<'_>, inventory_id: String, source_id: String) -> AppResult<()> {
@@ -821,6 +846,7 @@ pub async fn live_source_remove(w: WebviewWindow, st: S<'_>, inventory_id: Strin
             }
         }
         s.source_secrets.remove(&source_id);
+        prune_source_secrets(s);
         crate::sources::recompute_missing(s, &inventory_id);
         Ok(())
     })
@@ -893,6 +919,8 @@ pub async fn inventory_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppRes
     st.mutate(|s| {
         detach_hosts(s, &id, None);
         s.inventories.retain(|i| i.id != id);
+        // Its live sources go with it: so do their API tokens.
+        prune_source_secrets(s);
         // Manual connections placed in this list go back to "Manual connections".
         for p in s.profiles.iter_mut().filter(|p| p.list_id.as_deref() == Some(id.as_str())) {
             p.list_id = None;
@@ -952,7 +980,8 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         return Err(AppError::invalid("Invalid port."));
     }
     let hostname = match patch.hostname.filter(|h| !h.trim().is_empty()) {
-        Some(h) => Some(normalize_address(&h)?),
+        // Display only (never connected to): the name as typed, see `check_display_name`.
+        Some(h) => crate::model::check_display_name(&h)?,
         None => None,
     };
     let username = patch.username.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
@@ -965,11 +994,7 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         None => None,
     };
     st.mutate(|s| {
-        if let SudoSource::ProviderRef { provider_id, .. } = &patch.sudo.source {
-            if s.provider(provider_id).is_none() {
-                return Err(AppError::invalid("Unknown password manager."));
-            }
-        }
+        let sudo = clean_sudo(s, patch.sudo)?;
         let h = s.host(&host_id)?.clone();
         if s.hosts.iter().any(|o| o.id != h.id && o.context_id == h.context_id && o.address == h.address && o.port == patch.port) {
             return Err(AppError::invalid("This host/port already exists in this context."));
@@ -979,7 +1004,7 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         h.hostname = hostname;
         h.label = label;
         h.username = username;
-        h.sudo = patch.sudo;
+        h.sudo = sudo;
         if let Some(k) = login_key {
             h.login_key = k;
         }
@@ -988,20 +1013,32 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
     .await
 }
 
-/// Remember the sudo choice made in the connection dialog (explicit user opt-in).
+/// Remember the sudo choice made in the connection dialog (explicit user opt-in): whether to
+/// become root and how. The learned sudo entry and a rejected login password stay as they are
+/// (D42; the dialog does not show them and may hold an older copy).
 #[tauri::command]
 pub async fn host_set_sudo(w: WebviewWindow, st: S<'_>, host_id: String, sudo: SudoConfig) -> AppResult<()> {
     data_window(&w)?;
     st.mutate(|s| {
-        if let SudoSource::ProviderRef { provider_id, .. } = &sudo.source {
-            if s.provider(provider_id).is_none() {
-                return Err(AppError::invalid("Unknown password manager."));
-            }
-        }
-        s.host_mut(&host_id)?.sudo = sudo;
+        let h = s.host_mut(&host_id)?;
+        h.sudo.enabled = sudo.enabled;
+        h.sudo.method = sudo.method;
         Ok(())
     })
     .await
+}
+
+/// A sudo configuration from an editor: a learned entry must belong to a known password
+/// manager; its title is display text.
+fn clean_sudo(s: &crate::model::State, mut sudo: SudoConfig) -> AppResult<SudoConfig> {
+    if let SudoSource::ProviderRef { provider_id, title, .. } = &mut sudo.source {
+        if s.provider(provider_id).is_none() {
+            return Err(AppError::invalid("Unknown password manager."));
+        }
+        *title = title.as_ref().map(|t| t.chars().filter(|c| !c.is_control()).take(120).collect());
+    }
+    sudo.login_rejected = sudo.login_rejected.filter(|r| r.len() <= 600);
+    Ok(sudo)
 }
 
 #[tauri::command]
@@ -1490,7 +1527,10 @@ pub async fn provider_authenticate(w: WebviewWindow, st: S<'_>, id: String, pass
 #[tauri::command]
 pub async fn provider_lock(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
     data_window(&w)?;
-    st.provider(&id).await?.lock().await;
+    st.provider(&id).await?;
+    // A fresh runtime replaces it: the old one is closed and signed out / locked, and the user
+    // can sign in or unlock again (a closed runtime refuses all work until Cernux relocks).
+    st.rebuild_provider(&id).await?;
     Ok(())
 }
 
@@ -1619,7 +1659,7 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             port: input.port,
             username,
             auth: input.auth.clone(),
-            sudo: input.sudo.clone(),
+            sudo: clean_sudo(s, input.sudo.clone())?,
             login_key: match &login_key {
                 Some(k) => k.clone(),
                 None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).and_then(|x| x.login_key.clone()),
@@ -2578,6 +2618,9 @@ pub(crate) async fn send_password_to_prompt(st: &AppState, session_id: &str, pro
     if !crate::ssh::looks_like_password_prompt(&s.tail(512)) {
         return Err(AppError::invalid("No password prompt detected in the terminal: nothing was sent."));
     }
+    // Answering "Become root"'s one-time sudo prompt: the entry may be remembered for this
+    // host once the root shell opens (D42).
+    let sudo_prompt = s.sudo_prompt_shown();
     let query = crate::providers::HostQuery { address: s.meta.address.clone(), port: s.meta.port };
     let p = st.provider(provider_id).await?;
     let r = p.resolve(credential_ref, &query).await.map_err(|e| AppError::Other(e.to_string()))?;
@@ -2589,10 +2632,47 @@ pub(crate) async fn send_password_to_prompt(st: &AppState, session_id: &str, pro
     if !crate::ssh::looks_like_password_prompt(&s.tail(512)) {
         return Err(AppError::invalid("The password prompt is no longer shown: nothing was sent."));
     }
+    let sudo_prompt = sudo_prompt && s.sudo_prompt_shown();
     let mut line = zeroize::Zeroizing::new(Vec::with_capacity(r.password.len() + 1));
     line.extend_from_slice(r.password.as_bytes());
     line.push(b'\r');
-    s.send(&line).await
+    s.send(&line).await?;
+    if sudo_prompt {
+        let title: String = r.title.unwrap_or_else(|| "entry".into()).chars().filter(|c| !c.is_control()).take(120).collect();
+        s.set_sudo_typed(Some(crate::ssh::TypedEntry { provider_id: provider_id.to_string(), credential_ref: credential_ref.to_string(), title }));
+        s.set_sudo_ui(None);
+    }
+    Ok(())
+}
+
+/// Answer the "Become root" bar: remember the entry that opened the root shell for this host or
+/// manual connection (`remember`), or just close the bar (D42).
+#[tauri::command]
+pub async fn session_sudo_answer(w: WebviewWindow, st: S<'_>, session_id: String, remember: bool) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    sudo_answer(&st, &session_id, remember).await
+}
+
+pub(crate) async fn sudo_answer(st: &AppState, session_id: &str, remember: bool) -> AppResult<()> {
+    let s = st.sessions.get(session_id)?;
+    if remember {
+        let Some(crate::ssh::SudoUi::Remember { provider_id, credential_ref, title, .. }) = s.sudo_ui() else {
+            return Err(AppError::invalid("There is no entry to remember."));
+        };
+        if !s.meta.allowed.contains(&provider_id) {
+            return Err(AppError::invalid("This password manager is not allowed for this host."));
+        }
+        let subject = s.meta.subject.clone();
+        st.mutate(move |state| {
+            let c = state.sudo_config_mut(&subject)?;
+            c.source = SudoSource::ProviderRef { provider_id, credential_ref, title: Some(title) };
+            Ok(())
+        })
+        .await?;
+    }
+    s.set_sudo_ui(None);
+    Ok(())
 }
 
 // ------------------------------------------------------------------ SFTP
@@ -3020,5 +3100,45 @@ mod tests {
         detach_hosts(&mut s, "i1", None);
         assert_eq!(s.hosts.len(), 1);
         assert_eq!(s.hosts[0].inventory_ids, vec!["i2".to_string()]);
+    }
+
+    #[test]
+    fn tokens_of_deleted_live_sources_are_pruned() {
+        let mut s = crate::model::State::new_default();
+        let spec = LiveSourceSpec {
+            id: None,
+            inventory_id: None,
+            context_id: None,
+            new_context_name: None,
+            list_name: None,
+            kind: LiveSourceKind::Zabbix,
+            name: "Zabbix".into(),
+            url: "https://zbx.example.test".into(),
+            token_id: None,
+            filter: vec![],
+            ca_cert_path: None,
+            cert_sha256: None,
+            sync_minutes: 30,
+        };
+        let live = live_from_spec(&spec, None);
+        let id = live.id.clone();
+        s.inventories.push(Inventory {
+            id: "i".into(),
+            context_id: "c".into(),
+            name: "inv".into(),
+            sources: vec![],
+            created_at: 0,
+            updated_at: 0,
+            source_files: vec![],
+            kept: vec![],
+            live_sources: vec![live],
+        });
+        s.source_secrets.insert(id.clone(), Sensitive::new("t".into()));
+        s.source_secrets.insert("left-behind".into(), Sensitive::new("old".into()));
+        prune_source_secrets(&mut s);
+        assert_eq!(s.source_secrets.keys().collect::<Vec<_>>(), vec![&id], "only the token of a source that still exists");
+        s.inventories.clear();
+        prune_source_secrets(&mut s);
+        assert!(s.source_secrets.is_empty());
     }
 }

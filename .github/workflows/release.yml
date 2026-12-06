@@ -6,17 +6,22 @@
 #    cache could inject code into a release) and no install scripts (npm ci --ignore-scripts);
 #    Cargo.lock is enforced with --locked. Each job uploads its installers and their SHA-256
 #    list as a workflow artifact.
-#  * sbom: CycloneDX SBOM of the repository (third-party action, read-only token).
 #  * sign: the only job that sees the update signing key (secrets TAURI_SIGNING_PRIVATE_KEY and
-#    TAURI_SIGNING_PRIVATE_KEY_PASSWORD, DECISIONS D40), with a read-only token. It checks the
-#    installers against the build jobs' checksums, signs them with the Tauri CLI from the lockfile
-#    (npm ci --ignore-scripts) and writes latest.json, the manifest the app checks for updates.
-#    Nothing built by a dependency runs while the key is present.
+#    TAURI_SIGNING_PRIVATE_KEY_PASSWORD, DECISIONS D40), with a read-only token. Every job of a run
+#    can upload artifacts, so it accepts exactly the four build artifacts (any other installers-*
+#    stops the release) and checks each against its own checksums. It signs the installers with
+#    the Tauri CLI from the lockfile (npm ci --ignore-scripts), writes latest.json, the manifest
+#    the app checks for updates (release notes: the CHANGELOG since the latest release; none:
+#    the release stops), and hands the SHA-256 of every file to publish as a job output, which
+#    no other job can change. Nothing built by a dependency runs while the key is present.
+#  * sbom: CycloneDX SBOM of the repository (third-party action, read-only token). It runs only
+#    after sign, so no third-party code runs before the files to sign and publish are fixed.
 #  * publish: the only job that can write. It runs first-party code only (actions/*, gh CLI):
-#    checks the downloaded files against the checksums computed by the build jobs, writes
-#    SHA256SUMS.txt from them (plus latest.json), attests build provenance and creates the draft
-#    release. Once published by the owner it becomes the "latest" release, the one the app's
-#    update check reads (releases are not marked as pre-releases for that reason).
+#    downloads the build artifacts by name, checks them and latest.json against the sign job's
+#    checksums, writes SHA256SUMS.txt from them, attests build provenance and creates the draft
+#    release (a re-run replaces the draft's files, stale ones included). The version must be
+#    higher than the latest release. Once published by the owner it becomes the "latest" release,
+#    the one the app's update check reads (releases are not marked as pre-releases for that reason).
 #  * every action is pinned to a full commit SHA (version in the trailing comment); Dependabot
 #    proposes updates. dtolnay/rust-toolchain has no release tags: pinned to the head of its
 #    "stable" branch, with the toolchain passed explicitly.
@@ -28,13 +33,21 @@ on:
 
 permissions: {}
 
+# One release run at a time, whatever started it: the version is only known from package.json,
+# which expressions cannot read for a manual run, so a tag run and a manual run of the same
+# version could otherwise interleave their uploads.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
+
+env:
+  # The build matrix's names: sign and publish accept exactly these build artifacts.
+  BUILDS: macos-aarch64 macos-x64 linux-x64 windows-x64
 
 jobs:
   build:
     name: build (${{ matrix.name }})
+    timeout-minutes: 120
     permissions:
       contents: read
     strategy:
@@ -111,11 +124,13 @@ jobs:
           find "$bundle" -mindepth 2 -maxdepth 2 -type f \( -name '*.deb' -o -name '*.rpm' \
             -o -name '*.AppImage' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -exec cp {} out/files/ \;
           # macOS: the .app as a tarball too, named as tauri-action published it before.
+          # COPYFILE_DISABLE: no AppleDouble "._*" entries for extended attributes, which the
+          # updater would extract into the bundle.
           if [ -d "$bundle/macos" ]; then
             version="$(node -p "require('./package.json').version")"
             case "$TARGET" in aarch64-*) arch=aarch64 ;; *) arch=x64 ;; esac
             for app in "$bundle"/macos/*.app; do
-              tar -czf "out/files/$(basename "$app" .app)_${version}_${arch}.app.tar.gz" -C "$bundle/macos" "$(basename "$app")"
+              COPYFILE_DISABLE=1 tar -czf "out/files/$(basename "$app" .app)_${version}_${arch}.app.tar.gz" -C "$bundle/macos" "$(basename "$app")"
             done
           fi
           cd out/files
@@ -130,6 +145,9 @@ jobs:
           retention-days: 14
 
   sbom:
+    # Third-party code: only once sign has fixed the files and their checksums.
+    needs: sign
+    timeout-minutes: 20
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -155,8 +173,12 @@ jobs:
   sign:
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      # SHA-256 of every file publish uploads (installers and latest.json), "hash  name" lines.
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,14 +193,37 @@ jobs:
         with:
           node-version: lts/*
           package-manager-cache: false
+      # Each artifact in its own folder (builds/<artifact name>), so none can overwrite another's files.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: installers-*
-          path: dl
-          merge-multiple: true
-      - name: the installers are the ones the build jobs made
-        working-directory: dl/files
-        run: sort -k2 ../sums/*.sha256 | sha256sum --check --strict
+          path: builds
+      - name: exactly the build jobs' artifacts, each matching its own checksums
+        run: |
+          set -euo pipefail
+          expected="$(printf 'installers-%s\n' $BUILDS | LC_ALL=C sort)"
+          found="$(find builds -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)"
+          if [ "$found" != "$expected" ]; then
+            echo "::error::the run has other installers-* artifacts than the build jobs' ones (or misses some):"
+            diff <(echo "$expected") <(echo "$found") || true
+            exit 1
+          fi
+          mkdir -p dl/files
+          for b in $BUILDS; do
+            d="builds/installers-$b"
+            sums="sums/$b.sha256"
+            [ -f "$d/$sums" ] || { echo "::error::$d has no $sums"; exit 1; }
+            # Every file of the artifact is listed in its checksums exactly once, and nothing else.
+            diff <(cd "$d" && find . -type f ! -path "./$sums" -printf '%P\n' | LC_ALL=C sort) \
+              <(awk '{ sub(/^\*/, "", $2); print "files/" $2 }' "$d/$sums" | LC_ALL=C sort)
+            (cd "$d/files" && sha256sum --check --strict "../$sums")
+            for f in "$d"/files/*; do
+              n="$(basename "$f")"
+              [ ! -e "dl/files/$n" ] || { echo "::error::$n is in two build artifacts"; exit 1; }
+              cp "$f" "dl/files/$n"
+            done
+          done
+          ls -l dl/files
       # The Tauri CLI at the locked version and integrity; no install script runs.
       - run: npm ci --ignore-scripts
       - name: sign the update packages
@@ -201,12 +246,34 @@ jobs:
           done
           ls sigs
       - name: update manifest (latest.json)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="v$(node -p "require('./package.json').version")"
+          # The latest release (the one the app's update check reads): its notes and older ones
+          # are left out, every CHANGELOG section after it is included. None before the first one.
+          if latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/gh-error")"; then
+            [[ "$latest" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected latest release: $latest"; exit 1; }
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/gh-error"; then
+            latest=""
+          else
+            echo "::error::cannot read the latest release: $(cat "$RUNNER_TEMP/gh-error")"
+            exit 1
+          fi
+          echo "latest release: ${latest:-none}"
           mkdir -p out
-          node scripts/updater-manifest.mjs dl/files sigs "$tag" "$GITHUB_REPOSITORY" CHANGELOG.md > out/latest.json
-          node -e 'const m = require("./out/latest.json"); console.log(m.version, Object.keys(m.platforms).join(" "))'
+          node scripts/updater-manifest.mjs dl/files sigs "$tag" "$GITHUB_REPOSITORY" CHANGELOG.md "$latest" > out/latest.json
+          node -e 'const m = require("./out/latest.json"); console.log(m.version, Object.keys(m.platforms).join(" ")); console.log(m.notes)'
+      - name: checksums for publish (job output)
+        id: sums
+        run: |
+          set -euo pipefail
+          cp out/latest.json dl/files/latest.json
+          sums="$(cd dl/files && sha256sum -- * | LC_ALL=C sort -k2)"
+          echo "$sums"
+          delimiter="SUMS_$(openssl rand -hex 16)"
+          { echo "sums<<$delimiter"; echo "$sums"; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: update-manifest
@@ -215,8 +282,9 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: [build, sbom, sign]
+    needs: [sign, sbom]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write # create the draft release and upload its files
       id-token: write # Sigstore certificate for the provenance attestation
@@ -227,30 +295,68 @@ jobs:
           persist-credentials: false
           sparse-checkout: package.json
           sparse-checkout-cone-mode: false
+      - name: the version is higher than the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release version: $version"; exit 1; }
+          if latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/gh-error")"; then
+            latest="${latest#v}"
+            [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected latest release: $latest"; exit 1; }
+            # Not higher: it would become the "latest" release and silently stop the app's updates.
+            if [ "$version" = "$latest" ] || [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+              echo "::error::version $version is not higher than the latest release $latest"
+              exit 1
+            fi
+          elif ! grep -q "HTTP 404" "$RUNNER_TEMP/gh-error"; then
+            echo "::error::cannot read the latest release: $(cat "$RUNNER_TEMP/gh-error")"
+            exit 1
+          fi
+      # By exact name: an artifact that another job of the run added is never downloaded.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: installers-*
-          path: dl
-          merge-multiple: true
+          name: installers-macos-aarch64
+          path: builds/macos-aarch64
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: sbom
-          path: dl
+          name: installers-macos-x64
+          path: builds/macos-x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers-linux-x64
+          path: builds/linux-x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers-windows-x64
+          path: builds/windows-x64
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: update-manifest
           path: dl/files
-      - name: SHA256SUMS.txt from the build jobs' checksums (verified against the files)
-        working-directory: dl
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: dl
+      - name: SHA256SUMS.txt from the sign job's checksums (verified against the files)
+        env:
+          SUMS: ${{ needs.sign.outputs.sums }}
         run: |
           set -euo pipefail
-          sort -k2 sums/*.sha256 > SHA256SUMS.txt
-          (cd files && sha256sum --check --strict ../SHA256SUMS.txt)
-          # The update manifest made by the sign job is listed too.
-          (cd files && sha256sum latest.json) >> SHA256SUMS.txt
+          for b in $BUILDS; do
+            for f in "builds/$b"/files/*; do
+              n="$(basename "$f")"
+              [ ! -e "dl/files/$n" ] || { echo "::error::$n is in two artifacts"; exit 1; }
+              cp "$f" "dl/files/$n"
+            done
+          done
+          [ -n "$SUMS" ] || { echo "::error::no checksums from the sign job"; exit 1; }
+          printf '%s\n' "$SUMS" > dl/SHA256SUMS.txt
+          (cd dl/files && sha256sum --check --strict ../SHA256SUMS.txt)
           # Every file is listed exactly once, and nothing else is published.
-          diff <(find files -type f -printf '%f\n' | sort) <(awk '{ sub(/^\*/, "", $2); print $2 }' SHA256SUMS.txt | sort)
-          cat SHA256SUMS.txt
+          diff <(find dl/files -type f -printf '%f\n' | LC_ALL=C sort) <(awk '{ sub(/^\*/, "", $2); print $2 }' dl/SHA256SUMS.txt | LC_ALL=C sort)
+          cat dl/SHA256SUMS.txt
       - name: build provenance attestation
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -264,8 +370,16 @@ jobs:
           tag="v$(node -p "require('./package.json').version")"
           files=(dl/files/* dl/SHA256SUMS.txt dl/sbom.cdx.json)
           if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            # Re-run: replace the files of the existing draft; never touch a published release.
+            # Re-run: the existing draft gets exactly this run's files (stale ones are deleted);
+            # never touch a published release.
             [ "$draft" = true ] || { echo "::error::release $tag is already published"; exit 1; }
+            keep="$(for f in "${files[@]}"; do basename "$f"; done)"
+            gh release view "$tag" --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+              if ! grep -qxF -- "$asset" <<<"$keep"; then
+                echo "deleting stale asset $asset"
+                gh release delete-asset "$tag" "$asset" --yes
+              fi
+            done
             gh release upload "$tag" --clobber "${files[@]}"
           else
             if [ "$GITHUB_REF_TYPE" = tag ]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi

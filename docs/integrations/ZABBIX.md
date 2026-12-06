@@ -73,6 +73,7 @@ and Cernux asks for it again, so it can never end up at another server by mistak
 | "Zabbix has no host group named …" | Check the spelling of the group names (they must match exactly). |
 | "… is too old" | API tokens need Zabbix 5.4 or later. |
 | Some hosts are "without an address" | Their default interface has no usable IP or DNS name. |
+| "The server listed no hosts this time" | Nothing was changed. Check the token's permissions (the user's host groups) and the filter. |
 
 ## How it works (for the curious)
 

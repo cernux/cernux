@@ -9,6 +9,8 @@
 //!   confirmed certificate must prove it holds the private key (handshake signature).
 //! * Limits: 10 s to connect, 60 s per request, 32 MiB per response. Bodies are wiped on drop
 //!   (servers may echo request data, tokens included, in error answers).
+//! * One `Client` per sync: the operating system's certificate store is loaded once, off the
+//!   async workers (on Linux it is read and parsed from disk), not for every request.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -101,6 +103,27 @@ pub fn parse_fingerprint(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// Certificates as PEM text (for tools that read only PEM, such as Go's `SSL_CERT_FILE`).
+pub fn to_pem(certs: &[CertificateDer<'_>]) -> String {
+    use base64::Engine;
+    let mut out = String::new();
+    for c in certs {
+        out.push_str("-----BEGIN CERTIFICATE-----\n");
+        let b64 = base64::engine::general_purpose::STANDARD.encode(c.as_ref());
+        for line in b64.as_bytes().chunks(64) {
+            out.push_str(std::str::from_utf8(line).unwrap_or_default());
+            out.push('\n');
+        }
+        out.push_str("-----END CERTIFICATE-----\n");
+    }
+    out
+}
+
+/// Is this file content PEM (as opposed to a DER certificate)?
+pub fn is_pem(bytes: &[u8]) -> bool {
+    bytes.windows(27).any(|w| w == b"-----BEGIN CERTIFICATE-----")
+}
+
 /// CA certificates from a PEM file (one or more) or a single DER certificate.
 pub fn load_ca_file(path: &str) -> Result<Vec<CertificateDer<'static>>, String> {
     use rustls::pki_types::pem::PemObject;
@@ -109,7 +132,7 @@ pub fn load_ca_file(path: &str) -> Result<Vec<CertificateDer<'static>>, String> 
         .filter(|m| m.is_file() && m.len() <= 10 * 1024 * 1024)
         .and_then(|_| std::fs::read(path).ok())
         .ok_or_else(|| format!("Cannot read the CA certificate file \"{path}\"."))?;
-    if bytes.windows(27).any(|w| w == b"-----BEGIN CERTIFICATE-----") {
+    if is_pem(&bytes) {
         let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&bytes).filter_map(Result::ok).collect();
         if certs.is_empty() {
             return Err(format!("\"{path}\" contains no readable certificate."));
@@ -138,8 +161,16 @@ struct Target {
 }
 
 /// Base URL of a server as typed by the user: https (or http to this computer), no user name or
-/// password in it, no fragment.
+/// password in it, no query ("?...") or fragment ("#...": paths are appended to it).
 pub fn check_base_url(u: &str) -> Result<url::Url, NetError> {
+    if u.contains('?') || u.contains('#') {
+        return Err(NetError::BadUrl("The address must not contain \"?\" or \"#\": use https://server/path only.".into()));
+    }
+    check_url(u)
+}
+
+/// A request URL: the rules of `check_base_url`, a query allowed.
+fn check_url(u: &str) -> Result<url::Url, NetError> {
     let bad = |m: &str| NetError::BadUrl(m.to_string());
     let url = url::Url::parse(u.trim()).map_err(|_| bad("Invalid address: use https://server/..."))?;
     if !url.username().is_empty() || url.password().is_some() {
@@ -159,7 +190,7 @@ pub fn check_base_url(u: &str) -> Result<url::Url, NetError> {
 }
 
 fn target(u: &str) -> Result<Target, NetError> {
-    let url = check_base_url(u)?;
+    let url = check_url(u)?;
     let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
     let port = url.port_or_known_default().ok_or_else(|| NetError::BadUrl("Invalid port.".into()))?;
     let authority = match url.port() {
@@ -174,14 +205,26 @@ fn target(u: &str) -> Result<Target, NetError> {
     Ok(Target { https: url.scheme() == "https", host, port, authority, path_and_query })
 }
 
-/// Normal verification (OS store + extra CAs), or the confirmed certificate. Remembers the
-/// certificate the server presented, so an "untrusted" error can show its fingerprint.
+/// Normal verification (OS store + extra CAs), or the confirmed certificate. One per connection:
+/// remembers the certificate the server presented, so an "untrusted" error can show its
+/// fingerprint. The platform verifier inside is shared by all connections of a `Client`.
 #[derive(Debug)]
 struct Verifier {
-    inner: rustls_platform_verifier::Verifier,
+    inner: Arc<rustls_platform_verifier::Verifier>,
     pin: Option<[u8; 32]>,
     provider: Arc<CryptoProvider>,
     seen: Mutex<Option<[u8; 32]>>,
+}
+
+/// Work that may wait on the network or disk inside a synchronous callback: moved off the async
+/// worker on a multi-threaded runtime (inline on a single-threaded one, where that is not allowed).
+/// Only on Windows and macOS, where the system verifier may wait on the network.
+fn may_block<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(any(windows, target_vendor = "apple"))]
+    if let Ok(tokio::runtime::RuntimeFlavor::MultiThread) = tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+        return tokio::task::block_in_place(f);
+    }
+    f()
 }
 
 impl ServerCertVerifier for Verifier {
@@ -200,7 +243,9 @@ impl ServerCertVerifier for Verifier {
             // handshake signature below still proves the server holds its private key.
             return Ok(ServerCertVerified::assertion());
         }
-        self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+        // Windows and macOS ask the system, which may fetch revocation data over the network
+        // (up to 10 s on Windows): not on an async worker. Elsewhere this is quick CPU work.
+        may_block(|| self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now))
     }
 
     fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
@@ -214,20 +259,6 @@ impl ServerCertVerifier for Verifier {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.provider.signature_verification_algorithms.supported_schemes()
     }
-}
-
-fn tls_config(trust: &Trust) -> Result<(Arc<rustls::ClientConfig>, Arc<Verifier>), NetError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let inner = rustls_platform_verifier::Verifier::new_with_extra_roots(trust.extra_roots.clone(), provider.clone())
-        .map_err(|e| NetError::Connect(format!("cannot load the system certificates ({e})")))?;
-    let verifier = Arc::new(Verifier { inner, pin: trust.pin_sha256, provider: provider.clone(), seen: Mutex::new(None) });
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| NetError::Connect(e.to_string()))?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier.clone())
-        .with_no_client_auth();
-    Ok((Arc::new(cfg), verifier))
 }
 
 fn cert_problem(e: &std::io::Error) -> Option<String> {
@@ -247,37 +278,74 @@ fn cert_problem(e: &std::io::Error) -> Option<String> {
     }
 }
 
-/// One HTTP request. `headers` may carry an API token; nothing here is ever logged.
-pub async fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, trust: &Trust) -> Result<Response, NetError> {
-    tokio::time::timeout(REQUEST_TIMEOUT, request_inner(method, url, headers, body, trust)).await.map_err(|_| NetError::Timeout)?
+/// HTTPS client for one sync (or one test of a source): the trust settings, and the operating
+/// system's certificate store loaded once, on the first HTTPS request, off the async workers.
+pub struct Client {
+    trust: Trust,
+    provider: Arc<CryptoProvider>,
+    platform: tokio::sync::OnceCell<Arc<rustls_platform_verifier::Verifier>>,
 }
 
-async fn request_inner(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, trust: &Trust) -> Result<Response, NetError> {
-    let t = target(url)?;
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((t.host.as_str(), t.port)))
-        .await
-        .map_err(|_| NetError::Timeout)?
-        .map_err(|e| NetError::Connect(e.to_string()))?;
-    let _ = tcp.set_nodelay(true);
-    if !t.https {
-        return send(hyper_util::rt::TokioIo::new(tcp), &t, method, headers, body).await;
+impl Client {
+    pub fn new(trust: Trust) -> Client {
+        Client { trust, provider: Arc::new(rustls::crypto::ring::default_provider()), platform: tokio::sync::OnceCell::new() }
     }
-    let (cfg, verifier) = tls_config(trust)?;
-    let name = ServerName::try_from(t.host.clone()).map_err(|_| NetError::BadUrl("Invalid server name.".into()))?;
-    match tokio_rustls::TlsConnector::from(cfg).connect(name, tcp).await {
-        Ok(tls) => send(hyper_util::rt::TokioIo::new(tls), &t, method, headers, body).await,
-        Err(e) => match cert_problem(&e) {
-            Some(reason) => {
-                let seen = *verifier.seen.lock().unwrap_or_else(|p| p.into_inner());
-                Err(NetError::Untrusted {
-                    fingerprint: seen.as_ref().map(format_fingerprint),
-                    changed: trust.pin_sha256.is_some() && seen.is_some() && seen != trust.pin_sha256,
-                    reason,
-                })
-            }
-            None => Err(NetError::Connect(e.to_string())),
-        },
+
+    async fn platform(&self) -> Result<Arc<rustls_platform_verifier::Verifier>, NetError> {
+        self.platform
+            .get_or_try_init(|| async {
+                let (roots, provider) = (self.trust.extra_roots.clone(), self.provider.clone());
+                tokio::task::spawn_blocking(move || rustls_platform_verifier::Verifier::new_with_extra_roots(roots, provider))
+                    .await
+                    .map_err(|_| NetError::Connect("internal error".into()))?
+                    .map(Arc::new)
+                    .map_err(|e| NetError::Connect(format!("cannot load the system certificates ({e})")))
+            })
+            .await
+            .cloned()
     }
+
+    /// One HTTP request. `headers` may carry an API token; nothing here is ever logged.
+    pub async fn request(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Response, NetError> {
+        tokio::time::timeout(REQUEST_TIMEOUT, self.request_inner(method, url, headers, body)).await.map_err(|_| NetError::Timeout)?
+    }
+
+    async fn request_inner(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Response, NetError> {
+        let t = target(url)?;
+        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((t.host.as_str(), t.port)))
+            .await
+            .map_err(|_| NetError::Timeout)?
+            .map_err(|e| NetError::Connect(e.to_string()))?;
+        let _ = tcp.set_nodelay(true);
+        if !t.https {
+            return send(hyper_util::rt::TokioIo::new(tcp), &t, method, headers, body).await;
+        }
+        let verifier = Arc::new(Verifier { inner: self.platform().await?, pin: self.trust.pin_sha256, provider: self.provider.clone(), seen: Mutex::new(None) });
+        let cfg = rustls::ClientConfig::builder_with_provider(self.provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| NetError::Connect(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier.clone())
+            .with_no_client_auth();
+        let name = ServerName::try_from(t.host.clone()).map_err(|_| NetError::BadUrl("Invalid server name.".into()))?;
+        match tokio_rustls::TlsConnector::from(Arc::new(cfg)).connect(name, tcp).await {
+            Ok(tls) => send(hyper_util::rt::TokioIo::new(tls), &t, method, headers, body).await,
+            Err(e) => match cert_problem(&e) {
+                Some(reason) => {
+                    let seen = *verifier.seen.lock().unwrap_or_else(|p| p.into_inner());
+                    let pin = self.trust.pin_sha256;
+                    Err(NetError::Untrusted { fingerprint: seen.as_ref().map(format_fingerprint), changed: pin.is_some() && seen.is_some() && seen != pin, reason })
+                }
+                None => Err(NetError::Connect(e.to_string())),
+            },
+        }
+    }
+}
+
+/// One HTTP request with a client of its own (tests and one-off calls; a sync shares a `Client`).
+#[cfg(test)]
+pub async fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, trust: &Trust) -> Result<Response, NetError> {
+    Client::new(trust.clone()).request(method, url, headers, body).await
 }
 
 async fn send<I>(io: I, t: &Target, method: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Response, NetError>
@@ -454,6 +522,24 @@ mod tests {
         assert!(matches!(target("https://user:pw@host/x"), Err(NetError::BadUrl(_))));
         assert!(matches!(target("ftp://host/x"), Err(NetError::BadUrl(_))));
         assert!(matches!(target("not a url"), Err(NetError::BadUrl(_))));
+        // A typed base address: paths are appended to it, so no query or fragment.
+        assert!(check_base_url("https://zabbix.example.test/zabbix").is_ok());
+        for bad in ["https://zabbix.example.test/?x=1", "https://zabbix.example.test/zabbix?", "https://pve.example.test:8006/#top", "https://pve.example.test:8006#"] {
+            assert!(matches!(check_base_url(bad), Err(NetError::BadUrl(_))), "{bad}");
+        }
+    }
+
+    #[test]
+    fn pem_from_der() {
+        let p = pki();
+        let pem = to_pem(std::slice::from_ref(&p.leaf_der));
+        assert!(is_pem(pem.as_bytes()) && pem.ends_with("-----END CERTIFICATE-----\n"));
+        assert!(pem.lines().all(|l| l.len() <= 64));
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("ca.pem");
+        std::fs::write(&f, &pem).unwrap();
+        assert_eq!(load_ca_file(&f.to_string_lossy()).unwrap(), vec![p.leaf_der.clone()]);
+        assert!(!is_pem(p.leaf_der.as_ref()));
     }
 
     #[tokio::test]

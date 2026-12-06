@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
 use super::sudo::{self, SudoStatus};
-use super::SudoSignal;
+use super::{SudoSignal, SudoUi};
 use crate::error::{AppError, AppResult};
 use crate::model::{now_secs, validate_username, AssociationStatus, CredentialRef, KnownHostKey, LoginKey, SudoMethod, SudoSource};
 use crate::providers::{HostQuery, ResolveError};
@@ -33,6 +33,8 @@ const SUDO_TICK: Duration = Duration::from_millis(100);
 /// After the terminal is left to the user, a root shell is still recognised for this long
 /// (sudo's own password timeout).
 const SUDO_HANDOVER_WATCH: Duration = Duration::from_secs(300);
+/// After the password was sent: time left to see the root shell (sudo checking it, PAM delays).
+const SUDO_AFTER_SEND: Duration = Duration::from_secs(30);
 const MAX_KEY_FILE: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -376,9 +378,6 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
                 check_provider(&r.provider_id)?
             }
             _ => {}
-        }
-        if let Some(SudoSource::ProviderRef { provider_id, .. }) = &req.sudo {
-            check_provider(provider_id)?;
         }
         let username = req.username.clone().filter(|u| !u.is_empty()).or(username);
         if let Some(u) = &username {
@@ -878,14 +877,22 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
             refs.push(r.clone());
         }
     }
-    let meta = super::SessionMeta { address: plan.address.clone(), port: plan.port, refs, allowed: plan.allowed.clone(), subject };
+    let meta = super::SessionMeta { address: plan.address.clone(), port: plan.port, refs, allowed: plan.allowed.clone(), subject: subject.clone() };
     let session = app.sessions.register(title.clone(), summary, meta, handle, read, write);
     ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title, summary: session.summary() });
     let _ = plan.context_id;
 
     // ---- 5. Optional sudo (opt-in)
     if let Some(src) = &req.sudo {
-        run_sudo(ctx, &session, req.sudo_method, src, password.take(), &query).await;
+        // A learned entry of a manager no longer allowed for this host is not used (never widened).
+        let src = match src {
+            SudoSource::ProviderRef { provider_id, .. } if !plan.allowed.contains(provider_id) => SudoSource::SamePassword,
+            other => other.clone(),
+        };
+        let id = login_id(&plan.credential);
+        let rejected = app.read(|s| s.sudo_config(&subject).ok().and_then(|c| c.login_rejected.clone())).await.ok().flatten();
+        let login = SudoLogin { user: username.clone(), rejected_before: rejected.as_deref() == Some(id.as_str()), id, subject: subject.clone() };
+        run_sudo(ctx, &session, req.sudo_method, &src, password.take(), &query, login).await;
     }
     drop(password);
     Ok(())
@@ -1390,17 +1397,44 @@ async fn keyboard_interactive(
     Ok(false)
 }
 
+/// What "Become root" knows about the login (no secret).
+struct SudoLogin {
+    user: String,
+    /// Which credential gave the login password (see `login_id`).
+    id: String,
+    /// sudo rejected that credential's password on this host before: not sent again (D42).
+    rejected_before: bool,
+    /// Host id or "p:" + manual connection id ("" when neither).
+    subject: String,
+}
+
+/// An opaque, secret-free name for where the login password came from (D42).
+fn login_id(c: &CredentialChoice) -> String {
+    match c {
+        CredentialChoice::ProviderRef { provider_id, credential_ref } => format!("entry:{provider_id}:{credential_ref}"),
+        CredentialChoice::KeyFile { entry: Some(e), .. } | CredentialChoice::Agent { entry: Some(e), .. } => {
+            format!("entry:{}:{}", e.provider_id, e.credential_ref)
+        }
+        CredentialChoice::SavedPassword => "saved".into(),
+        _ => "typed".into(),
+    }
+}
+
 /// How "Become root" ended in the hidden phase.
 enum Elevation {
     Elevated,
     /// sudo/su ended without a root shell.
     Ended,
-    /// The terminal is left to the user: status, message, summary.
-    Handover(SudoStatus, String, String),
+    /// The terminal is left to the user: status, message, summary, and the bar to show when
+    /// the prompt waits for a password Cernux does not send by itself.
+    Handover(SudoStatus, String, String, Option<SudoUi>),
     /// The session closed or Cernux was locked meanwhile.
     Interrupted,
 }
 
+/// "Become root" (D41, D42): type the chosen command and answer sudo's one-time prompt once,
+/// with the learned entry or, when sudo asks for the login user's own password, the login
+/// password; everything else is left to the user, with a bar to type an entry on their click.
 async fn run_sudo(
     ctx: &Ctx,
     session: &Arc<super::Session>,
@@ -1408,14 +1442,16 @@ async fn run_sudo(
     src: &SudoSource,
     mut same_password: Option<Zeroizing<String>>,
     query: &HostQuery,
+    login: SudoLogin,
 ) {
     let emit = |status: SudoStatus, message: &str| ctx.emit(ConnectEvent::Sudo { status, message: message.into() });
     let cmd = sudo::label(method);
     let p = sudo::plan(method);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    session.set_sudo_watch(Some(super::SudoWatch::new(p.prompt_marker.clone(), p.end_marker.clone(), tx)));
-    // Wait until the shell is ready (login banner/MOTD finished) so nothing legitimate is hidden.
-    session.wait_quiet(Duration::from_millis(350), Duration::from_secs(4)).await;
+    session.set_sudo_watch(Some(super::SudoWatch::new(p.prompt_marker.clone(), p.start_marker.clone(), p.end_marker.clone(), tx)));
+    // Wait until the shell is ready (login messages finished, prompt shown) so nothing
+    // legitimate is hidden and the user's prompt is known.
+    session.wait_prompt(Duration::from_millis(350), Duration::from_secs(10)).await;
     // The user's prompt: if exactly it comes back, the command ended without a root shell.
     let before = session.last_line();
     // The exchange (typed command, sudo prompt) is retained and, on success, removed from the
@@ -1434,11 +1470,20 @@ async fn run_sudo(
     }
     let src_desc = match src {
         SudoSource::SamePassword => "password of the login credential".to_string(),
-        SudoSource::ProviderRef { provider_id, .. } => format!("password from {}", provider_name(&ctx.app, provider_id).await),
+        SudoSource::ProviderRef { provider_id, title, .. } => {
+            let pname = provider_name(&ctx.app, provider_id).await;
+            match title {
+                Some(t) => format!("password from {pname} entry \u{201c}{t}\u{201d}"),
+                None => format!("password from {pname}"),
+            }
+        }
     };
+    let bar = |for_user: Option<String>| Some(SudoUi::NeedsPassword { command: cmd.to_string(), for_user });
+    let choose = "choose an entry above the terminal or type it";
     emit(SudoStatus::Started, &format!("Becoming root with {cmd}..."));
-    let deadline = tokio::time::Instant::now() + SUDO_TIMEOUT;
+    let mut deadline = tokio::time::Instant::now() + SUDO_TIMEOUT;
     let mut sent = false;
+    let mut for_user: Option<String> = None;
     let outcome = loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -1446,6 +1491,7 @@ async fn run_sudo(
                 SudoStatus::NotConfirmed,
                 format!("{cmd}: no root shell after a minute. Nothing else will be sent automatically."),
                 format!("{cmd} requested; root shell not confirmed"),
+                None,
             );
         }
         let sig = tokio::time::timeout((deadline - now).min(SUDO_TICK), rx.recv()).await;
@@ -1454,30 +1500,76 @@ async fn run_sudo(
             Ok(None) => break Elevation::Interrupted,
             Ok(Some(SudoSignal::Ended)) => break Elevation::Ended,
             Ok(Some(SudoSignal::PromptSeen)) if sent => {
-                // Second prompt => the password was rejected. Never retry automatically.
+                // Second prompt => the password was rejected. Never retry automatically, and
+                // never send it to this host's sudo again (D42): the login password is marked
+                // as rejected, a learned entry is forgotten (if it is still the one saved).
+                let mut forgot = false;
+                if !login.subject.is_empty() {
+                    let (subject, id) = (login.subject.clone(), login.id.clone());
+                    match src {
+                        SudoSource::SamePassword => {
+                            let _ = ctx.app.mutate(move |s| Ok(s.sudo_config_mut(&subject)?.login_rejected = Some(id))).await;
+                        }
+                        SudoSource::ProviderRef { provider_id, credential_ref, .. } => {
+                            let (pid, cref) = (provider_id.clone(), credential_ref.clone());
+                            forgot = ctx
+                                .app
+                                .mutate(move |s| {
+                                    let c = s.sudo_config_mut(&subject)?;
+                                    let same = matches!(&c.source, SudoSource::ProviderRef { provider_id, credential_ref, .. } if *provider_id == pid && *credential_ref == cref);
+                                    if same {
+                                        c.source = SudoSource::SamePassword;
+                                    }
+                                    Ok(same)
+                                })
+                                .await
+                                .unwrap_or(false);
+                        }
+                    }
+                }
+                let forgotten = if forgot { " (no longer used for this host)" } else { "" };
                 break Elevation::Handover(
                     SudoStatus::Rejected,
-                    "sudo rejected the password. You can type it in the terminal.".into(),
+                    format!("sudo rejected the {src_desc}{forgotten}: {choose}."),
                     format!("sudo rejected the {src_desc}"),
+                    bar(for_user.clone()),
                 );
             }
             Ok(Some(SudoSignal::PromptSeen)) => {
+                // Whose password sudo wants (`%p`): root's (rootpw/targetpw) or the login user's.
+                for_user = p.prompt_marker.as_deref().and_then(|m| session.held_prompt_user(m));
+                let other_user = for_user.as_deref().filter(|u| !sudo::same_user(u, &login.user)).map(str::to_string);
                 // Fetching the password may take a while (dialog, KeePassXC confirmation, bw):
                 // never longer than sudo itself waits by default (5 minutes).
-                let resolve = async { match src {
-                    // Without a login password (key or agent) the prompt is the user's (D41).
-                    SudoSource::SamePassword => same_password.take().ok_or((
-                        SudoStatus::NotConfirmed,
-                        "sudo asks for a password and this login has none (key or agent). Type it in the terminal.".into(),
-                    )),
-                    SudoSource::ProviderRef { provider_id, credential_ref } => match ctx.app.provider(provider_id).await {
-                        Ok(p) => p.resolve(credential_ref, query).await.map(|r| r.password).map_err(|e| (SudoStatus::Failed, e.to_string())),
-                        Err(e) => Err((SudoStatus::Failed, e.to_string())),
-                    },
-                } };
+                let resolve = async {
+                    match src {
+                        // The learned entry is sent whoever sudo asks for: it was learned on
+                        // this host's sudo prompt.
+                        SudoSource::ProviderRef { provider_id, credential_ref, .. } => match ctx.app.provider(provider_id).await {
+                            Ok(p) => p
+                                .resolve(credential_ref, query)
+                                .await
+                                .map(|r| r.password)
+                                .map_err(|e| (SudoStatus::Failed, format!("The sudo entry could not be read ({e}): {choose}."))),
+                            Err(e) => Err((SudoStatus::Failed, format!("{e} {choose}."))),
+                        },
+                        SudoSource::SamePassword => match (&other_user, login.rejected_before) {
+                            (Some(u), _) => Err((SudoStatus::NotConfirmed, format!("sudo asks for {u}'s password, not the login password: {choose}."))),
+                            (None, true) => Err((
+                                SudoStatus::NotConfirmed,
+                                format!("sudo rejected the login password on this host before: {choose}."),
+                            )),
+                            // Without a login password (key or agent) the prompt is the user's (D41).
+                            (None, false) => same_password.take().ok_or((
+                                SudoStatus::NotConfirmed,
+                                format!("sudo asks for a password and this login has none (key or agent): {choose}."),
+                            )),
+                        },
+                    }
+                };
                 let secret: Result<Zeroizing<String>, (SudoStatus, String)> = tokio::time::timeout(Duration::from_secs(280), resolve)
                     .await
-                    .unwrap_or_else(|_| Err((SudoStatus::NotConfirmed, "The sudo password was not available in time. Type it in the terminal.".into())));
+                    .unwrap_or_else(|_| Err((SudoStatus::NotConfirmed, format!("The sudo password was not available in time: {choose}."))));
                 // Only answer the prompt if it is still the one waiting: not after Ctrl+C, a sudo
                 // timeout or a re-prompt that already went by (the password would otherwise be
                 // typed into the shell, echoed and saved in its history).
@@ -1509,8 +1601,13 @@ async fn run_sudo(
                         // Answered: the user's keys go to the (root) shell again.
                         session.sudo_input_end();
                         emit(SudoStatus::PasswordSent, "sudo password sent once.");
+                        // A slow password manager must not use up the time to see the root shell.
+                        deadline = deadline.max(tokio::time::Instant::now() + SUDO_AFTER_SEND);
                     }
-                    Err((st, m)) => break Elevation::Handover(st, m, format!("{cmd}: password left to you")),
+                    Err((st, m)) => {
+                        let ui = if st == SudoStatus::Cancelled { None } else { bar(for_user.clone()) };
+                        break Elevation::Handover(st, m, format!("{cmd}: password left to you"), ui);
+                    }
                 }
             }
             Err(_) => {
@@ -1524,16 +1621,29 @@ async fn run_sudo(
                         break if method == SudoMethod::Su {
                             Elevation::Handover(
                                 SudoStatus::NotConfirmed,
-                                "su - asks for root's password: type it in the terminal (Ctrl+Shift+P types it from a password manager).".into(),
+                                "su - asks for root's password: choose an entry above the terminal or type it.".into(),
                                 "su -: root's password typed by you".into(),
+                                bar(Some("root".into())),
                             )
                         } else {
-                            Elevation::Handover(SudoStatus::NotConfirmed, format!("{cmd} asks \"{q}\": answer in the terminal."), format!("{cmd}: \"{q}\" answered by you"))
+                            let ui = if super::looks_like_password_prompt(q.as_bytes()) { bar(None) } else { None };
+                            Elevation::Handover(SudoStatus::NotConfirmed, format!("{cmd} asks \"{q}\": answer in the terminal."), format!("{cmd}: \"{q}\" answered by you"), ui)
                         };
                     }
                     // The user's own prompt again (the end marker was not seen, e.g. in tmux).
                     Some(sudo::Settled::Shell(line)) if before.as_deref() == Some(line.as_str()) => break Elevation::Ended,
-                    Some(sudo::Settled::Shell(_)) => break Elevation::Elevated,
+                    // A prompt, and the markers reach Cernux (so sudo has not ended): root shell.
+                    Some(sudo::Settled::Shell(_)) if session.sudo_start_seen() => break Elevation::Elevated,
+                    // tmux/screen drop the markers: a changed prompt (clock, exit code) proves
+                    // nothing, so no root shell is claimed.
+                    Some(sudo::Settled::Shell(_)) => {
+                        break Elevation::Handover(
+                            SudoStatus::NotConfirmed,
+                            format!("{cmd} was typed, but Cernux cannot confirm a root shell in this terminal (tmux or screen hide its markers)."),
+                            format!("{cmd} requested; root shell not confirmed (tmux/screen)"),
+                            None,
+                        )
+                    }
                 }
             }
         }
@@ -1554,7 +1664,7 @@ async fn run_sudo(
             // The watch stays: it notices the user leaving the root shell (tab badge).
         }
         Elevation::Ended => {
-            let reason = session.held_failure_reason(&p.end_marker, &p.tag);
+            let reason = session.held_failure_reason(&p.start_marker, &p.end_marker, &p.tag);
             session.set_sudo_watch(None);
             session.release_hold(None, b"", unlocked());
             match (aborted, reason) {
@@ -1572,11 +1682,12 @@ async fn run_sudo(
                 }
             }
         }
-        Elevation::Handover(status, message, summary) => {
+        Elevation::Handover(status, message, summary, ui) => {
             session.release_hold(None, b"", unlocked());
             session.set_sudo_summary(summary);
+            session.set_sudo_ui(ui.clone());
             emit(status, &message);
-            watch_handover(session.clone(), rx, p.tag, before, cmd);
+            watch_handover(session.clone(), rx, p.tag, before, cmd, ui);
         }
         Elevation::Interrupted => {
             session.set_sudo_watch(None);
@@ -1590,29 +1701,66 @@ async fn run_sudo(
 }
 
 /// The terminal was left to the user (password or question Cernux does not answer): recognise
-/// the root shell they open, until sudo's own password timeout. Never sends anything.
-fn watch_handover(session: Arc<super::Session>, mut rx: mpsc::UnboundedReceiver<SudoSignal>, tag: String, before: Option<String>, cmd: &'static str) {
+/// the root shell they open, until sudo's own password timeout, and offer to remember the
+/// password-manager entry they chose for it (D42). Never sends anything.
+fn watch_handover(
+    session: Arc<super::Session>,
+    mut rx: mpsc::UnboundedReceiver<SudoSignal>,
+    tag: String,
+    before: Option<String>,
+    cmd: &'static str,
+    bar: Option<SudoUi>,
+) {
     tokio::spawn(async move {
         let since = std::time::Instant::now();
         let deadline = tokio::time::Instant::now() + SUDO_HANDOVER_WATCH;
+        let stop = |s: &super::Session| {
+            s.set_sudo_watch(None);
+            s.set_sudo_ui(None);
+            s.set_sudo_typed(None);
+        };
         loop {
             match tokio::time::timeout(SUDO_TICK, rx.recv()).await {
                 // Ended without a root shell (the watch removed itself), or Cernux was locked.
-                Ok(Some(SudoSignal::Ended)) | Ok(None) => return,
-                Ok(Some(SudoSignal::PromptSeen)) | Err(_) => {}
+                Ok(Some(SudoSignal::Ended)) | Ok(None) => {
+                    session.set_sudo_ui(None);
+                    session.set_sudo_typed(None);
+                    return;
+                }
+                // Asked again: what the user typed was wrong; the bar comes back.
+                Ok(Some(SudoSignal::PromptSeen)) => {
+                    session.set_sudo_typed(None);
+                    session.set_sudo_ui(bar.clone());
+                }
+                Err(_) => {}
             }
             if session.is_closed() || tokio::time::Instant::now() >= deadline {
-                session.set_sudo_watch(None);
+                stop(&session);
                 return;
             }
             if let Some(sudo::Settled::Shell(line)) = session.visible_settled(SUDO_SETTLE, since, &tag) {
-                if before.as_deref() == Some(line.as_str()) {
-                    session.set_sudo_watch(None);
-                } else {
-                    session.set_sudo_summary(format!("Elevated with {cmd} (password typed by you)"));
-                    session.set_elevated();
-                    // The watch stays: it notices the user leaving the root shell.
+                if before.as_deref() == Some(line.as_str()) || !session.sudo_start_seen() {
+                    // Back at the user's prompt, or markers hidden (tmux/screen): nothing claimed.
+                    stop(&session);
+                    return;
                 }
+                let typed = session.take_sudo_typed();
+                session.set_sudo_summary(match &typed {
+                    Some(t) => format!("Elevated with {cmd} (password from entry \u{201c}{}\u{201d}, chosen by you)", t.title),
+                    None => format!("Elevated with {cmd} (password typed by you)"),
+                });
+                session.set_elevated();
+                // The watch stays: it notices the user leaving the root shell.
+                session.set_sudo_ui(match typed {
+                    // su - always asks with a generic prompt: never answered automatically (D08).
+                    Some(t) if cmd != sudo::label(SudoMethod::Su) && !session.meta.subject.is_empty() => Some(SudoUi::Remember {
+                        command: cmd.to_string(),
+                        provider_id: t.provider_id,
+                        credential_ref: t.credential_ref,
+                        title: t.title,
+                    }),
+                    _ => None,
+                });
                 return;
             }
         }

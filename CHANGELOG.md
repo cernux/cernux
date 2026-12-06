@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+**New**
+* "Become root": when sudo asks for a password that is not the login password (for example
+  root's, with `Defaults rootpw`), a bar above the terminal says whose password sudo wants and
+  offers "Choose an entry…" from your password managers. Once the root shell opens, Cernux offers
+  to remember that entry for the host; next time it is typed once, automatically. The host editor
+  shows it and can forget it (DECISIONS D42).
+* The login password is typed into sudo's prompt only when sudo asks for the login user's own
+  password, and never again on a host where sudo rejected it ("Try it again" in the host editor).
+  A remembered entry that sudo rejects is forgotten.
+* "Update and restart" says what it closes: SSH sessions, running SFTP transfers, other windows
+  and open dialogs.
+
+**Fixed**
+* "No longer in …" after a sync is reported once per host, not after every sync.
+* Deleting a list or a Zabbix / Proxmox VE source deletes its API token from the vault (tokens
+  left behind by older versions are removed too).
+* Updates on Windows: a failed check was retried every 10 seconds during the first hours after
+  boot instead of every hour; an installer that cannot start (policy, antivirus) no longer leaves
+  an invisible Cernux: it starts again and says why.
+* Updates on macOS: a copy that does not run from an application bundle (built from source) no
+  longer replaces its folder; it only shows the link.
+* Update notes cover every version since the last published one; deb/rpm failures say what went
+  wrong and how to install by hand.
+* "Become root" inside tmux or screen no longer claims a root shell it cannot confirm, and login
+  messages printed late are no longer hidden.
+* Proxmox VE: a guest that is still listed but shows no address now (stopped with DHCP, agent
+  not answering) keeps its last known address; guests of offline nodes are not asked; one failing
+  guest no longer fails the whole sync; a sync stops after 10 minutes.
+* Zabbix and Proxmox VE: a server that suddenly lists no hosts changes nothing and reports a
+  problem; a running sync stops when Cernux locks; names from the server are cleaned; after
+  changing the address, token ID or certificate, the editor asks for the token again; tokens
+  with spaces or invisible characters are refused when saved.
+* Passbolt: a CA certificate file in DER format works (the CLI only reads PEM).
+* Host names typed in the host editor are kept as typed.
+
+**Security**
+* The main window gets only the Tauri permissions it uses instead of `core:default`.
+* Release workflow: the signing job accepts exactly the four build artifacts and hands the
+  checksums of every published file to the publishing job; the third-party SBOM step runs only
+  after signing; a version that is not higher than the latest release is refused; a re-run
+  replaces all files of the draft. `SHA256SUMS.txt` lines no longer carry the `*` marker.
+* SECURITY.md and the threat model say that `latest.json` itself is not signed (the packages
+  are), and what that allows: withholding updates, not installing anything.
+
 ## 0.2.3 — 2026-12-02
 
 **Changed**

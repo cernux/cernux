@@ -134,7 +134,8 @@ pub fn add_hosts(s: &mut State, context_id: &str, inventory_id: &str, addrs: &[S
 }
 
 /// Flag hosts of an inventory that no synced source (file or server, nor the kept list) lists.
-/// Inventories without synced sources never flag anything. Returns the number flagged.
+/// Inventories without synced sources never flag anything. Returns the number of hosts flagged
+/// by this call (not those already flagged before), so the user hears about each host once.
 pub fn recompute_missing(s: &mut State, inventory_id: &str) -> usize {
     let Some(inv) = s.inventories.iter().find(|i| i.id == inventory_id) else { return 0 };
     if !inv.has_synced_sources() {
@@ -151,10 +152,10 @@ pub fn recompute_missing(s: &mut State, inventory_id: &str) -> usize {
     let mut n = 0;
     for h in s.hosts.iter_mut().filter(|h| h.inventory_ids.iter().any(|i| i == inventory_id)) {
         let missing = !present.contains(&h.address) && !all_listed.contains(&h.address);
-        h.missing = missing;
-        if missing {
+        if missing && !h.missing {
             n += 1;
         }
+        h.missing = missing;
     }
     n
 }
@@ -165,6 +166,7 @@ pub struct SyncReport {
     pub inventory_name: String,
     pub file_name: String,
     pub added: usize,
+    /// Hosts that became missing in this sync (not those flagged before).
     pub missing: usize,
     pub ip_count: usize,
     pub error: Option<String>,
@@ -224,23 +226,62 @@ pub async fn sync_source(app: &AppState, inventory_id: &str, source_id: &str) ->
 }
 
 /// Add the hosts a live source lists and give them its names. A name the user never changed (no
-/// name yet, or the one this source gave last time) follows the source.
+/// name yet, or the one this source gave last time) follows the source. Names are cleaned
+/// (display text only: no control characters, at most 120 characters).
 pub fn add_named_hosts(s: &mut State, context_id: &str, inventory_id: &str, hosts: &[(String, String)], previous: &std::collections::BTreeMap<String, String>) -> usize {
     let addrs: Vec<String> = hosts.iter().map(|(a, _)| a.clone()).collect();
     let (added, _) = add_hosts(s, context_id, inventory_id, &addrs);
-    let names: std::collections::HashMap<&str, &str> = hosts.iter().map(|(a, n)| (a.as_str(), n.as_str())).collect();
+    let names: std::collections::HashMap<&str, String> = hosts.iter().map(|(a, n)| (a.as_str(), clean_display_name(n))).collect();
     for h in s.hosts.iter_mut().filter(|h| h.context_id == context_id && h.inventory_ids.iter().any(|i| i == inventory_id)) {
         let Some(name) = names.get(h.address.as_str()).filter(|n| !n.is_empty()) else { continue };
         let ours = h.hostname.is_none() || h.hostname.as_deref() == previous.get(&h.address).map(String::as_str);
         if ours {
-            h.hostname = Some((*name).to_string());
+            h.hostname = Some(name.clone());
         }
     }
     added
 }
 
+/// The names a live source gave, after a sync: this sync's names, plus the earlier ones of hosts
+/// it does not list now but that are still in the list, so a name it set still counts as its own
+/// when the host comes back (stopped for a while, filter changed).
+pub fn source_names(
+    s: &State,
+    context_id: &str,
+    inventory_id: &str,
+    hosts: &[(String, String)],
+    previous: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut names = previous.clone();
+    for (a, n) in hosts {
+        let n = clean_display_name(n);
+        if !n.is_empty() {
+            names.insert(a.clone(), n);
+        }
+    }
+    let present: std::collections::HashSet<&str> =
+        s.hosts.iter().filter(|h| h.context_id == context_id && h.inventory_ids.iter().any(|i| i == inventory_id)).map(|h| h.address.as_str()).collect();
+    names.retain(|a, _| present.contains(a.as_str()));
+    names
+}
+
+/// Run `f` until it ends or Cernux locks: on lock it is dropped, which stops its requests and
+/// wipes the token copies it holds (an API token must not stay in use while locked).
+pub async fn unless_locked<F: std::future::Future>(app: &AppState, epoch: u64, f: F) -> Option<F::Output> {
+    let locked = async {
+        while app.is_unlocked() && app.epoch() == epoch {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    };
+    tokio::select! {
+        r = f => Some(r),
+        () = locked => None,
+    }
+}
+
 /// Ask a live source (Zabbix, Proxmox VE) for its hosts and update its list.
 pub async fn sync_live(app: &AppState, inventory_id: &str, source_id: &str) -> AppResult<SyncReport> {
+    let epoch = app.epoch();
     let (src, token, inv_name) = app
         .read(|s| -> AppResult<_> {
             let inv = s.inventories.iter().find(|i| i.id == inventory_id).ok_or_else(|| AppError::NotFound("inventory".into()))?;
@@ -249,7 +290,10 @@ pub async fn sync_live(app: &AppState, inventory_id: &str, source_id: &str) -> A
         })
         .await??;
     let res = match &token {
-        Some(t) => crate::live::fetch(&src, t.expose()).await.map_err(|e| e.to_string()),
+        Some(t) => match unless_locked(app, epoch, crate::live::fetch(&src, t.expose())).await {
+            Some(r) => r.map_err(|e| e.to_string()),
+            None => return Err(AppError::Locked),
+        },
         None => Err("The API token is missing: edit the source and enter it.".to_string()),
     };
     drop(token);
@@ -263,6 +307,8 @@ pub async fn sync_live(app: &AppState, inventory_id: &str, source_id: &str) -> A
         let Some(current) = current.filter(|c| c.same_secret_scope(&src) && c.filter == src.filter) else {
             return Ok(report(0, 0, 0, Some("The source was changed during the sync; sync it again.".into())));
         };
+        // A source that listed hosts and now lists none: treated as a problem, nothing changes.
+        let res = res.and_then(|f| crate::live::empty_answer(current.addresses.len(), &f).map_or(Ok(f), Err));
         match res {
             Err(e) => {
                 if let Some(l) = s.inventories.iter_mut().find(|i| i.id == inv_id).and_then(|i| i.live_sources.iter_mut().find(|l| l.id == src_id)) {
@@ -273,11 +319,13 @@ pub async fn sync_live(app: &AppState, inventory_id: &str, source_id: &str) -> A
             }
             Ok(f) => {
                 let added = add_named_hosts(s, &ctx, &inv_id, &f.hosts, &current.names);
+                let names = source_names(s, &ctx, &inv_id, &f.hosts, &current.names);
                 let ip_count = f.hosts.len();
                 if let Some(inv) = s.inventories.iter_mut().find(|i| i.id == inv_id) {
                     if let Some(l) = inv.live_sources.iter_mut().find(|l| l.id == src_id) {
                         l.addresses = f.hosts.iter().map(|(a, _)| a.clone()).collect();
-                        l.names = f.hosts.into_iter().filter(|(_, n)| !n.is_empty()).collect();
+                        l.names = names;
+                        l.known = f.known;
                         l.ip_count = ip_count;
                         l.skipped = f.skipped;
                         l.last_sync = now_secs();
@@ -482,6 +530,16 @@ mod tests {
         assert_eq!(recompute_missing(&mut s, "i"), 1);
         let missing: Vec<_> = s.hosts.iter().filter(|h| h.missing).map(|h| h.address.as_str()).collect();
         assert_eq!(missing, vec!["10.0.0.3"]);
+        // Reported once: the next sync with the same hosts flags nothing new.
+        assert_eq!(recompute_missing(&mut s, "i"), 0);
+        assert!(s.hosts.iter().any(|h| h.address == "10.0.0.3" && h.missing), "still flagged");
+        // Another host leaves its file: only that one is new.
+        s.inventories[0].source_files[1].addresses.clear();
+        assert_eq!(recompute_missing(&mut s, "i"), 1);
+        // Back in the file: no longer flagged.
+        s.inventories[0].source_files[1].addresses = vec!["10.0.0.2".into()];
+        assert_eq!(recompute_missing(&mut s, "i"), 0);
+        assert!(!s.hosts.iter().any(|h| h.address == "10.0.0.2" && h.missing));
     }
 
     #[test]
@@ -504,6 +562,7 @@ mod tests {
             ip_count: 0,
             skipped: 0,
             has_token: false,
+            known: Default::default(),
         });
         let first = vec![("10.0.0.1".to_string(), "web01".to_string()), ("10.0.0.2".to_string(), "db01".to_string())];
         assert_eq!(add_named_hosts(&mut s, "c", "i", &first, &Default::default()), 2);
@@ -529,6 +588,35 @@ mod tests {
         attempts.insert("z".to_string(), 10_000 - 120);
         assert!(live_due(&s, 10_000, &attempts).is_empty());
         assert_eq!(live_due(&s, 10_000 + 300, &attempts).len(), 1);
+    }
+
+    #[test]
+    fn source_names_survive_an_absence() {
+        let mut s = state_with(vec![], vec![], vec![]);
+        let first = vec![("10.0.0.1".to_string(), "web01".to_string()), ("10.0.0.2".to_string(), "Db\u{202E} 02\n".to_string())];
+        add_named_hosts(&mut s, "c", "i", &first, &Default::default());
+        let names1 = source_names(&s, "c", "i", &first, &Default::default());
+        let h2 = s.hosts.iter().find(|h| h.address == "10.0.0.2").unwrap();
+        assert_eq!(h2.hostname.as_deref(), Some("Db 02"), "names from a server are cleaned");
+        assert_eq!(names1.get("10.0.0.2").map(String::as_str), Some("Db 02"));
+        // 10.0.0.2 is not listed once (stopped): its name is remembered as the source's own...
+        let second = vec![("10.0.0.1".to_string(), "web01".to_string())];
+        add_named_hosts(&mut s, "c", "i", &second, &names1);
+        let names2 = source_names(&s, "c", "i", &second, &names1);
+        assert_eq!(names2.get("10.0.0.2").map(String::as_str), Some("Db 02"));
+        // ...so when it comes back renamed, the new name follows.
+        let third = vec![("10.0.0.1".to_string(), "web01".to_string()), ("10.0.0.2".to_string(), "db02".to_string())];
+        add_named_hosts(&mut s, "c", "i", &third, &names2);
+        assert_eq!(s.hosts.iter().find(|h| h.address == "10.0.0.2").unwrap().hostname.as_deref(), Some("db02"));
+        // A name the user set is never replaced.
+        s.hosts.iter_mut().find(|h| h.address == "10.0.0.1").unwrap().hostname = Some("Front end".into());
+        let names3 = source_names(&s, "c", "i", &third, &names2);
+        let fourth = vec![("10.0.0.1".to_string(), "web01-new".to_string()), ("10.0.0.2".to_string(), "db02".to_string())];
+        add_named_hosts(&mut s, "c", "i", &fourth, &names3);
+        assert_eq!(s.hosts.iter().find(|h| h.address == "10.0.0.1").unwrap().hostname.as_deref(), Some("Front end"));
+        // Hosts removed from the list are forgotten.
+        s.hosts.retain(|h| h.address != "10.0.0.2");
+        assert!(!source_names(&s, "c", "i", &[], &names3).contains_key("10.0.0.2"));
     }
 
     #[test]

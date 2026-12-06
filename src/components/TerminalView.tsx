@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
-import type { PasswordCandidate } from "../types";
+import type { PasswordCandidate, SudoUi } from "../types";
 import { Modal } from "./ui";
 import { getOsc52, getTermFontSize, setOsc52, terminalTheme, termFontFamily } from "../prefs";
 import { clipboardPreview, countChars, decodeOsc52, PASTE_END, PASTE_START, sanitizePaste, splitInput } from "../logic";
@@ -70,6 +70,8 @@ export default function TerminalView(props: {
   searchOpenRef.current = searchOpen;
   const searchRef = useRef<SearchAddon | null>(null);
   const [oscAsk, setOscAsk] = useState<OscAsk | null>(null);
+  const [sudoUi, setSudoUi] = useState<SudoUi | null>(null);
+  const [sudoErr, setSudoErr] = useState<string | null>(null);
   const oscPending = useRef(false);
   const [note, setNote] = useState<string | null>(null);
   const visibleRef = useRef(props.visible);
@@ -362,6 +364,10 @@ export default function TerminalView(props: {
           case "locked":
             cbs.current.onLocked?.();
             break;
+          case "sudo":
+            setSudoUi(ev.ui);
+            setSudoErr(null);
+            break;
         }
       })
       .catch((e) => {
@@ -409,6 +415,14 @@ export default function TerminalView(props: {
       });
     }
   }, [props.visible]);
+
+  const answerSudo = (remember: boolean) => {
+    api
+      .sessionSudoAnswer(props.sessionId, remember)
+      .then(() => setSudoUi(null))
+      .catch((e) => setSudoErr(errorMessage(e)));
+    termRef.current?.focus();
+  };
 
   const closeOsc = (copy: boolean, always = false) => {
     if (oscAsk && copy) {
@@ -460,6 +474,35 @@ export default function TerminalView(props: {
             Sent by a program on the server (OSC 52, e.g. tmux, vim, mc). Or hold {IS_MAC ? "Option" : "Shift"} while selecting
             to use this terminal's own selection.
           </span>
+        </div>
+      )}
+      {sudoUi && props.visible && !oscAsk && (
+        <div className="osc-ask sudo-bar" role="status" aria-label="Become root">
+          {sudoUi.type === "needs_password" ? (
+            <>
+              <span>
+                <b>{sudoUi.command}</b> asks for {sudoUi.for_user ? <b>{sudoUi.for_user}</b> : "a"}
+                {sudoUi.for_user ? "'s" : ""} password: type it, or
+              </span>
+              <button className="primary" onClick={() => setPwOpen(true)}>
+                Choose an entry…
+              </button>
+              <button className="icon" title="Close" aria-label="Close" onClick={() => answerSudo(false)}>
+                ×
+              </button>
+            </>
+          ) : (
+            <>
+              <span>
+                Root shell opened with <b>{sudoUi.title}</b>. Use this entry for {sudoUi.command} on this host from now on?
+              </span>
+              <button className="primary" onClick={() => answerSudo(true)}>
+                Use it
+              </button>
+              <button onClick={() => answerSudo(false)}>No</button>
+            </>
+          )}
+          {sudoErr && <span className="error small">{sudoErr}</span>}
         </div>
       )}
       {note && props.visible && <div className="term-note">{note}</div>}

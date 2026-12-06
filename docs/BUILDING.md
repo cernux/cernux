@@ -98,10 +98,12 @@ which the app reads from the latest published release. It needs two repository s
 ## Automated GUI tests (Linux)
 `scripts/test-e2e.sh` drives the real app through `tauri-driver` + WebKitWebDriver (W3C
 WebDriver; `tests/e2e/run.mjs`, no npm dependencies) under Xvfb, against the disposable OpenSSH
-container: 31 steps, from creating the vault and connecting (server key, password, sudo) to
+container: 32 steps, from creating the vault and connecting (server key, password, sudo) to
 tabs and detached windows, SFTP, fonts, backups, a simulated Proxmox VE source with a self-signed
-certificate (`tests/e2e/mock-proxmox.mjs`), lock/unlock, restarts and the update check against a
-simulated Releases page (`tests/e2e/update-cert.sh`). Elements are found by
+certificate (`tests/e2e/mock-proxmox.mjs`), lock/unlock, restarts, the update check against a
+simulated Releases page (`tests/e2e/update-cert.sh`) and, last, becoming root on a server whose
+sudo asks for root's password, with the entry chosen from a simulated Bitwarden CLI
+(`tests/e2e/fake-bw`) and remembered. Elements are found by
 selectors and text, not screen coordinates. The tests make no assumption about the home folder
 (CI starts with an empty one) and use a 1280x800 virtual screen. Requires the release binary
 (`scripts/build-in-docker.sh linux`, or `npx tauri build --no-bundle`) and `tauri-driver`

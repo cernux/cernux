@@ -71,6 +71,11 @@ impl SftpManager {
         }
     }
 
+    /// Number of running transfers (the update confirmation mentions them).
+    pub fn transfer_count(&self) -> usize {
+        self.transfers().len()
+    }
+
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<SftpConn>>> {
         self.conns.lock().unwrap_or_else(|e| e.into_inner())
     }

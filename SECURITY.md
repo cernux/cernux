@@ -69,8 +69,11 @@ itself; it only lets anyone check. A security review is planned before version 1
 ## Verifying a release
 
 Each release comes with `SHA256SUMS.txt`, an SBOM (the list of everything inside), a signed
-build provenance made by GitHub Actions, and `latest.json`, the signed list the app's update
-check reads.
+build provenance made by GitHub Actions, and `latest.json`, the list the app's update check
+reads. `latest.json` itself is not signed: it is covered by `SHA256SUMS.txt` and the provenance,
+and every package it lists carries its own signature, which the app checks before installing.
+Whoever controlled the releases could therefore withhold updates, but not install anything the
+release key did not sign.
 
 Check that a download is intact (put `SHA256SUMS.txt` next to it):
 

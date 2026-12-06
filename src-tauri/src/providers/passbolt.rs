@@ -104,6 +104,19 @@ fn valid_id(id: &str) -> bool {
     id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
+/// The CA file to give the CLI: Go reads only PEM from `SSL_CERT_FILE` (a DER certificate would
+/// be ignored without a word), so a DER file is written as PEM into the private folder.
+fn cli_ca_file(ca: &str, dir: &std::path::Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(ca).map_err(|_| format!("cannot read the CA certificate file \"{ca}\""))?;
+    if crate::net::is_pem(&bytes) {
+        return Ok(PathBuf::from(ca));
+    }
+    let certs = crate::net::load_ca_file(ca)?;
+    let out = dir.join("ca.pem");
+    std::fs::write(&out, crate::net::to_pem(&certs)).map_err(|_| "cannot write the CA certificate for the CLI".to_string())?;
+    Ok(out)
+}
+
 impl PassboltProvider {
     pub fn new(inst: &ProviderInstance, runtime_dir: PathBuf) -> Self {
         PassboltProvider {
@@ -136,10 +149,14 @@ impl PassboltProvider {
         full.extend(["--config", config.as_str(), "--serverAddress", url.as_str(), "--userPrivateKeyFile", key.as_str(), "--mfaMode", "none", "--timeout", "60s"]);
         let names: &[&str] = if cfg!(windows) { &["passbolt.exe"] } else { &["passbolt"] };
         let exes = cli::executables(names, self.cli_path.as_deref());
-        let mut env: Vec<(&str, &std::ffi::OsStr)> = Vec::new();
         // Go reads extra trusted CAs from SSL_CERT_FILE on Linux and other Unix systems.
-        if let Some(ca) = &self.ca_cert_path {
-            env.push(("SSL_CERT_FILE", std::ffi::OsStr::new(ca.as_str())));
+        let ca_file = match &self.ca_cert_path {
+            Some(ca) => Some(cli_ca_file(ca, &self.runtime_dir).map_err(PbErr::Failed)?),
+            None => None,
+        };
+        let mut env: Vec<(&str, &std::ffi::OsStr)> = Vec::new();
+        if let Some(ca) = &ca_file {
+            env.push(("SSL_CERT_FILE", ca.as_os_str()));
         }
         let mut input = Zeroizing::new(passphrase.expose().as_bytes().to_vec());
         input.push(b'\n');
@@ -379,6 +396,20 @@ esac
             assert!(!argv.contains(secret), "{secret} leaked into argv");
         }
         assert!(argv.contains("--mfaMode none") && argv.contains("--config"));
+
+        // A DER CA file reaches the CLI as PEM, written in its private folder.
+        let der = d.path().join("ca.der");
+        let pki = crate::net::testing::pki();
+        std::fs::write(&der, pki.leaf_der.as_ref()).unwrap();
+        let rt = d.path().join("rt").join("pb-2");
+        crate::vault::ensure_private_dir(&rt).unwrap();
+        let copy = cli_ca_file(&der.to_string_lossy(), &rt).unwrap();
+        assert_eq!(copy, rt.join("ca.pem"));
+        assert_eq!(crate::net::load_ca_file(&copy.to_string_lossy()).unwrap(), vec![pki.leaf_der.clone()]);
+        assert!(crate::net::is_pem(&std::fs::read(&copy).unwrap()));
+        let pem = d.path().join("ca.pem");
+        std::fs::write(&pem, crate::net::to_pem(std::slice::from_ref(&pki.leaf_der))).unwrap();
+        assert_eq!(cli_ca_file(&pem.to_string_lossy(), &rt).unwrap(), pem, "a PEM file is used as it is");
 
         // Configuration checks.
         let mut bad = inst.clone();
