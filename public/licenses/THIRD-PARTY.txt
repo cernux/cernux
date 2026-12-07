@@ -1015,7 +1015,7 @@ phf_shared 0.13.1 | MIT
 pico-args 0.5.0 | MIT
     https://github.com/RazrFalcon/pico-args
     LICENSE [T74]
-pin-project-lite 0.2.18 | Apache-2.0 OR MIT
+pin-project-lite 0.2.19 | Apache-2.0 OR MIT
     https://github.com/taiki-e/pin-project-lite
     LICENSE-APACHE [T4], LICENSE-MIT [T5]
 piper 0.2.5 | MIT OR Apache-2.0 | only on Linux
