@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.4 — 2026-12-07
+
 **New**
 * "Become root": when sudo asks for a password that is not the login password (for example
   root's, with `Defaults rootpw`), a bar above the terminal says whose password sudo wants and
