@@ -396,7 +396,8 @@ fn backup_aad(b: &BackupFile) -> Vec<u8> {
 }
 
 /// Encrypt a copy of the state. Without `include_secrets`, password-manager credentials
-/// (Bitwarden API key / remembered master password, KeePassXC pairing keys) are left out.
+/// (Bitwarden API key / remembered master password, KeePassXC pairing keys), saved SSH
+/// passwords, source API tokens and AI assistant keys are left out.
 pub fn export_backup(state: &State, password: &str, include_secrets: bool, params: KdfParams) -> AppResult<Vec<u8>> {
     check_new_password(password)?;
     let mut copy = state.clone();
@@ -404,6 +405,7 @@ pub fn export_backup(state: &State, password: &str, include_secrets: bool, param
         copy.provider_secrets.clear();
         copy.profile_secrets.clear();
         copy.source_secrets.clear();
+        copy.ai_secrets.clear();
     }
     let pt = to_json_zeroizing(&copy, 0)?;
     drop(copy);

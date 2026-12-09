@@ -51,10 +51,10 @@ and the head is Cernux, where they meet.
   bundled terminal fonts.
 * **SFTP on the same connection:** two panes, driven from the keyboard, with filters and a
   transfer queue.
-* **Claude in your terminals, on your terms** (off by default): Claude Code or Claude Desktop runs
-  commands in a tab of its own on the same connection; you choose per host whether it asks, runs
-  freely or never sees the host, authorize each session, and approve each command
-  ([how](docs/integrations/CLAUDE.md)).
+* **AI assistants in your terminals, on your terms** (off by default): Claude Code, Cursor, Codex
+  or any MCP client you register runs commands in a tab of its own on the same connection; you
+  choose per host and per assistant whether it asks, runs freely or never sees the host, authorize
+  each session, and approve each command ([how](docs/integrations/AI_ASSISTANTS.md)).
 * **Careful by default:** your own master password protects everything Cernux stores
   (Argon2id + XChaCha20-Poly1305). Server keys are checked first, pasted text cannot carry hidden
   commands, and the server cannot touch your clipboard without asking.

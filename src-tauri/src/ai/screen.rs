@@ -1,4 +1,4 @@
-//! Terminal output as plain text for Claude (D43), and small input/output trackers used by the
+//! Terminal output as plain text for AI assistants (D43), and small input/output trackers used by the
 //! sessions.
 //!
 //! Not a terminal emulator: each line is replayed with carriage returns, backspaces, cursor
@@ -89,7 +89,7 @@ pub fn line_dirty_after(mut dirty: bool, data: &[u8]) -> bool {
 }
 
 /// Characters that change how text displays without being visible (bidirectional controls,
-/// zero-width characters): never in a command Claude types, removed from what the approval bar
+/// zero-width characters): never in a command an assistant types, removed from what the approval bar
 /// shows.
 pub fn is_invisible(c: char) -> bool {
     crate::model::is_bidi_control(c) || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}')

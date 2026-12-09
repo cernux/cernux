@@ -1,8 +1,10 @@
-//! `cernux mcp` (D43): the MCP server Claude Code / Claude Desktop starts. It speaks MCP
-//! (JSON-RPC 2.0, one message per line) on stdin/stdout, answers the handshake and the tool
-//! list by itself (so Claude sees Cernux's tools even while the app is closed) and forwards each
-//! tool call to the running app over the local endpoint (endpoint.rs), connecting when needed.
-//! A new connection is a new client for the app: it asks the user again for each session.
+//! `cernux mcp` (D43): the MCP server an AI assistant (Claude Code, Cursor...) starts. It speaks
+//! MCP (JSON-RPC 2.0, one message per line) on stdin/stdout, answers the handshake and the tool
+//! list by itself (so the assistant sees Cernux's tools even while the app is closed) and
+//! forwards each tool call to the running app over the local endpoint (endpoint.rs), connecting
+//! when needed. The assistant's registration key (environment variable `CERNUX_AI_KEY`, from its
+//! setup in Cernux) goes with the handshake. A new connection is a new client for the app: it
+//! asks the user again for each session.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
@@ -18,7 +20,9 @@ use super::{defs, endpoint};
 
 const MAX_LINE: usize = 1024 * 1024;
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const NOT_RUNNING: &str = "Cernux is not running, is locked out of reach, or Claude access is turned off. Ask the user to open Cernux, unlock it and turn on Settings > Claude > \"Allow Claude to connect\".";
+const NOT_RUNNING: &str = "Cernux is not running, or AI assistants are turned off in it. Ask the user to open Cernux, unlock it and turn on Settings > AI assistants > \"Allow AI assistants to connect\".";
+/// The assistant's registration key (from its setup instructions in Cernux).
+pub const KEY_ENV: &str = "CERNUX_AI_KEY";
 
 type Reply = (String, bool);
 
@@ -46,6 +50,7 @@ impl AppConn {
 
 struct Bridge {
     out: std::sync::mpsc::Sender<String>,
+    key: String,
     conn: tokio::sync::Mutex<Option<Arc<AppConn>>>,
     client: Mutex<Value>,
     /// JSON-RPC request id (as text) -> forwarded call id.
@@ -91,7 +96,8 @@ pub fn run() -> i32 {
             }
         }
     });
-    let b = Bridge::new(out_tx);
+    let key = std::env::var(KEY_ENV).unwrap_or_default();
+    let b = Bridge::new(out_tx, key.trim().to_string());
     rt.block_on(async move {
         while let Some(line) = in_rx.recv().await {
             let text = String::from_utf8_lossy(&line);
@@ -100,18 +106,19 @@ pub fn run() -> i32 {
                 b.handle(text).await;
             }
         }
-        // stdin closed: Claude ended the session. Let pending answers go out.
+        // stdin closed: the assistant ended the session. Let pending answers go out.
         tokio::time::sleep(Duration::from_millis(100)).await;
     });
     0
 }
 
 impl Bridge {
-    fn new(out: std::sync::mpsc::Sender<String>) -> Arc<Self> {
+    fn new(out: std::sync::mpsc::Sender<String>, key: String) -> Arc<Self> {
         Arc::new(Bridge {
             out,
+            key,
             conn: tokio::sync::Mutex::new(None),
-            client: Mutex::new(json!({"name": "Claude", "version": ""})),
+            client: Mutex::new(json!({"name": "", "version": ""})),
             inflight: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
         })
@@ -197,7 +204,7 @@ impl Bridge {
         let mut r = BufReader::new(r);
         let c = Arc::new(AppConn { w: tokio::sync::Mutex::new(w), pending: Mutex::new(HashMap::new()), alive: AtomicBool::new(true) });
         let client = self.client.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let hello = json!({"type": "hello", "protocol": defs::PROTOCOL, "client": {"name": client["name"], "version": client["version"]}});
+        let hello = json!({"type": "hello", "protocol": defs::PROTOCOL, "key": self.key, "client": {"name": client["name"], "version": client["version"]}});
         if !c.send(&hello).await {
             return Err(NOT_RUNNING.into());
         }
@@ -220,7 +227,7 @@ impl Bridge {
                     }
                 }
             }
-            reader.fail_all("Cernux closed the connection (it was quit, or Claude access was turned off). Call again to reconnect: the user will be asked again.");
+            reader.fail_all("Cernux closed the connection (it was quit, or AI assistants were turned off). Call again to reconnect: the user will be asked again.");
         });
         *g = Some(c.clone());
         Ok(c)
@@ -258,18 +265,33 @@ mod tests {
         panic!("no answer from the bridge");
     }
 
-    /// MCP on stdio -> bridge -> socket -> app, and what Claude sees when the app is locked or
-    /// Claude access is turned off.
+    /// MCP on stdio -> bridge -> socket -> app; what the assistant sees when AI assistants are
+    /// off, its key is unknown, it is turned off, or the app is locked.
     #[tokio::test(flavor = "multi_thread")]
     async fn bridge_to_app_round_trip() {
+        use crate::model::{AiClient, AiKind};
+        use crate::secret::Sensitive;
         let _env = endpoint::ENV_LOCK.lock().await;
         let d = tempfile::tempdir().unwrap();
         let st = Arc::new(AppState::new(d.path().join("data")));
         st.create("bridge test master password".into()).await.unwrap();
-        st.claude.init(Arc::downgrade(&st));
-        std::env::set_var("CERNUX_MCP_SOCKET", d.path().join("data").join("claude.sock"));
+        st.ai.init(Arc::downgrade(&st));
+        let key = "5a".repeat(32);
+        let k2 = key.clone();
+        st.mutate(move |s| {
+            s.ai_clients.push(AiClient { id: "a1".into(), name: "My Claude".into(), kind: AiKind::ClaudeCode, enabled: true });
+            s.ai_secrets.insert("a1".into(), Sensitive::new(k2));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        std::env::set_var("CERNUX_MCP_SOCKET", d.path().join("data").join("mcp.sock"));
         let (tx, rx) = std::sync::mpsc::channel();
-        let b = Bridge::new(tx);
+        let b = Bridge::new(tx, key.clone());
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let wrong = Bridge::new(tx2, "5b".repeat(32));
+        let list = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}"#;
+        let text = |v: &Value| v["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
 
         // Off: the handshake and the tool list still work; calls explain what to do.
         b.handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"9.9"}}}"#).await;
@@ -282,19 +304,25 @@ mod tests {
         let v = next(&rx).await;
         assert_eq!(v["id"], "two");
         assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 8);
-        b.handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}"#).await;
+        b.handle(list).await;
         let v = next(&rx).await;
         assert_eq!(v["result"]["isError"], true);
-        assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("Allow Claude to connect"), "{v}");
+        assert!(text(&v).contains("Allow AI assistants to connect"), "{v}");
 
-        // On: forwarded to the app.
-        st.claude.apply_settings(true);
+        // On (saved, so it stays on after an unlock): forwarded to the app, as the registered
+        // assistant.
+        st.mutate(|s| Ok(s.settings.ai_enabled = true)).await.unwrap();
+        st.ai.apply_settings(true);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        b.handle(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}"#).await;
+        b.handle(list).await;
         let v = next(&rx).await;
         assert_eq!(v["result"]["isError"], false, "{v}");
-        assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("No SSH session is open"), "{v}");
-        assert!(st.claude.hub().clients.values().any(|n| n == "claude-code 9.9"), "the client is known by its name");
+        assert!(text(&v).contains("No SSH session is open"), "{v}");
+        assert!(st.ai.hub().clients.values().any(|c| c.ai == "a1" && c.name == "My Claude" && c.declared == "claude-code 9.9"));
+        // Another key: refused.
+        wrong.handle(list).await;
+        let v = next(&rx2).await;
+        assert!(v["result"]["isError"] == true && text(&v).contains("not registered"), "{v}");
 
         // Unknown method / tool.
         b.handle(r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#).await;
@@ -304,17 +332,32 @@ mod tests {
 
         // Locked: refused.
         st.lock("test").await;
-        b.handle(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}"#).await;
-        assert!(next(&rx).await["result"]["content"][0]["text"].as_str().unwrap().contains("locked"));
-
-        // Turned off: the connection is closed; the next call cannot reconnect.
+        b.handle(list).await;
+        assert!(text(&next(&rx).await).contains("locked"));
         st.unlock("bridge test master password".into()).await.unwrap();
-        st.claude.apply_settings(false);
+
+        // Turned off: its connection ends, and it cannot connect again.
+        st.mutate(|s| Ok(s.ai_clients[0].enabled = false)).await.unwrap();
+        st.ai.disconnect_ai("a1");
         tokio::time::sleep(Duration::from_millis(200)).await;
-        b.handle(r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}"#).await;
+        b.handle(list).await;
+        let v = next(&rx).await;
+        assert!(v["result"]["isError"] == true, "{v}");
+        b.handle(list).await;
+        let v = next(&rx).await;
+        assert!(text(&v).contains("This AI assistant is turned off"), "{v}");
+        st.mutate(|s| Ok(s.ai_clients[0].enabled = true)).await.unwrap();
+
+        // All assistants turned off: the connection is closed; nothing listens.
+        b.handle(list).await;
+        let v = next(&rx).await;
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        st.ai.apply_settings(false);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        b.handle(list).await;
         let v = next(&rx).await;
         assert_eq!(v["result"]["isError"], true, "{v}");
-        assert!(!d.path().join("data").join("claude.sock").exists(), "nothing listens any more");
+        assert!(!d.path().join("data").join("mcp.sock").exists(), "nothing listens any more");
         std::env::remove_var("CERNUX_MCP_SOCKET");
     }
 }

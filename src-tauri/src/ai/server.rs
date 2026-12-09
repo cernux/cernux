@@ -1,7 +1,8 @@
 //! App side of the endpoint (D43): accepts `cernux mcp` bridges and runs their tool calls.
 //!
 //! Messages are JSON objects, one per line:
-//! * bridge → app: `{"type":"hello","protocol":1,"client":{"name","version"}}` once, then
+//! * bridge → app: `{"type":"hello","protocol":1,"key":"…","client":{"name","version"}}` once
+//!   (the key of a registered, enabled assistant: otherwise refused), then
 //!   `{"type":"call","id":N,"tool":"...","arguments":{...}}` and `{"type":"cancel","id":N}`;
 //! * app → bridge: `{"type":"hello","ok":true,"version":"..."}` (or `ok:false` with `error`),
 //!   then `{"type":"result","id":N,"text":"...","is_error":bool}`.
@@ -19,29 +20,30 @@ use crate::state::AppState;
 use super::{defs, endpoint, screen, tools};
 
 const MAX_IN: usize = 256 * 1024;
+const UNREGISTERED: &str = "This AI assistant is not registered in Cernux, or its key was replaced. Ask the user to add it in Cernux (Settings, AI assistants) and to set it up with the configuration shown there.";
 const MAX_CALLS: usize = 8;
 
 pub(super) async fn listen(st: Arc<AppState>) {
     let mut l = match endpoint::Listener::bind(&st.data_dir) {
         Ok(l) => l,
         Err(e) => {
-            st.claude.set_listen_error(Some(format!("Cernux could not listen for Claude: {e}")));
+            st.ai.set_listen_error(Some(format!("Cernux could not listen for AI assistants: {e}")));
             return;
         }
     };
     loop {
         match l.accept().await {
             Ok(stream) => {
-                let id = st.claude.new_id();
+                let id = st.ai.new_id();
                 let st2 = st.clone();
                 let h = tokio::spawn(async move {
                     serve(&st2, stream, id).await;
-                    st2.claude.client_gone(id);
+                    st2.ai.client_gone(id);
                 });
-                st.claude.add_conn(id, h.abort_handle());
+                st.ai.add_conn(id, h.abort_handle());
             }
             Err(e) => {
-                st.claude.set_listen_error(Some(format!("Listening for Claude failed: {e}")));
+                st.ai.set_listen_error(Some(format!("Listening for AI assistants failed: {e}")));
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
@@ -69,16 +71,36 @@ async fn serve(st: &Arc<AppState>, stream: Box<dyn endpoint::Stream>, id: u64) {
     if hello["type"] != "hello" {
         let _ = tx.send(refuse("Expected a hello message."));
     } else if hello["protocol"].as_u64() != Some(defs::PROTOCOL as u64) {
-        let _ = tx.send(refuse("This cernux mcp does not match the running Cernux version: set Claude up again from Cernux's Settings."));
-    } else if !st.claude.enabled() {
-        let _ = tx.send(refuse("Claude access is turned off in Cernux (Settings, Claude)."));
+        let _ = tx.send(refuse("This cernux mcp does not match the running Cernux version: set the assistant up again from Cernux's Settings."));
+    } else if !st.ai.enabled() {
+        let _ = tx.send(refuse("AI assistants are turned off in Cernux (Settings, AI assistants)."));
     } else {
-        let name = hello["client"]["name"].as_str().unwrap_or("");
-        let version = hello["client"]["version"].as_str().unwrap_or("");
-        let shown = screen::clean_display(format!("{name} {version}").trim(), 60);
-        st.claude.register_client(id, if shown.is_empty() { "Claude".into() } else { shown });
-        let _ = tx.send(json!({"type": "hello", "ok": true, "version": env!("CARGO_PKG_VERSION")}));
-        run_calls(st, &mut r, &tx, id).await;
+        let key = hello["key"].as_str().unwrap_or("").to_string();
+        let found = st
+            .read(move |s| {
+                let c = s.ai_clients.iter().find(|c| s.ai_secrets.get(&c.id).is_some_and(|k| super::same_key(k.expose(), &key)))?;
+                Some((c.id.clone(), c.name.clone(), c.enabled))
+            })
+            .await;
+        match found {
+            Err(_) => {
+                let _ = tx.send(refuse("Cernux is locked. Ask the user to unlock it, then try again."));
+            }
+            Ok(None) => {
+                let _ = tx.send(refuse(UNREGISTERED));
+            }
+            Ok(Some((_, _, false))) => {
+                let _ = tx.send(refuse("This AI assistant is turned off in Cernux (Settings, AI assistants)."));
+            }
+            Ok(Some((ai, ai_name, true))) => {
+                let name = hello["client"]["name"].as_str().unwrap_or("");
+                let version = hello["client"]["version"].as_str().unwrap_or("");
+                let declared = screen::clean_display(format!("{name} {version}").trim(), 60);
+                st.ai.register_client(id, &ai, &ai_name, &declared);
+                let _ = tx.send(json!({"type": "hello", "ok": true, "version": env!("CARGO_PKG_VERSION")}));
+                run_calls(st, &mut r, &tx, id).await;
+            }
+        }
     }
     drop(tx);
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;

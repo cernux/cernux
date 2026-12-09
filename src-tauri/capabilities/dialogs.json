@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "dialog-windows",
-  "description": "The app's dialog windows (Settings, Import, editors): local UI only; clipboard write for Settings > Claude's copy buttons. App commands are checked in the backend (lock state, window label dlg-*). No window control: they close themselves through the backend.",
+  "description": "The app's dialog windows (Settings, Import, editors): local UI only; clipboard write for Settings > AI assistants' copy buttons. App commands are checked in the backend (lock state, window label dlg-*). No window control: they close themselves through the backend.",
   "windows": [
     "dlg-*"
   ],

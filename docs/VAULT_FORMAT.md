@@ -58,7 +58,9 @@ fingerprint, last sync results), hosts (normalized address, port, optional
 label/hostname/username, credential **references**, "become root" opt-in and method), provider instances (non-secret
 config, including the 1Password account/vault and the Passbolt private key file *path*), provider
 auth material (Bitwarden personal API key; KeePass association id + public identification key),
-live source API tokens (`source_secrets`, DECISIONS D38), manual
+live source API tokens (`source_secrets`, DECISIONS D38), registered AI assistants (`ai_clients`:
+name, kind, on/off) and their keys (`ai_secrets`, DECISIONS D43), each host's and manual
+connection's settings per assistant (`ai`), manual
 profiles (key file *path*, never key content), trusted host keys, settings, interface state
 (recently connected items, collapsed sidebar groups, "separate windows" mode, last and recent SFTP folders
 per host). New fields are optional (`serde(default)`), so the schema version is unchanged.
@@ -79,8 +81,8 @@ aead ("xchacha20poly1305"), nonce (24 B), ciphertext`.
 * Key: Argon2id(backup password, salt, 64 MiB / t=3 / p=4) — a separate backup password
   (min. 12 characters). Parameters read from a file are bounded as for the vault.
 * Plaintext: the whole state JSON (same schema as the vault state). Credentials
-  (`provider_secrets`, saved SSH passwords `profile_secrets`, live source tokens `source_secrets`)
-  are included only if the user ticks the option.
+  (`provider_secrets`, saved SSH passwords `profile_secrets`, live source tokens `source_secrets`,
+  AI assistant keys `ai_secrets`) are included only if the user ticks the option.
 * AAD: every header field except nonce/ciphertext, so e.g. `includes_secrets` cannot be changed.
 * Export and restore both require the current master password again. Restore replaces all data
   (after a preview of the counts and a confirmation); without credentials in the backup, the

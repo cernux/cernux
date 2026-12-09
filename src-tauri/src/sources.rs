@@ -124,7 +124,7 @@ pub fn add_hosts(s: &mut State, context_id: &str, inventory_id: &str, addrs: &[S
                     login_key: None,
                     entry_title: None,
                     missing: false,
-                    claude: Default::default(),
+                    ai: Default::default(),
                 });
                 by_addr.entry(addr.clone()).or_default().push(s.hosts.len() - 1);
                 added += 1;

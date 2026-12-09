@@ -23,7 +23,8 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
 import { ask, askText } from "./dialogs";
 import { passwordStrength } from "../logic";
-import type { BackupSummary, ClaudeSetup, Inventory, ProviderKind, ProviderView, Settings, StateView } from "../types";
+import { AI_KINDS, aiKindLabel } from "./Ai";
+import type { AiClientView, AiKind, AiListening, AiSetupView, BackupSummary, Inventory, ProviderKind, ProviderView, Settings, StateView } from "../types";
 import { Field, Modal, SecretInput, StateBadge } from "./ui";
 import { IconTrash } from "./icons";
 import { CernuxLogo, CernuxMark } from "./Brand";
@@ -41,7 +42,7 @@ const KIND_LABEL: Record<ProviderKind, string> = {
 };
 
 export default function SettingsDialog(props: { state: StateView; version: string; reload: () => void; toast: ToastFn; onClose: () => void }) {
-  const [tab, setTab] = useState<"providers" | "contexts" | "sources" | "general" | "claude" | "hosts" | "backup" | "security" | "about">(
+  const [tab, setTab] = useState<"providers" | "contexts" | "sources" | "general" | "ai" | "hosts" | "backup" | "security" | "about">(
     "providers",
   );
   return (
@@ -53,7 +54,7 @@ export default function SettingsDialog(props: { state: StateView; version: strin
             ["contexts", "Contexts"],
             ["sources", "Sources"],
             ["general", "General"],
-            ["claude", "Claude"],
+            ["ai", "AI assistants"],
             ["hosts", "Known hosts"],
             ["backup", "Backup"],
             ["security", "Security"],
@@ -69,7 +70,7 @@ export default function SettingsDialog(props: { state: StateView; version: strin
       {tab === "contexts" && <Contexts {...props} />}
       {tab === "sources" && <SourceFiles {...props} />}
       {tab === "general" && <General {...props} />}
-      {tab === "claude" && <ClaudeTab {...props} />}
+      {tab === "ai" && <AiAssistants {...props} />}
       {tab === "hosts" && <KnownHosts {...props} />}
       {tab === "backup" && <Backup {...props} />}
       {tab === "security" && <Security {...props} />}
@@ -959,29 +960,187 @@ function General(props: { state: StateView; version: string; reload: () => void;
   );
 }
 
-/** Claude Code / Claude Desktop through Cernux's MCP server (D43). */
-function ClaudeTab(props: { state: StateView; reload: () => void; toast: ToastFn }) {
-  const [enabled, setEnabled] = useState(props.state.settings.claude_enabled);
-  const [revoke, setRevoke] = useState(props.state.settings.claude_revoke_on_lock);
-  const [setup, setSetup] = useState<ClaudeSetup | null>(null);
-  const load = () =>
+/** AI assistants (Claude Code, Cursor...) through Cernux's MCP server (D43). */
+function AiAssistants(props: { state: StateView; reload: () => void; toast: ToastFn }) {
+  const settings = props.state.settings;
+  const clients = props.state.ai_clients;
+  const [status, setStatus] = useState<AiListening | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [kind, setKind] = useState<AiKind>("claude_code");
+  const [name, setName] = useState("");
+  const loadStatus = () =>
     api
-      .claudeSetup()
-      .then(setSetup)
+      .aiListening()
+      .then(setStatus)
       .catch(() => {});
   useEffect(() => {
-    load();
+    loadStatus();
   }, []);
-  const saveSettings = (claude_enabled: boolean, claude_revoke_on_lock: boolean) =>
+  const fail = (e: unknown) => props.toast("error", errorMessage(e));
+  const saveSettings = (change: Partial<Settings>) =>
     api
-      .settingsUpdate({ ...props.state.settings, claude_enabled, claude_revoke_on_lock })
+      .settingsUpdate({ ...settings, ...change })
       .then(() => {
-        setEnabled(claude_enabled);
-        setRevoke(claude_revoke_on_lock);
         props.reload();
-        window.setTimeout(load, 300);
+        window.setTimeout(loadStatus, 300);
       })
+      .catch(fail);
+  const add = () =>
+    api
+      .aiClientAdd(kind, name.trim() || aiKindLabel(kind))
+      .then((id) => {
+        setName("");
+        props.reload();
+        setOpen(id);
+      })
+      .catch(fail);
+  return (
+    <div className="settings-tab ai-tab">
+      <p className="small">
+        AI assistants on this computer (Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI, Codex or any MCP client) can use your SSH
+        sessions through Cernux: each one runs commands in a tab of its own on the same connection and, only if you allow it, reads or types in
+        your tab. Each assistant is registered here with its own key; each host has settings per assistant (Edit host); each session is
+        authorized by you the first time an assistant uses it. No assistant ever sees your passwords.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={settings.ai_enabled} onChange={(e) => saveSettings({ ai_enabled: e.target.checked })} />
+        Allow AI assistants to connect
+      </label>
+      {status && (
+        <small className={status.error ? "hint error" : "hint"}>
+          {status.error
+            ? `Not listening: ${status.error}`
+            : status.listening
+              ? "Listening (only for your user on this computer, and only for the assistants registered below)."
+              : "Off: nothing listens."}
+        </small>
+      )}
+      <label className="check">
+        <input type="checkbox" checked={settings.ai_revoke_on_lock} onChange={(e) => saveSettings({ ai_revoke_on_lock: e.target.checked })} />
+        Withdraw every authorization given to AI assistants when Cernux locks
+      </label>
+      <h3>Registered assistants</h3>
+      {clients.length === 0 && <p className="small muted">None yet: add the assistant you use below, then set it up.</p>}
+      {clients.length > 0 && (
+        <table className="small ai-clients">
+          <tbody>
+            {clients.map((c) => (
+              <AiClientRow key={c.id} c={c} open={open === c.id} onToggle={() => setOpen(open === c.id ? null : c.id)} reload={props.reload} toast={props.toast} />
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="row">
+        <select aria-label="Which assistant" value={kind} onChange={(e) => setKind(e.target.value as AiKind)}>
+          {AI_KINDS.map((k) => (
+            <option key={k.value} value={k.value}>
+              {k.label}
+            </option>
+          ))}
+        </select>
+        <input aria-label="Its name in Cernux" placeholder={aiKindLabel(kind)} maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
+        <button onClick={add}>Add</button>
+      </div>
+      <small className="hint">The name is shown in Cernux's bars and on the assistant's terminal tab ("web01 · Claude Code").</small>
+      <h3>Your responsibility</h3>
+      <ul className="small ai-resp">
+        <li>
+          Read every command before you approve it: an approved command runs with your account on that server (as root in a root session) and can
+          send data anywhere the server can reach.
+        </li>
+        <li>“Run without asking” lets that assistant run any command on that host for the whole session: keep it for hosts where that is acceptable.</li>
+        <li>
+          Do not let an assistant click Cernux for you (computer use, or commands on this computer): the approvals only protect you if you give them.
+        </li>
+        <li>
+          What an assistant reads goes to its model's provider (or stays on this computer with a local model); the output of servers can try to
+          mislead it. Keep each assistant's key private: a program that has it, running as your user on this computer, can connect as that
+          assistant (it still needs your consent for each session).
+        </li>
+      </ul>
+    </div>
+  );
+}
+
+function AiClientRow(props: { c: AiClientView; open: boolean; onToggle: () => void; reload: () => void; toast: ToastFn }) {
+  const c = props.c;
+  const fail = (e: unknown) => props.toast("error", errorMessage(e));
+  const done = () => props.reload();
+  // A new key: the setup shown is read again.
+  const [gen, setGen] = useState(0);
+  return (
+    <>
+      <tr>
+        <td>
+          <b>{c.name}</b>
+          <div className="muted">{aiKindLabel(c.kind)}</div>
+        </td>
+        <td>
+          <label className="check">
+            <input type="checkbox" checked={c.enabled} onChange={(e) => api.aiClientUpdate(c.id, { enabled: e.target.checked }).then(done).catch(fail)} />
+            On
+          </label>
+        </td>
+        <td className="ai-actions">
+          <button onClick={props.onToggle} aria-expanded={props.open}>
+            {props.open ? "Hide setup" : "Set up…"}
+          </button>
+          <button
+            onClick={async () => {
+              const n = await askText("Name in Cernux", c.name);
+              if (n !== null && n.trim() && n.trim() !== c.name) api.aiClientUpdate(c.id, { name: n.trim() }).then(done).catch(fail);
+            }}
+          >
+            Rename
+          </button>
+          <button
+            title="The current key stops working: set the assistant up again with the new one"
+            onClick={async () => {
+              if (!(await ask(`Make a new key for ${c.name}? The current one stops working at once: set ${c.name} up again.`, { ok: "New key" }))) return;
+              api
+                .aiClientNewKey(c.id)
+                .then(() => {
+                  setGen((g) => g + 1);
+                  done();
+                })
+                .catch(fail);
+            }}
+          >
+            New key
+          </button>
+          <button
+            className="danger"
+            onClick={async () => {
+              if (!(await ask(`Remove ${c.name}? Its key stops working and its settings on every host are deleted.`, { ok: "Remove", danger: true }))) return;
+              api.aiClientRemove(c.id).then(done).catch(fail);
+            }}
+          >
+            Remove
+          </button>
+        </td>
+      </tr>
+      {props.open && (
+        <tr>
+          <td colSpan={3}>
+            <AiSetupPanel key={gen} c={c} toast={props.toast} />
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+function AiSetupPanel(props: { c: AiClientView; toast: ToastFn }) {
+  const c = props.c;
+  const [view, setView] = useState<AiSetupView | null>(null);
+  useEffect(() => {
+    api
+      .aiClientSetup(c.id)
+      .then(setView)
       .catch((e) => props.toast("error", errorMessage(e)));
+    // A new key or a rename changes the instructions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [c.id, c.has_key, c.name]);
   const copy = (text: string) =>
     writeText(text)
       .then(() => props.toast("ok", "Copied."))
@@ -990,74 +1149,35 @@ function ClaudeTab(props: { state: StateView; reload: () => void; toast: ToastFn
     const path = await save({ defaultPath: "cernux.mcpb", filters: [{ name: "Claude Desktop extension", extensions: ["mcpb"] }] });
     if (!path) return;
     api
-      .claudeBundleSave(path.endsWith(".mcpb") ? path : path + ".mcpb")
-      .then(() => props.toast("ok", "Saved: open it with Claude Desktop to install it."))
+      .aiBundleSave(c.id, path.endsWith(".mcpb") ? path : path + ".mcpb")
+      .then(() => props.toast("ok", "Saved: open it with Claude Desktop to install it, then delete the file (it contains the key)."))
       .catch((e) => props.toast("error", errorMessage(e)));
   };
+  if (!view) return <p className="small muted">Loading…</p>;
+  if (view.no_program) return <p className="small muted">The path of this program could not be found: this assistant cannot be set up from here.</p>;
+  if (!view.setup) return <p className="small warn-text">This assistant has no key (a backup restored without credentials): make a new key, then set it up.</p>;
   return (
-    <div className="settings-tab claude-tab">
-      <p className="small">
-        Claude (Claude Code or Claude Desktop, on this computer) can use your SSH sessions through Cernux: it runs commands in its own “Claude” tab
-        on the same connection and, only if you allow it, reads or types in your tab. Each session is authorized by you the first time Claude
-        uses it; Claude never sees your passwords.
-      </p>
-      <label className="check">
-        <input type="checkbox" checked={enabled} onChange={(e) => saveSettings(e.target.checked, revoke)} />
-        Allow Claude to connect
-      </label>
-      {setup && (
-        <small className={setup.error ? "hint error" : "hint"}>
-          {setup.error
-            ? `Not listening: ${setup.error}`
-            : setup.listening
-              ? "Listening (only for your user on this computer)."
-              : "Off: nothing listens."}
-        </small>
+    <div className="ai-setup">
+      {view.setup.steps.map((st, i) => (
+        <div key={i} className="ai-step">
+          <span className="small">{st.text}</span>
+          {st.code && (
+            <div className="row">
+              <pre className="ai-snippet">{st.code}</pre>
+              <button onClick={() => copy(st.code!)}>Copy</button>
+            </div>
+          )}
+        </div>
+      ))}
+      {view.setup.bundle && (
+        <div className="row">
+          <button onClick={saveBundle}>Save the extension (.mcpb)…</button>
+        </div>
       )}
-      <label className="check">
-        <input type="checkbox" checked={revoke} onChange={(e) => saveSettings(enabled, e.target.checked)} />
-        Withdraw every authorization given to Claude when Cernux locks
-      </label>
-      <h3>Set up Claude</h3>
-      {setup?.claude_code ? (
-        <>
-          <p className="small">Claude Code: run this once in a terminal.</p>
-          <div className="row">
-            <code className="claude-snippet">{setup.claude_code}</code>
-            <button onClick={() => copy(setup.claude_code!)}>Copy</button>
-          </div>
-          <p className="small">
-            Claude Desktop: save the extension and open it with Claude Desktop (Settings &gt; Extensions), or add this to its configuration file
-            (claude_desktop_config.json).
-          </p>
-          <div className="row">
-            <button onClick={saveBundle}>Save the extension (.mcpb)…</button>
-            <button onClick={() => copy(setup.desktop_json!)}>Copy the configuration</button>
-          </div>
-          <pre className="claude-snippet">{setup.desktop_json}</pre>
-          <small className="hint">
-            These point to this copy of Cernux ({setup.exe}): set Claude up again if you move it. Cernux must be open and unlocked for Claude to
-            use it.
-          </small>
-        </>
-      ) : (
-        <p className="small muted">The path of this program could not be found: Claude cannot be set up from here.</p>
-      )}
-      <h3>Your responsibility</h3>
-      <ul className="small claude-resp">
-        <li>
-          Read every command before you approve it: an approved command runs with your account on that server (as root in a root session) and can
-          send data anywhere the server can reach.
-        </li>
-        <li>“Run without asking” lets Claude run any command on that host for the whole session: keep it for hosts where that is acceptable.</li>
-        <li>
-          Do not let Claude click Cernux for you (computer use, or commands on this computer): the approvals only protect you if you give them.
-        </li>
-        <li>
-          What Claude reads goes to Claude (Anthropic); the output of servers can try to mislead it. Any program running as your user on this computer
-          could also use this connection.
-        </li>
-      </ul>
+      <small className="hint">
+        This contains {c.name}'s key: keep it private. It points to this copy of Cernux ({view.setup.exe}): set the assistant up again if you
+        move it. Cernux must be open and unlocked for the assistant to use it.
+      </small>
     </div>
   );
 }

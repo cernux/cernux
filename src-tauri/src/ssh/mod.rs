@@ -47,8 +47,8 @@ pub enum TermEvent {
     Locked,
     /// "Become root" bar above the terminal (None: no bar).
     Sudo { ui: Option<SudoUi> },
-    /// Claude's consent or approval bar above the terminal (None: no bar), D43.
-    Claude { ui: Option<crate::claude::ClaudeUi> },
+    /// An AI assistant's consent or approval bar above the terminal (None: no bar), D43.
+    Ai { ui: Option<crate::ai::AiUi> },
 }
 
 /// What the "Become root" bar shows (D42).
@@ -78,8 +78,8 @@ pub struct SessionInfo {
     pub window: Option<String>,
     pub summary: ConnSummary,
     pub subject: String,
-    /// Claude terminal (D43): the user session whose connection it uses.
-    pub claude_of: Option<String>,
+    /// AI assistant's terminal (D43): the user session whose connection it uses.
+    pub ai_of: Option<String>,
 }
 
 /// What was used to open the session (shown in the UI). Never contains secrets.
@@ -222,19 +222,19 @@ struct Shared {
     /// Entry the user typed into the pending one-time sudo prompt (offered for remembering
     /// once the root shell opens).
     sudo_typed: Option<TypedEntry>,
-    /// Bytes ever added to the scrollback (positions for Claude's reads, D43).
+    /// Bytes ever added to the scrollback (positions for AI assistants' reads, D43).
     total: u64,
     /// A full-screen program (alternate screen: vim, less, top) is shown.
     alt_screen: bool,
     alt_tail: Vec<u8>,
-    /// Claude is typing in this terminal: the user's keys are held back (Ctrl+C goes through and
+    /// An AI assistant is typing in this terminal: the user's keys are held back (Ctrl+C goes through and
     /// ends it), D43.
     input_hold: bool,
-    /// The user typed on the command line since the last Enter / Ctrl+C / Ctrl+U (Claude never
+    /// The user typed on the command line since the last Enter / Ctrl+C / Ctrl+U (an assistant never
     /// types after the user's own text), D43.
     line_dirty: bool,
-    /// Claude's consent or approval bar (D43).
-    claude_ui: Option<crate::claude::ClaudeUi>,
+    /// An AI assistant's consent or approval bar (D43).
+    ai_ui: Option<crate::ai::AiUi>,
 }
 
 /// The last non-blank line of `out` contains `marker`.
@@ -280,7 +280,7 @@ impl Shared {
             alt_tail: Vec::new(),
             input_hold: false,
             line_dirty: false,
-            claude_ui: None,
+            ai_ui: None,
         }
     }
 
@@ -358,9 +358,9 @@ pub struct Session {
     pub title: String,
     pub meta: SessionMeta,
     writer: AsyncMutex<ChannelWriteHalf<Msg>>,
-    /// The connection (None for a Claude terminal, which uses its parent's).
+    /// The connection (None for an AI assistant's terminal, which uses its parent's).
     handle: AsyncMutex<Option<Handle<connect::ClientHandler>>>,
-    /// Claude terminal (D43): the user session whose connection this channel belongs to.
+    /// AI assistant's terminal (D43): the user session whose connection this channel belongs to.
     pub parent: Option<Arc<Session>>,
     shared: std::sync::Mutex<Shared>,
     /// Woken when the view acknowledges output (flow control).
@@ -400,7 +400,7 @@ impl Session {
     /// Append to scrollback and forward to the attached view.
     fn display(sh: &mut Shared, data: &[u8], unlocked: bool) {
         sh.total += data.len() as u64;
-        crate::claude::screen::track_alt_screen(&mut sh.alt_tail, data, &mut sh.alt_screen);
+        crate::ai::screen::track_alt_screen(&mut sh.alt_tail, data, &mut sh.alt_screen);
         sh.scrollback.extend(data.iter().copied());
         let excess = sh.scrollback.len().saturating_sub(SCROLLBACK_BYTES);
         if excess > 0 {
@@ -484,7 +484,7 @@ impl Session {
         sh.sudo_ui = None;
         sh.sudo_typed = None;
         sh.input_hold = false;
-        sh.claude_ui = None;
+        sh.ai_ui = None;
         if let Some((ch, _)) = &sh.attached {
             let _ = ch.send(TermEvent::Closed { reason });
         }
@@ -555,7 +555,7 @@ impl Session {
         sh.hold.is_some() || sh.sudo_input.is_some()
     }
 
-    /// Hold the user's keys back while Claude types (Ctrl+C goes through and ends it).
+    /// Hold the user's keys back while an AI assistant types (Ctrl+C goes through and ends it).
     pub fn set_input_hold(&self, on: bool) {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).input_hold = on;
     }
@@ -572,23 +572,23 @@ impl Session {
     /// Keys the user sent to the server (after the input gates).
     pub fn note_user_input(&self, data: &[u8]) {
         let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        sh.line_dirty = crate::claude::screen::line_dirty_after(sh.line_dirty, data);
+        sh.line_dirty = crate::ai::screen::line_dirty_after(sh.line_dirty, data);
     }
 
-    /// Show, change or remove Claude's bar (sent to the attached view).
-    pub fn set_claude_ui(&self, ui: Option<crate::claude::ClaudeUi>) {
+    /// Show, change or remove an AI assistant's bar (sent to the attached view).
+    pub fn set_ai_ui(&self, ui: Option<crate::ai::AiUi>) {
         let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        if sh.claude_ui == ui {
+        if sh.ai_ui == ui {
             return;
         }
-        sh.claude_ui = ui.clone();
+        sh.ai_ui = ui.clone();
         if let Some((ch, _)) = &sh.attached {
-            let _ = ch.send(TermEvent::Claude { ui });
+            let _ = ch.send(TermEvent::Ai { ui });
         }
     }
 
-    pub fn claude_ui(&self) -> Option<crate::claude::ClaudeUi> {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).claude_ui.clone()
+    pub fn ai_ui(&self) -> Option<crate::ai::AiUi> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).ai_ui.clone()
     }
 
     /// Wait until the shell is ready: no output for `quiet` and an unfinished last line (its
@@ -753,7 +753,7 @@ impl Session {
             window: sh.attached.as_ref().map(|(_, w)| w.clone()),
             summary: sh.summary.clone(),
             subject: self.meta.subject.clone(),
-            claude_of: self.parent.as_ref().map(|p| p.id.clone()),
+            ai_of: self.parent.as_ref().map(|p| p.id.clone()),
         }
     }
 
@@ -761,7 +761,7 @@ impl Session {
     /// that stopped reading) and never longer than a few seconds.
     async fn disconnect(&self) {
         if self.parent.is_some() {
-            // A Claude terminal closes its channel only (the connection is its parent's).
+            // An AI assistant's terminal closes its channel only (the connection is its parent's).
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, async { self.writer.lock().await.close().await }).await;
             self.mark_closed("Closed.".into());
             return;
@@ -806,7 +806,7 @@ impl SessionManager {
         self.insert(title, summary, meta, Some(handle), None, read, write)
     }
 
-    /// Register a Claude terminal: a shell channel on `parent`'s connection (D43).
+    /// Register an AI assistant's terminal: a shell channel on `parent`'s connection (D43).
     pub fn register_child(&self, parent: Arc<Session>, title: String, read: ChannelReadHalf, write: ChannelWriteHalf<Msg>) -> Arc<Session> {
         let mut summary = parent.summary();
         summary.elevated = false;
@@ -816,7 +816,7 @@ impl SessionManager {
         self.insert(title, summary, meta, None, Some(parent), read, write)
     }
 
-    /// Claude terminals using `id`'s connection.
+    /// AI assistants' terminals using `id`'s connection.
     pub fn children_of(&self, id: &str) -> Vec<Arc<Session>> {
         self.map().values().filter(|s| s.parent.as_ref().is_some_and(|p| p.id == id)).cloned().collect()
     }
@@ -895,8 +895,8 @@ impl SessionManager {
         if let Some(ui) = &sh.sudo_ui {
             let _ = ch.send(TermEvent::Sudo { ui: Some(ui.clone()) });
         }
-        if let Some(ui) = &sh.claude_ui {
-            let _ = ch.send(TermEvent::Claude { ui: Some(ui.clone()) });
+        if let Some(ui) = &sh.ai_ui {
+            let _ = ch.send(TermEvent::Ai { ui: Some(ui.clone()) });
         }
         sh.attached = Some((ch, window));
         Ok(())
@@ -917,7 +917,7 @@ impl SessionManager {
         }
     }
 
-    /// Every session (Claude's tools pick theirs, D43).
+    /// Every session (the AI assistants' tools pick theirs, D43).
     pub fn all(&self) -> Vec<Arc<Session>> {
         self.map().values().cloned().collect()
     }
@@ -935,7 +935,7 @@ impl SessionManager {
     }
 
     pub async fn close(&self, id: &str) -> AppResult<()> {
-        // Its Claude terminals end with the connection.
+        // Its AI assistants' terminals end with the connection.
         let children: Vec<String> = self.children_of(id).iter().map(|c| c.id.clone()).collect();
         let s = self.map().remove(id);
         if let Some(s) = s {
@@ -967,7 +967,7 @@ impl SessionManager {
             }
             sh.sudo_input = None;
             sh.input_hold = false;
-            sh.claude_ui = None;
+            sh.ai_ui = None;
             // An interrupted sudo flow must not keep output hidden (goes to scrollback).
             if let Some(held) = sh.hold.take() {
                 Session::display(&mut sh, &held, false);
@@ -1144,7 +1144,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_input_hold_lets_ctrl_c_through() {
+    fn ai_input_hold_lets_ctrl_c_through() {
         let mut sh = test_shared();
         sh.input_hold = true;
         assert!(matches!(sh.filter_input(b"typed"), InputGate::Dropped));

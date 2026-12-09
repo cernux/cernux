@@ -71,8 +71,8 @@ pub struct AppState {
     pub app: OnceLock<AppHandle>,
     /// The data was copied from SSH Client's folder at this start (legacy.rs, D35).
     pub legacy_imported: AtomicBool,
-    /// Claude's access to the sessions (D43).
-    pub claude: crate::claude::ClaudeHub,
+    /// AI assistants' access to the sessions (D43).
+    pub ai: crate::ai::AiHub,
 }
 
 /// A typed password the user may choose to save (D34).
@@ -127,7 +127,7 @@ impl AppState {
             save_scheduled: AtomicBool::new(false),
             app: OnceLock::new(),
             legacy_imported: AtomicBool::new(false),
-            claude: crate::claude::ClaudeHub::default(),
+            ai: crate::ai::AiHub::default(),
         }
     }
 
@@ -332,11 +332,11 @@ impl AppState {
             map.insert(p.id.clone(), providers::build(p, u.state.provider_secrets.get(&p.id), &rt));
         }
         *self.providers.write().await = map;
-        let claude = u.state.settings.claude_enabled;
+        let ai = u.state.settings.ai_enabled;
         *self.vault.lock().await = Some(u);
         self.unlocked.store(true, Ordering::SeqCst);
         self.touch();
-        self.claude.apply_settings(claude);
+        self.ai.apply_settings(ai);
     }
 
     pub async fn create(&self, password: String) -> AppResult<()> {
@@ -432,7 +432,7 @@ impl AppState {
             }
             self.dirty.store(false, Ordering::SeqCst);
             self.auto_lock_minutes.store(u.state.settings.auto_lock_minutes, Ordering::SeqCst);
-            self.claude.apply_settings(u.state.settings.claude_enabled);
+            self.ai.apply_settings(u.state.settings.ai_enabled);
             u.state.providers.iter().map(|p| p.id.clone()).collect()
         };
         // Rebuild every password-manager connector (old ones are locked first).
@@ -466,13 +466,13 @@ impl AppState {
                 }
             }
             let d = g.as_ref().map(|u| u.state.settings.disconnect_on_lock).unwrap_or(true);
-            let r = g.as_ref().map(|u| u.state.settings.claude_revoke_on_lock).unwrap_or(true);
+            let r = g.as_ref().map(|u| u.state.settings.ai_revoke_on_lock).unwrap_or(true);
             *g = None; // drops DEK/state key (zeroized)
             (d, r)
         };
-        let (disconnect, revoke_claude) = disconnect;
-        // Claude: pending requests end now; its authorizations too (setting, D43).
-        self.claude.on_lock(revoke_claude);
+        let (disconnect, revoke_ai) = disconnect;
+        // AI assistants: pending requests end now; their authorizations too (setting, D43).
+        self.ai.on_lock(revoke_ai);
         // Password managers: closed at once (a provider refuses any further work even if its
         // lock below times out behind a slow CLI call), then locked in parallel.
         let provs: Vec<_> = self.providers.write().await.drain().map(|(_, p)| p).collect();
@@ -736,7 +736,7 @@ mod tests {
             list_id: None,
             has_saved_password: false,
             save_offer_declined: false,
-            claude: Default::default(),
+            ai: Default::default(),
         };
         let mut cur = State::new_default();
         cur.providers.push(bw("https://new.example"));

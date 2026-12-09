@@ -7,7 +7,7 @@ mod arrange;
 mod brand;
 #[cfg(test)]
 mod brand_assets;
-mod claude;
+mod ai;
 mod commands;
 mod discovery;
 mod error;
@@ -99,9 +99,9 @@ fn harden_process() {
     }
 }
 
-/// `cernux mcp`: the MCP server Claude starts (D43). Returns the exit code.
+/// `cernux mcp`: the MCP server an AI assistant starts (D43). Returns the exit code.
 pub fn mcp_main() -> i32 {
-    claude::bridge::run()
+    ai::bridge::run()
 }
 
 pub fn run() {
@@ -126,7 +126,7 @@ pub fn run() {
             let imported = legacy::import(&dir);
             app.manage(brand::Brand::load(&dir));
             let st = Arc::new(state::AppState::new(dir));
-            st.claude.init(Arc::downgrade(&st));
+            st.ai.init(Arc::downgrade(&st));
             st.legacy_imported.store(imported, Ordering::SeqCst);
             // Crash recovery: remove CLI runtime data left by a previous run.
             providers::bitwarden::cleanup_runtime(&st.runtime_dir());
@@ -267,13 +267,18 @@ pub fn run() {
             commands::session_password_candidates,
             commands::session_send_password,
             commands::session_sudo_answer,
-            commands::claude_status,
-            commands::claude_consent,
-            commands::claude_approve,
-            commands::claude_stop,
-            commands::claude_revoke,
-            commands::claude_setup,
-            commands::claude_bundle_save,
+            commands::ai_status,
+            commands::ai_consent,
+            commands::ai_approve,
+            commands::ai_stop,
+            commands::ai_revoke,
+            commands::ai_listening,
+            commands::ai_client_add,
+            commands::ai_client_update,
+            commands::ai_client_new_key,
+            commands::ai_client_remove,
+            commands::ai_client_setup,
+            commands::ai_bundle_save,
             commands::sftp_from_session,
             commands::sftp_open_window,
             commands::sftp_window_info,

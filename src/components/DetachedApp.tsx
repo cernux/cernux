@@ -5,7 +5,7 @@ import { api, errorMessage } from "../api";
 import { useActivityPing } from "../activity";
 import TerminalView from "./LazyTerminal";
 import { IconFolder, IconReattach } from "./icons";
-import { ClaudeTabButtons, useClaudeStatus } from "./Claude";
+import { AiTabButtons, useAiStatus } from "./Ai";
 
 /**
  * A detached terminal window showing one backend session. No toolbar, small floating buttons:
@@ -27,8 +27,8 @@ export default function DetachedApp() {
   const [titleDrag, setTitleDrag] = useState(true);
   const [err2, setErr2] = useState<string | null>(null);
   useActivityPing();
-  // Claude's state of this window's session (D43).
-  const claude = useClaudeStatus();
+  // The AI assistants' state of this window's session (D43).
+  const aiStatus = useAiStatus();
 
   useEffect(() => {
     api
@@ -129,7 +129,7 @@ export default function DetachedApp() {
         >
           <IconFolder />
         </button>
-        <ClaudeTabButtons status={claude[sid]} sessionId={sid} onError={setErr2} buttonClass="reattach claude-btn" />
+        <AiTabButtons status={aiStatus[sid]} sessionId={sid} onError={setErr2} buttonClass="reattach ai-btn" />
         {!windowMode && !titleDrag && (
         <button
           className={drag ? "reattach dragging" : "reattach"}

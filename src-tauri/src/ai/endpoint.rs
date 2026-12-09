@@ -1,9 +1,9 @@
 //! The local endpoint between `cernux mcp` and the running app (D43).
 //!
-//! * Unix: a socket `claude.sock` in the app's private data folder (mode 0700), itself 0600; both
+//! * Unix: a socket `mcp.sock` in the app's private data folder (mode 0700), itself 0600; both
 //!   sides check that the other process runs as the same user (peer credentials), and the bridge
 //!   that the socket file belongs to this user.
-//! * Windows: the named pipe `\\.\pipe\cernux-claude-<user SID>`, created with a DACL that gives
+//! * Windows: the named pipe `\\.\pipe\cernux-mcp-<user SID>`, created with a DACL that gives
 //!   access to this user only (the default one lets everybody read), as the first instance (a
 //!   name taken by another process is never shared), remote clients refused; both sides check
 //!   that the other process runs as this user.
@@ -71,7 +71,7 @@ mod imp {
         if let Some(p) = std::env::var_os("CERNUX_MCP_SOCKET") {
             return Some(PathBuf::from(p));
         }
-        dirs::data_dir().map(|d| d.join(IDENTIFIER).join("claude.sock"))
+        dirs::data_dir().map(|d| d.join(IDENTIFIER).join("mcp.sock"))
     }
 
     pub struct Listener {
@@ -81,11 +81,11 @@ mod imp {
 
     impl Listener {
         pub fn bind(data_dir: &Path) -> io::Result<Self> {
-            let path = data_dir.join("claude.sock");
+            let path = data_dir.join("mcp.sock");
             if std::fs::symlink_metadata(&path).is_ok() {
                 // Someone answers there: another Cernux (never taken over).
                 if std::os::unix::net::UnixStream::connect(&path).is_ok() {
-                    return Err(io::Error::new(io::ErrorKind::AddrInUse, "another program is already listening for Claude"));
+                    return Err(io::Error::new(io::ErrorKind::AddrInUse, "another program is already listening for AI assistants"));
                 }
                 std::fs::remove_file(&path)?;
             }
@@ -136,7 +136,7 @@ mod imp {
 
     fn pipe_name() -> io::Result<String> {
         let sid = crate::winsec::current_user_sid().ok_or_else(|| io::Error::other("cannot read the user's SID"))?;
-        Ok(format!(r"\\.\pipe\cernux-claude-{sid}"))
+        Ok(format!(r"\\.\pipe\cernux-mcp-{sid}"))
     }
 
     pub struct Listener {
@@ -159,7 +159,7 @@ mod imp {
             let sa = crate::winsec::UserOnly::new(&sid).ok_or_else(|| io::Error::other("cannot build the pipe's security descriptor"))?;
             let next = create(&name, &sa, true).map_err(|e| {
                 if e.kind() == io::ErrorKind::PermissionDenied {
-                    io::Error::new(io::ErrorKind::AddrInUse, "another program is already listening for Claude")
+                    io::Error::new(io::ErrorKind::AddrInUse, "another program is already listening for AI assistants")
                 } else {
                     e
                 }
@@ -232,7 +232,7 @@ mod tests {
         let _env = ENV_LOCK.lock().await;
         let d = tempfile::tempdir().unwrap();
         let mut l = Listener::bind(d.path()).unwrap();
-        let path = d.path().join("claude.sock");
+        let path = d.path().join("mcp.sock");
         let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions());
         assert_eq!(mode & 0o777, 0o600);
         std::env::set_var("CERNUX_MCP_SOCKET", &path);

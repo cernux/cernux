@@ -57,7 +57,7 @@ async fn harness(addr: &str, port: u16, user: &str) -> H {
             login_key: None,
             entry_title: None,
             missing: false,
-            claude: Default::default(),
+            ai: Default::default(),
         });
         Ok(())
     })
@@ -950,7 +950,7 @@ async fn ssh_it_key_then_password_and_saved_password() {
                 list_id: None,
                 has_saved_password: false,
                 save_offer_declined: false,
-                claude: Default::default(),
+                ai: Default::default(),
             });
             s.profile_secrets.insert("p-dave".into(), crate::model::ProfileSecret { password: "dave-pass-123".into() });
             Ok(())
@@ -996,10 +996,10 @@ async fn ssh_it_key_then_password_and_saved_password() {
     h.app.sessions.close_all().await;
 }
 
-/// Claude's bar shown on `s` (waits for it), while the tool call `call` waits for the answer.
-async fn wait_claude_ui(s: &super::Session, call: &mut tokio::task::JoinHandle<(String, bool)>) -> crate::claude::ClaudeUi {
+/// An AI assistant's bar shown on `s` (waits for it), while the tool call `call` waits for the answer.
+async fn wait_ai_ui(s: &super::Session, call: &mut tokio::task::JoinHandle<(String, bool)>) -> crate::ai::AiUi {
     for _ in 0..300 {
-        if let Some(u) = s.claude_ui() {
+        if let Some(u) = s.ai_ui() {
             return u;
         }
         if call.is_finished() {
@@ -1007,23 +1007,35 @@ async fn wait_claude_ui(s: &super::Session, call: &mut tokio::task::JoinHandle<(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("no Claude bar on {}", s.title);
+    panic!("no bar on {}", s.title);
 }
 
-fn ui_id(u: &crate::claude::ClaudeUi) -> u64 {
+fn ui_id(u: &crate::ai::AiUi) -> u64 {
     match u {
-        crate::claude::ClaudeUi::Consent { id, .. } | crate::claude::ClaudeUi::Approval { id, .. } => *id,
+        crate::ai::AiUi::Consent { id, .. } | crate::ai::AiUi::Approval { id, .. } => *id,
     }
 }
 
-/// D43: Claude's tools on a real server: consent, the Claude terminal with exact output and exit
-/// statuses, long commands, Ctrl+C, the user's tab (always approved), approval refused,
-/// Forbidden hosts hidden, the Claude terminal closed with its session.
+/// The terminal of the assistant `name` on session `sid` (waits for it to open).
+async fn ai_terminal(h: &H, sid: &str, name: &str) -> std::sync::Arc<super::Session> {
+    for _ in 0..300 {
+        if let Some(t) = h.app.sessions.children_of(sid).into_iter().find(|t| t.title.ends_with(&format!("· {name}"))) {
+            return t;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no terminal for {name}");
+}
+
+/// D43: AI assistants' tools on a real server: consent, each assistant's own terminal with exact
+/// output and exit statuses, long commands, Ctrl+C, the user's tab (always approved), approval
+/// refused, settings and revocation per assistant, forbidden hosts hidden, a turned-off
+/// assistant refused, the terminals closed with their session.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
-async fn ssh_it_claude_tools() {
-    use crate::claude::{call_tool, ClaudeUi, ConsentAnswer};
-    use crate::model::{ClaudeAccess, ClaudeTab};
+async fn ssh_it_ai_tools() {
+    use crate::ai::{call_tool, AiUi, ConsentAnswer};
+    use crate::model::{AiAccess, AiClient, AiConfig, AiKind, AiTab};
     use serde_json::json;
     let Some((addr, port, _)) = env() else { return };
     let h = harness(&addr, port, "bob").await;
@@ -1031,32 +1043,43 @@ async fn ssh_it_claude_tools() {
     let sid = evs.iter().find(|e| e["type"] == "connected").expect("connected")["session_id"].as_str().unwrap().to_string();
     let user = h.app.sessions.get(&sid).unwrap();
     user.wait_prompt(Duration::from_millis(400), Duration::from_secs(10)).await;
-    h.app.claude.apply_settings(true);
-    h.app.claude.register_client(7, "test-client 1.0".into());
+    h.app.ai.apply_settings(true);
+    h.app
+        .mutate(|s| {
+            s.ai_clients.push(AiClient { id: "ai-a".into(), name: "Claude Code".into(), kind: AiKind::ClaudeCode, enabled: true });
+            s.ai_clients.push(AiClient { id: "ai-b".into(), name: "Cursor".into(), kind: AiKind::Cursor, enabled: true });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.app.ai.register_client(7, "ai-a", "Claude Code", "test-client 1.0");
+    h.app.ai.register_client(8, "ai-b", "Cursor", "cursor 9");
     let short: String = sid.chars().take(8).collect();
-    let call = |name: &'static str, args: Value| {
+    let call_as = |client: u64, name: &'static str, args: Value| {
         let app = h.app.clone();
-        tokio::spawn(async move { call_tool(&app, 7, name, args).await })
+        tokio::spawn(async move { call_tool(&app, client, name, args).await })
     };
+    let call = |name: &'static str, args: Value| call_as(7, name, args);
+    let call_b = |name: &'static str, args: Value| call_as(8, name, args);
 
     // Before consent: only the tab's name.
     let (t, err) = call("list_sessions", json!({})).await.unwrap();
     assert!(!err && t.contains(&short) && t.contains("not authorized yet"), "{t}");
 
-    // First command: the consent bar in the user's tab; allowed freely, the user's tab readable/writable.
+    // First command: the consent bar in the user's tab, with the registered name and what the
+    // program says it is; allowed freely, the user's tab readable/writable.
     let mut first = call("run_command", json!({"session": short, "command": "echo hi; false", "reason": "test"}));
-    let u = wait_claude_ui(&user, &mut first).await;
-    assert!(matches!(&u, ClaudeUi::Consent { client, .. } if client == "test-client 1.0"), "{u:?}");
-    let early = h.app.claude.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: ClaudeAccess::Free, tab: ClaudeTab::ReadWrite, never: false });
+    let u = wait_ai_ui(&user, &mut first).await;
+    assert!(matches!(&u, AiUi::Consent { ai, client, .. } if ai == "Claude Code" && client == "test-client 1.0"), "{u:?}");
+    let early = h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: AiAccess::Free, tab: AiTab::ReadWrite, never: false });
     assert!(early.is_err(), "a click in the bar's first second is refused");
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let saved = h.app.claude.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: ClaudeAccess::Free, tab: ClaudeTab::ReadWrite, never: false }).unwrap();
-    assert_eq!(saved.map(|c| c.access), Some(ClaudeAccess::Free));
+    let saved = h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: AiAccess::Free, tab: AiTab::ReadWrite, never: false }).unwrap();
+    assert_eq!(saved, Some(("ai-a".to_string(), AiConfig { access: AiAccess::Free, tab: AiTab::ReadWrite })));
     let (t, err) = first.await.unwrap();
     assert!(!err && t.contains("exit status 1") && t.contains("\nhi\n"), "{t}");
-    assert!(!t.contains("__claude") && !t.contains("5379"), "only the command's own output: {t}");
-    let term = h.app.sessions.children_of(&sid).pop().expect("Claude terminal");
-    assert!(term.title.ends_with("· Claude"));
+    assert!(!t.contains("__cernux") && !t.contains("5379"), "only the command's own output: {t}");
+    let term = ai_terminal(&h, &sid, "Claude Code").await;
 
     // Multi-line, quotes, state kept between commands (cd).
     let (t, _) = call("run_command", json!({"session": short, "command": "cd /tmp\nfor i in 1 2; do\n  echo \"n$i 'q'\"\ndone", "reason": "t"})).await.unwrap();
@@ -1078,48 +1101,93 @@ async fn ssh_it_claude_tools() {
     let (t, _) = call("interrupt", json!({"session": short})).await.unwrap();
     assert!(t.contains("ended") || t.contains("exit status"), "{t}");
     let (t, _) = call("read_screen", json!({"session": short, "lines": 30})).await.unwrap();
-    assert!(t.contains("late") && t.contains("untrusted"), "{t}");
+    assert!(t.contains("late") && t.contains("untrusted") && t.contains("# claude-code"), "{t}");
 
     // The user's tab: typed after the approval (always asked), marked in the history.
-    let mut typed = call("run_in_user_tab", json!({"session": short, "command": "echo FROM_CLAUDE", "reason": "t"}));
-    let u = wait_claude_ui(&user, &mut typed).await;
-    assert!(matches!(&u, ClaudeUi::Approval { text, line: Some(_), .. } if text == "echo FROM_CLAUDE"), "{u:?}");
+    let mut typed = call("run_in_user_tab", json!({"session": short, "command": "echo FROM_AI", "reason": "t"}));
+    let u = wait_ai_ui(&user, &mut typed).await;
+    assert!(matches!(&u, AiUi::Approval { ai, text, line: Some(_), .. } if text == "echo FROM_AI" && ai == "Claude Code"), "{u:?}");
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    h.app.claude.answer_approval(&sid, ui_id(&u), true).unwrap();
+    h.app.ai.answer_approval(&sid, ui_id(&u), true).unwrap();
     let (t, err) = typed.await.unwrap();
-    assert!(!err && t.contains(": claude; echo FROM_CLAUDE") && t.contains("prompt is back"), "{t}");
+    assert!(!err && t.contains(": claude-code; echo FROM_AI") && t.contains("prompt is back"), "{t}");
     assert!(!user.input_held(), "the user's keys come back");
     let (t, _) = call("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
-    assert!(t.contains("FROM_CLAUDE"), "{t}");
+    assert!(t.contains("FROM_AI"), "{t}");
     // Never after the user's own text on the line.
     user.note_user_input(b"ls -");
     let (t, err) = call("run_in_user_tab", json!({"session": short, "command": "id", "reason": "t"})).await.unwrap();
     assert!(err && t.contains("typed text"), "{t}");
     user.note_user_input(b"\x15");
 
-    // Revoked: asked again; now each command approved, and the user refuses.
-    h.app.claude.revoke(&h.app, &sid);
-    let mut run = call("run_command", json!({"session": short, "command": "touch /tmp/never", "reason": "t"}));
-    let u = wait_claude_ui(&user, &mut run).await;
+    // A second assistant: asked on its own, its own terminal, each command approved there.
+    let (t, _) = call_b("list_sessions", json!({})).await.unwrap();
+    assert!(t.contains("not authorized yet"), "authorizations are per assistant: {t}");
+    let mut b1 = call_b("run_command", json!({"session": short, "command": "echo fromB", "reason": "t"}));
+    let u = wait_ai_ui(&user, &mut b1).await;
+    assert!(matches!(&u, AiUi::Consent { ai, .. } if ai == "Cursor"), "{u:?}");
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    h.app.claude.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: ClaudeAccess::Approve, tab: ClaudeTab::None, never: false }).unwrap();
-    let a = wait_claude_ui(&term, &mut run).await;
-    assert!(matches!(&a, ClaudeUi::Approval { text, root: false, .. } if text == "touch /tmp/never"), "{a:?}");
-    h.app.claude.answer_approval(&term.id, ui_id(&a), false).unwrap();
+    h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: AiAccess::Approve, tab: AiTab::None, never: false }).unwrap();
+    let term_b = ai_terminal(&h, &sid, "Cursor").await;
+    assert_ne!(term_b.id, term.id);
+    let a = wait_ai_ui(&term_b, &mut b1).await;
+    assert!(matches!(&a, AiUi::Approval { ai, text, .. } if ai == "Cursor" && text == "echo fromB"), "{a:?}");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    h.app.ai.answer_approval(&term_b.id, ui_id(&a), true).unwrap();
+    let (t, err) = b1.await.unwrap();
+    assert!(!err && t.contains("exit status 0") && t.contains("fromB"), "{t}");
+    let (t, err) = call_b("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
+    assert!(err && t.contains("did not allow"), "{t}");
+    // Revoked from its terminal's tab: only that assistant.
+    h.app.ai.revoke(&h.app, &term_b.id);
+    let (t, _) = call_b("list_sessions", json!({})).await.unwrap();
+    assert!(t.contains("not authorized yet"), "{t}");
+    let (t, _) = call("list_sessions", json!({})).await.unwrap();
+    assert!(t.contains("your own terminal"), "the other assistant keeps its access: {t}");
+    // Forbidden for this host, for that assistant only.
+    h.app.mutate(|s| s.set_ai_config("h1", "ai-b", AiConfig { access: AiAccess::Forbidden, tab: AiTab::None })).await.unwrap();
+    let (t, _) = call_b("list_sessions", json!({})).await.unwrap();
+    assert!(!t.contains(&short), "{t}");
+    let (t, _) = call("list_sessions", json!({})).await.unwrap();
+    assert!(t.contains(&short), "{t}");
+    // Turned off: refused.
+    h.app.mutate(|s| Ok(s.ai_clients.iter_mut().find(|c| c.id == "ai-b").unwrap().enabled = false)).await.unwrap();
+    let (t, err) = call_b("list_sessions", json!({})).await.unwrap();
+    assert!(err && t.contains("turned off or removed"), "{t}");
+
+    // Revoked from the user's tab: asked again; now each command approved, and the user refuses.
+    h.app.ai.revoke(&h.app, &sid);
+    let mut run = call("run_command", json!({"session": short, "command": "touch /tmp/never", "reason": "t"}));
+    let u = wait_ai_ui(&user, &mut run).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: AiAccess::Approve, tab: AiTab::None, never: false }).unwrap();
+    let a = wait_ai_ui(&term, &mut run).await;
+    assert!(matches!(&a, AiUi::Approval { text, root: false, .. } if text == "touch /tmp/never"), "{a:?}");
+    h.app.ai.answer_approval(&term.id, ui_id(&a), false).unwrap();
     let (t, err) = run.await.unwrap();
     assert!(err && t.contains("did not approve"), "{t}");
     let (t, err) = call("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
     assert!(err && t.contains("did not allow"), "{t}");
 
-    // Forbidden for this host: invisible.
-    h.app.mutate(|s| Ok(s.claude_config_mut("h1")?.access = ClaudeAccess::Forbidden)).await.unwrap();
+    // "Never for this host": forbidden for that assistant, invisible to it.
+    h.app.ai.revoke(&h.app, &sid);
+    let (t, _) = call("list_sessions", json!({})).await.unwrap();
+    assert!(t.contains("not authorized yet"), "{t}");
+    let mut ask = call("request_access", json!({"session": short}));
+    let u = wait_ai_ui(&user, &mut ask).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let saved = h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: false, access: AiAccess::Approve, tab: AiTab::None, never: true }).unwrap();
+    assert_eq!(saved, Some(("ai-a".to_string(), AiConfig { access: AiAccess::Forbidden, tab: AiTab::None })));
+    let (t, err) = ask.await.unwrap();
+    assert!(err && t.contains("denied"), "{t}");
+    h.app.mutate(move |s| s.set_ai_config("h1", "ai-a", saved.unwrap().1)).await.unwrap();
     let (t, _) = call("list_sessions", json!({})).await.unwrap();
     assert!(!t.contains(&short), "{t}");
     let (t, err) = call("read_screen", json!({"session": short})).await.unwrap();
     assert!(err && t.contains("No such session"), "{t}");
 
-    // The Claude terminal ends with its session.
+    // The assistants' terminals end with their session.
     h.app.sessions.close(&sid).await.unwrap();
-    assert!(term.is_closed());
+    assert!(term.is_closed() && term_b.is_closed());
     h.app.sessions.close_all().await;
 }

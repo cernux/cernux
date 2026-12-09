@@ -7,6 +7,7 @@
 //!   terminal commands for the session they display, SFTP windows only their SFTP session.
 //! * Responses never contain secrets: provider auth material is reduced to booleans.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -239,6 +240,15 @@ pub struct StateView {
     recent: Vec<String>,
     collapsed: Vec<String>,
     window_mode: bool,
+    /// Registered AI assistants (their keys never: only whether there is one).
+    ai_clients: Vec<AiClientView>,
+}
+
+#[derive(Serialize)]
+pub struct AiClientView {
+    #[serde(flatten)]
+    client: AiClient,
+    has_key: bool,
 }
 
 #[tauri::command]
@@ -299,6 +309,11 @@ pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
             .collect(),
         collapsed: s.collapsed.iter().filter(|c| group_id_known(s, c)).cloned().collect(),
         window_mode: s.window_mode,
+        ai_clients: s
+            .ai_clients
+            .iter()
+            .map(|c| AiClientView { client: c.clone(), has_key: s.ai_secrets.get(&c.id).is_some_and(|k| !k.is_empty()) })
+            .collect(),
     })
     .await
 }
@@ -332,13 +347,13 @@ pub async fn ui_set_collapsed(w: WebviewWindow, st: S<'_>, ids: Vec<String>) -> 
 pub async fn settings_update(w: WebviewWindow, st: S<'_>, settings: Settings) -> AppResult<()> {
     data_window(&w)?;
     settings.validate()?;
-    let claude = settings.claude_enabled;
+    let ai = settings.ai_enabled;
     st.mutate(|s| {
         s.settings = settings;
         Ok(())
     })
     .await?;
-    st.claude.apply_settings(claude);
+    st.ai.apply_settings(ai);
     Ok(())
 }
 
@@ -954,9 +969,15 @@ pub struct HostPatch {
     sudo: SudoConfig,
     /// Absent = keep; null = forget; value = set.
     #[serde(default, deserialize_with = "double_option")]
-    login_key: Option<Option<LoginKey>>,    /// Claude access (D43); absent = keep.
+    login_key: Option<Option<LoginKey>>,
+    /// Each AI assistant's settings for this host (D43); absent = keep.
     #[serde(default)]
-    claude: Option<ClaudeConfig>,
+    ai: Option<BTreeMap<String, AiConfig>>,
+}
+
+/// AI settings as saved: only registered assistants, defaults left out.
+fn clean_ai_map(s: &crate::model::State, m: BTreeMap<String, AiConfig>) -> BTreeMap<String, AiConfig> {
+    m.into_iter().filter(|(k, v)| *v != AiConfig::default() && s.ai_clients.iter().any(|c| &c.id == k)).collect()
 }
 
 /// Distinguishes an absent field (None) from an explicit null (Some(None)).
@@ -1004,6 +1025,7 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         if s.hosts.iter().any(|o| o.id != h.id && o.context_id == h.context_id && o.address == h.address && o.port == patch.port) {
             return Err(AppError::invalid("This host/port already exists in this context."));
         }
+        let ai = patch.ai.map(|m| clean_ai_map(s, m));
         let h = s.host_mut(&host_id)?;
         h.port = patch.port;
         h.hostname = hostname;
@@ -1013,8 +1035,8 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         if let Some(k) = login_key {
             h.login_key = k;
         }
-        if let Some(c) = patch.claude {
-            h.claude = c;
+        if let Some(m) = ai {
+            h.ai = m;
         }
         Ok(())
     })
@@ -1562,9 +1584,10 @@ pub struct ProfileInput {
     list_id: Option<String>,
     /// Create a new list with this name and put the connection in it.
     #[serde(default)]
-    new_list_name: Option<String>,    /// Claude access (D43); absent = keep the stored value.
+    new_list_name: Option<String>,
+    /// Each AI assistant's settings (D43); absent = keep the stored value.
     #[serde(default)]
-    claude: Option<ClaudeConfig>,
+    ai: Option<BTreeMap<String, AiConfig>>,
 }
 
 #[tauri::command]
@@ -1676,10 +1699,10 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             },
             has_saved_password: false,
             save_offer_declined: input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).is_some_and(|x| x.save_offer_declined),
-            claude: input
-                .claude
-                .or_else(|| input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).map(|x| x.claude))
-                .unwrap_or_default(),
+            ai: match input.ai.clone() {
+                Some(m) => clean_ai_map(s, m),
+                None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).map(|x| x.ai.clone()).unwrap_or_default(),
+            },
         };
         let id = p.id.clone();
         // A saved password belongs to one server account and to an auth that uses it: another
@@ -1898,13 +1921,13 @@ pub async fn session_input(w: WebviewWindow, st: S<'_>, session_id: String, data
         return Err(AppError::invalid("Paste too large."));
     }
     let s = st.sessions.get(&session_id)?;
-    let claude_typing = s.input_held();
+    let ai_typing = s.input_held();
     match s.filter_input(data.as_bytes()) {
         crate::ssh::InputGate::Send => {
             s.note_user_input(data.as_bytes());
             s.send(data.as_bytes()).await
         }
-        crate::ssh::InputGate::Dropped if claude_typing => Err(AppError::invalid("Claude is typing in this terminal: press Ctrl+C to stop it.")),
+        crate::ssh::InputGate::Dropped if ai_typing => Err(AppError::invalid("An AI assistant is typing in this terminal: press Ctrl+C to stop it.")),
         crate::ssh::InputGate::Dropped => Err(AppError::invalid("sudo is waiting for its password: press Ctrl+C to cancel.")),
     }
 }
@@ -1931,7 +1954,7 @@ pub async fn session_close(w: WebviewWindow, st: S<'_>, session_id: String) -> A
     let children: Vec<String> = st.sessions.children_of(&session_id).iter().map(|c| c.id.clone()).collect();
     st.sessions.close(&session_id).await?;
     for id in children.iter().chain(Some(&session_id)) {
-        st.claude.session_closed(id);
+        st.ai.session_closed(id);
     }
     Ok(())
 }
@@ -1954,7 +1977,7 @@ pub async fn window_detach(
     title: String,
     at_cursor: Option<bool>,
     background: Option<crate::brand::Rgb>,
-    // Opened behind the current window (a Claude terminal, D43: the user's keys stay where they are).
+    // Opened behind the current window (an AI assistant's terminal, D43: the user's keys stay where they are).
     unfocused: Option<bool>,
 ) -> AppResult<()> {
     main_only(&w)?;
@@ -2702,14 +2725,14 @@ pub(crate) async fn sudo_answer(st: &AppState, session_id: &str, remember: bool)
     Ok(())
 }
 
-// ------------------------------------------------------------------ Claude (D43)
+// ------------------------------------------------------------------ AI assistants (D43)
 
-/// Claude's state of the tabs: every tab for the main window, its own session for a detached
-/// terminal window. Never anything Claude sent (commands are only in the bars).
+/// The assistants' state of the tabs: every tab for the main window, its own session for a
+/// detached terminal window. Never anything an assistant sent (commands are only in the bars).
 #[tauri::command]
-pub async fn claude_status(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<crate::claude::TabStatus>> {
+pub async fn ai_status(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<crate::ai::TabStatus>> {
     st.require_unlocked()?;
-    let all = st.claude.status(&st);
+    let all = st.ai.status(&st);
     if w.label() == MAIN {
         return Ok(all);
     }
@@ -2717,19 +2740,22 @@ pub async fn claude_status(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<crate::
     Ok(all.into_iter().filter(|t| own.as_deref() == Some(t.session_id.as_str())).collect())
 }
 
-/// The user's answer to Claude's consent bar in a tab (allowed choices are saved for the host).
+/// The user's answer to an assistant's consent bar in a tab (allowed choices, and "never", are
+/// saved in the host's settings for that assistant).
 #[tauri::command]
-pub async fn claude_consent(w: WebviewWindow, st: S<'_>, session_id: String, id: u64, answer: crate::claude::ConsentAnswer) -> AppResult<()> {
+pub async fn ai_consent(w: WebviewWindow, st: S<'_>, session_id: String, id: u64, answer: crate::ai::ConsentAnswer) -> AppResult<()> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
     st.touch();
     let subject = st.sessions.get(&session_id)?.meta.subject.clone();
-    if let Some(cfg) = st.claude.answer_consent(&session_id, id, answer)? {
+    if let Some((ai, cfg)) = st.ai.answer_consent(&session_id, id, answer)? {
         if !subject.is_empty() {
-            // The host or manual connection may have been removed meanwhile.
+            // The host, manual connection or assistant may have been removed meanwhile.
             let _ = st
                 .mutate(move |s| {
-                    *s.claude_config_mut(&subject)? = cfg;
+                    if s.ai_clients.iter().any(|c| c.id == ai) {
+                        s.set_ai_config(&subject, &ai, cfg)?;
+                    }
                     Ok(())
                 })
                 .await;
@@ -2740,61 +2766,191 @@ pub async fn claude_consent(w: WebviewWindow, st: S<'_>, session_id: String, id:
 
 /// The user's answer to an approval bar.
 #[tauri::command]
-pub async fn claude_approve(w: WebviewWindow, st: S<'_>, session_id: String, id: u64, run: bool) -> AppResult<()> {
+pub async fn ai_approve(w: WebviewWindow, st: S<'_>, session_id: String, id: u64, run: bool) -> AppResult<()> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
     st.touch();
-    st.claude.answer_approval(&session_id, id, run)
+    st.ai.answer_approval(&session_id, id, run)
 }
 
-/// Tab button "Stop": refuse the pending request, Ctrl+C to what Claude runs.
+/// Tab button "Stop": refuse what is asked, Ctrl+C to what runs.
 #[tauri::command]
-pub async fn claude_stop(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
+pub async fn ai_stop(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
-    st.claude.stop(&st, &session_id).await;
+    st.ai.stop(&st, &session_id).await;
     Ok(())
 }
 
-/// Tab button "Revoke": Claude loses this session (asked again next time).
+/// Tab button "Revoke": the session is asked again next time.
 #[tauri::command]
-pub async fn claude_revoke(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
+pub async fn ai_revoke(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
-    st.claude.revoke(&st, &session_id);
+    st.ai.revoke(&st, &session_id);
     Ok(())
 }
 
 #[derive(Serialize)]
-pub struct ClaudeSetupView {
-    #[serde(flatten)]
-    setup: Option<crate::claude::bundle::Setup>,
+pub struct AiListening {
     listening: bool,
     error: Option<String>,
 }
 
-/// Settings > Claude: how to connect Claude Code / Claude Desktop, and whether Cernux listens.
+/// Settings > AI assistants: whether Cernux listens.
 #[tauri::command]
-pub async fn claude_setup(w: WebviewWindow, st: S<'_>) -> AppResult<ClaudeSetupView> {
+pub async fn ai_listening(w: WebviewWindow, st: S<'_>) -> AppResult<AiListening> {
     data_window(&w)?;
     st.require_unlocked()?;
-    let (listening, error) = st.claude.listening();
-    Ok(ClaudeSetupView { setup: crate::claude::bundle::setup(), listening, error })
+    let (listening, error) = st.ai.listening();
+    Ok(AiListening { listening, error })
 }
 
-/// Save the Claude Desktop bundle (.mcpb) where the user chose.
+/// A registered assistant's name: shown in bars and tab titles, so short and plain.
+fn clean_ai_name(s: &crate::model::State, name: &str, except: Option<&str>) -> AppResult<String> {
+    let n = name.trim();
+    if n.is_empty() || n.chars().count() > 40 {
+        return Err(AppError::invalid("Give the assistant a name of at most 40 characters."));
+    }
+    if n.chars().any(|c| c.is_control() || crate::ai::screen::is_invisible(c)) {
+        return Err(AppError::invalid("The name contains invisible or control characters."));
+    }
+    if s.ai_clients.iter().any(|c| Some(c.id.as_str()) != except && c.name.to_lowercase() == n.to_lowercase()) {
+        return Err(AppError::invalid("Another assistant already has this name."));
+    }
+    Ok(n.to_string())
+}
+
+fn new_ai_key() -> Sensitive {
+    Sensitive::new(hex::encode(crate::vault::rand_bytes::<32>()))
+}
+
+/// Register an assistant (it gets a new key). Returns its id.
 #[tauri::command]
-pub async fn claude_bundle_save(w: WebviewWindow, st: S<'_>, path: String) -> AppResult<()> {
+pub async fn ai_client_add(w: WebviewWindow, st: S<'_>, kind: AiKind, name: String) -> AppResult<String> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    st.mutate(move |s| {
+        if s.ai_clients.len() >= 32 {
+            return Err(AppError::invalid("Too many assistants."));
+        }
+        let name = clean_ai_name(s, &name, None)?;
+        let id = new_id();
+        s.ai_clients.push(AiClient { id: id.clone(), name, kind, enabled: true });
+        s.ai_secrets.insert(id.clone(), new_ai_key());
+        Ok(id)
+    })
+    .await
+}
+
+/// Rename, turn on or off. Turning it off ends its connections now.
+#[tauri::command]
+pub async fn ai_client_update(w: WebviewWindow, st: S<'_>, id: String, name: Option<String>, enabled: Option<bool>) -> AppResult<()> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    let id2 = id.clone();
+    let renamed = st
+        .mutate(move |s| {
+            let name = match name {
+                Some(n) => Some(clean_ai_name(s, &n, Some(&id2))?),
+                None => None,
+            };
+            let c = s.ai_clients.iter_mut().find(|c| c.id == id2).ok_or_else(|| AppError::NotFound("assistant".into()))?;
+            if let Some(n) = &name {
+                c.name = n.clone();
+            }
+            if let Some(e) = enabled {
+                c.enabled = e;
+            }
+            Ok(name)
+        })
+        .await?;
+    if let Some(n) = renamed {
+        st.ai.rename_ai(&id, &n);
+    }
+    if enabled == Some(false) {
+        st.ai.disconnect_ai(&id);
+    }
+    Ok(())
+}
+
+/// A new key: the old one stops working (its connections end now); the assistant must be set
+/// up again.
+#[tauri::command]
+pub async fn ai_client_new_key(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    let id2 = id.clone();
+    st.mutate(move |s| {
+        if !s.ai_clients.iter().any(|c| c.id == id2) {
+            return Err(AppError::NotFound("assistant".into()));
+        }
+        s.ai_secrets.insert(id2, new_ai_key());
+        Ok(())
+    })
+    .await?;
+    st.ai.disconnect_ai(&id);
+    Ok(())
+}
+
+/// Remove an assistant: its key, its settings on every host, its connections.
+#[tauri::command]
+pub async fn ai_client_remove(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    let id2 = id.clone();
+    st.mutate(move |s| {
+        s.ai_clients.retain(|c| c.id != id2);
+        s.prune_ai_configs();
+        Ok(())
+    })
+    .await?;
+    st.ai.disconnect_ai(&id);
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct AiSetupView {
+    /// None: no key (restored from a backup without credentials): make a new one first.
+    setup: Option<crate::ai::bundle::Setup>,
+    /// The path of this program could not be found.
+    no_program: bool,
+}
+
+/// How to set the assistant up (contains its key: shown on request, in Settings only).
+#[tauri::command]
+pub async fn ai_client_setup(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<AiSetupView> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    let (c, key) = st
+        .read(move |s| {
+            let c = s.ai_clients.iter().find(|c| c.id == id).cloned().ok_or_else(|| AppError::NotFound("assistant".into()))?;
+            let key = s.ai_secrets.get(&c.id).map(|k| Sensitive::new(k.expose().to_string()));
+            Ok::<_, AppError>((c, key))
+        })
+        .await??;
+    let Some(key) = key.filter(|k| !k.is_empty()) else { return Ok(AiSetupView { setup: None, no_program: false }) };
+    let setup = crate::ai::bundle::setup(&c, key.expose());
+    Ok(AiSetupView { no_program: setup.is_none(), setup })
+}
+
+/// Save the Claude Desktop bundle (.mcpb, with the assistant's key) where the user chose.
+#[tauri::command]
+pub async fn ai_bundle_save(w: WebviewWindow, st: S<'_>, id: String, path: String) -> AppResult<()> {
     data_window(&w)?;
     st.require_unlocked()?;
     let p = std::path::PathBuf::from(clean_path(&path).ok_or_else(|| AppError::invalid("Choose where to save the file."))?);
     if !p.is_absolute() || p.extension().and_then(|e| e.to_str()) != Some("mcpb") {
         return Err(AppError::invalid("The file name must end with .mcpb."));
     }
-    tokio::task::spawn_blocking(move || crate::claude::bundle::write_bundle(&p))
+    let key = st
+        .read(move |s| s.ai_secrets.get(&id).filter(|k| !k.is_empty()).map(|k| Sensitive::new(k.expose().to_string())))
+        .await?
+        .ok_or_else(|| AppError::invalid("This assistant has no key: make a new one first."))?;
+    tokio::task::spawn_blocking(move || crate::ai::bundle::write_bundle(&p, key.expose()))
         .await
         .map_err(|_| AppError::Other("internal error".into()))?
-        .map_err(|e| AppError::Other(format!("Could not write the bundle: {e}")))
+        .map_err(|e| AppError::Other(format!("Could not write the extension: {e}")))
 }
 
 // ------------------------------------------------------------------ SFTP
@@ -3216,7 +3372,7 @@ mod tests {
             login_key: None,
             entry_title: None,
             missing: false,
-            claude: Default::default(),
+            ai: Default::default(),
         };
         s.hosts.push(mk("a", &["i1"]));
         s.hosts.push(mk("bb", &["i1", "i2"]));

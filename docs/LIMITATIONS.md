@@ -15,7 +15,7 @@ before relying on Cernux. If something here bothers you, please open an issue.
 | **Bitwarden cloud** | Vaultwarden is used every day on Windows; the Bitwarden cloud itself was not tried. |
 | **macOS** | Installers are built by the CI, but nobody has run Cernux on a real Mac yet. |
 | **In-app updates** | Tried for real on Windows (setup.exe, update to 0.2.3). The AppImage was only tried with an update signed with a test key; macOS, the MSI, .deb and .rpm not yet. When the Windows installer cannot start, Cernux starts again and says why: that path was not tried for real. |
-| **Claude** | The automated tests drive the whole path (Claude's protocol → `cernux mcp` → Cernux → OpenSSH) on Linux; on Windows the named pipe and `cernux mcp`'s standard input/output (it is a windowed program there) are only compiled; not tried yet with the real Claude Code or Claude Desktop. The Claude Desktop extension (`.mcpb`) was not tried at all; on macOS, Gatekeeper may refuse the unsigned program inside it (the configuration file works without it). |
+| **AI assistants** | The automated tests drive the whole path (an MCP client's side → `cernux mcp` → Cernux → OpenSSH) on Linux, with two registered assistants; on Windows the named pipe and `cernux mcp`'s standard input/output (it is a windowed program there) are only compiled; not tried yet with the real Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI or Codex (the setup lines follow their documented MCP configuration). The Claude Desktop extension (`.mcpb`) was not tried at all; on macOS, Gatekeeper may refuse the unsigned program inside it (the configuration file works without it). |
 | **SSH on Windows and macOS** | The automated SSH tests (against a real OpenSSH server) run on Linux; the CI runs the unit tests on Windows at every change and on macOS every week and before each release. Windows is used every day against real servers. |
 
 What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (daily use), Zabbix
@@ -86,10 +86,10 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   (Ctrl+Shift+P types it from a password manager).
 * Ctrl+Shift+P only recognises prompts that end with `:`; anything else is refused (nothing is
   typed).
-* Claude's terminal (D43) needs a POSIX shell (bash, zsh, sh, dash, ksh) on the server, with
-  nothing such as tmux or screen started at login; otherwise Claude can only type keys and read
-  the screen. Claude reads plain text, not a terminal emulator's screen: full-screen programs are
-  approximate. A command's answer waits up to about 45 seconds (longer ones keep running).
+* An AI assistant's terminal (D43) needs a POSIX shell (bash, zsh, sh, dash, ksh) on the server,
+  with nothing such as tmux or screen started at login; otherwise the assistant can only type keys
+  and read the screen. Assistants read plain text, not a terminal emulator's screen: full-screen
+  programs are approximate. A command's answer waits up to about 45 seconds (longer ones keep running).
 * SFTP is deliberately simple: no resuming interrupted transfers, no permission editing, one
   transfer at a time per window, no server-to-server copy. Remote symbolic links are not
   followed (they are skipped and listed).

@@ -3,13 +3,15 @@
 ## Unreleased
 
 **New**
-* Claude (Claude Code or Claude Desktop, on this computer) can work in your SSH sessions through
-  Cernux: it runs commands in a "Claude" tab of its own on the same connection and, only if you
-  allow it, reads your tab or types in it (always with your approval). Off until you switch it on
-  in Settings › Claude, which also shows how to set Claude up. Each host can be set to ask, to
-  allow (each command approved, or without asking) or to forbid Claude; each session is
-  authorized by you the first time Claude uses it, and the tab's Stop and Revoke buttons end it
-  at once (DECISIONS D43, docs/integrations/CLAUDE.md).
+* AI assistants on this computer (Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI, Codex
+  or any MCP client) can work in your SSH sessions through Cernux: each one runs commands in a tab
+  of its own on the same connection and, only if you allow it, reads your tab or types in it
+  (always with your approval). Off until you switch it on in Settings › AI assistants, where each
+  assistant is registered with its own key and shown how to set it up; unregistered programs are
+  refused. Each host can be set, per assistant, to ask, to allow (each command approved, or
+  without asking) or to forbid it; each session is authorized by you the first time an assistant
+  uses it, and the tab's Stop and Revoke buttons end it at once (DECISIONS D43,
+  docs/integrations/AI_ASSISTANTS.md).
 
 ## 0.2.4 — 2026-12-07
 

@@ -2,11 +2,13 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AgentIdentityView,
-  ClaudeConfig,
-  ClaudeSetup,
-  ClaudeTabStatus,
-  ClaudeAccess,
-  ClaudeTabAccess,
+  AiAccess,
+  AiConfig,
+  AiKind,
+  AiListening,
+  AiSetupView,
+  AiTabAccess,
+  AiTabStatus,
   ConnectEvent,
   ConnectRequest,
   ConnectResponse,
@@ -126,7 +128,7 @@ export const api = {
       /** undefined = keep, null = forget */
       login_key?: LoginKey | null;
       /** undefined = keep */
-      claude?: ClaudeConfig;
+      ai?: Record<string, AiConfig>;
     },
   ) => invoke<void>("host_update", { hostId, patch }),
   hostSetSudo: (hostId: string, sudo: SudoConfig) => invoke<void>("host_set_sudo", { hostId, sudo }),
@@ -177,7 +179,7 @@ export const api = {
     list_id?: string | null;
     new_list_name?: string | null;
     /** undefined = keep */
-    claude?: ClaudeConfig;
+    ai?: Record<string, AiConfig>;
   }) => invoke<string>("profile_save", { input }),
   profileDuplicate: (id: string) => invoke<string>("profile_duplicate", { id }),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),
@@ -251,17 +253,24 @@ export const api = {
   /** "Become root" bar: remember the entry that opened the root shell (true), or close the bar. */
   sessionSudoAnswer: (sessionId: string, remember: boolean) => invoke<void>("session_sudo_answer", { sessionId, remember }),
 
-  /** Claude (D43): each tab's state (main window: all; a terminal window: its own). */
-  claudeStatus: () => invoke<ClaudeTabStatus[]>("claude_status"),
-  claudeConsent: (sessionId: string, id: number, answer: { allow: boolean; access: ClaudeAccess; tab: ClaudeTabAccess; never: boolean }) =>
-    invoke<void>("claude_consent", { sessionId, id, answer }),
-  claudeApprove: (sessionId: string, id: number, run: boolean) => invoke<void>("claude_approve", { sessionId, id, run }),
-  /** Refuse the pending request and press Ctrl+C in what Claude runs. */
-  claudeStop: (sessionId: string) => invoke<void>("claude_stop", { sessionId }),
-  /** Claude loses this session (asked again next time). */
-  claudeRevoke: (sessionId: string) => invoke<void>("claude_revoke", { sessionId }),
-  claudeSetup: () => invoke<ClaudeSetup>("claude_setup"),
-  claudeBundleSave: (path: string) => invoke<void>("claude_bundle_save", { path }),
+  /** AI assistants (D43): each tab's state (main window: all; a terminal window: its own). */
+  aiStatus: () => invoke<AiTabStatus[]>("ai_status"),
+  aiConsent: (sessionId: string, id: number, answer: { allow: boolean; access: AiAccess; tab: AiTabAccess; never: boolean }) =>
+    invoke<void>("ai_consent", { sessionId, id, answer }),
+  aiApprove: (sessionId: string, id: number, run: boolean) => invoke<void>("ai_approve", { sessionId, id, run }),
+  /** Refuse what is asked and press Ctrl+C in what runs (an assistant's tab: that assistant only). */
+  aiStop: (sessionId: string) => invoke<void>("ai_stop", { sessionId }),
+  /** The session is asked again next time (an assistant's tab: that assistant only). */
+  aiRevoke: (sessionId: string) => invoke<void>("ai_revoke", { sessionId }),
+  aiListening: () => invoke<AiListening>("ai_listening"),
+  aiClientAdd: (kind: AiKind, name: string) => invoke<string>("ai_client_add", { kind, name }),
+  aiClientUpdate: (id: string, change: { name?: string; enabled?: boolean }) =>
+    invoke<void>("ai_client_update", { id, name: change.name ?? null, enabled: change.enabled ?? null }),
+  aiClientNewKey: (id: string) => invoke<void>("ai_client_new_key", { id }),
+  aiClientRemove: (id: string) => invoke<void>("ai_client_remove", { id }),
+  /** Setup instructions (they contain the assistant's key). */
+  aiClientSetup: (id: string) => invoke<AiSetupView>("ai_client_setup", { id }),
+  aiBundleSave: (id: string, path: string) => invoke<void>("ai_bundle_save", { id, path }),
 
   sftpFromSession: (sessionId: string) => invoke<void>("sftp_from_session", { sessionId }),
   sftpOpenWindow: (sftpId: string) => invoke<void>("sftp_open_window", { sftpId }),

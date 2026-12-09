@@ -67,6 +67,13 @@ pub struct State {
     /// the UI; left out of backups without credentials.
     #[serde(default)]
     pub source_secrets: BTreeMap<String, Sensitive>,
+    /// AI assistants registered to use the sessions through the MCP server (D43).
+    #[serde(default)]
+    pub ai_clients: Vec<AiClient>,
+    /// Their access keys, per assistant id (D43). Only shown in the assistant's setup
+    /// instructions; left out of backups without credentials.
+    #[serde(default)]
+    pub ai_secrets: BTreeMap<String, Sensitive>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -133,6 +140,8 @@ impl State {
             sftp_paths: BTreeMap::new(),
             profile_secrets: BTreeMap::new(),
             source_secrets: BTreeMap::new(),
+            ai_clients: vec![],
+            ai_secrets: BTreeMap::new(),
         }
     }
 
@@ -176,18 +185,37 @@ impl State {
             None => Ok(&mut self.host_mut(subject)?.sudo),
         }
     }
-    /// Claude access settings of a session's subject (host id, or "p:" + manual connection id).
-    pub fn claude_config(&self, subject: &str) -> AppResult<ClaudeConfig> {
-        match subject.strip_prefix("p:") {
-            Some(id) => Ok(self.profile(id)?.claude),
-            None => Ok(self.host(subject)?.claude),
-        }
+    /// What the AI assistant `ai` may do in the sessions of a subject (host id, or "p:" +
+    /// manual connection id); the default ("ask") when nothing was chosen for it.
+    pub fn ai_config(&self, subject: &str, ai: &str) -> AppResult<AiConfig> {
+        let m = match subject.strip_prefix("p:") {
+            Some(id) => &self.profile(id)?.ai,
+            None => &self.host(subject)?.ai,
+        };
+        Ok(m.get(ai).copied().unwrap_or_default())
     }
-    pub fn claude_config_mut(&mut self, subject: &str) -> AppResult<&mut ClaudeConfig> {
-        match subject.strip_prefix("p:") {
-            Some(id) => Ok(&mut self.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("profile".into()))?.claude),
-            None => Ok(&mut self.host_mut(subject)?.claude),
+    pub fn set_ai_config(&mut self, subject: &str, ai: &str, cfg: AiConfig) -> AppResult<()> {
+        let m = match subject.strip_prefix("p:") {
+            Some(id) => &mut self.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("profile".into()))?.ai,
+            None => &mut self.host_mut(subject)?.ai,
+        };
+        if cfg == AiConfig::default() {
+            m.remove(ai);
+        } else {
+            m.insert(ai.to_string(), cfg);
         }
+        Ok(())
+    }
+    /// Forget the settings of assistants no longer registered.
+    pub fn prune_ai_configs(&mut self) {
+        let ids: std::collections::HashSet<String> = self.ai_clients.iter().map(|c| c.id.clone()).collect();
+        for h in &mut self.hosts {
+            h.ai.retain(|k, _| ids.contains(k));
+        }
+        for p in &mut self.profiles {
+            p.ai.retain(|k, _| ids.contains(k));
+        }
+        self.ai_secrets.retain(|k, _| ids.contains(k));
     }
     pub fn provider(&self, id: &str) -> Option<&ProviderInstance> {
         self.providers.iter().find(|p| p.id == id)
@@ -426,26 +454,55 @@ pub struct SudoConfig {
     pub login_rejected: Option<String>,
 }
 
-/// What Claude (through Cernux's MCP server) may do in this host's sessions (D43). Asked again,
-/// with these values pre-selected, at the first access to each session.
+/// What one AI assistant (through Cernux's MCP server) may do in this host's sessions (D43).
+/// Asked again, with these values pre-selected, at the first access to each session.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum ClaudeAccess {
+pub enum AiAccess {
     /// Not decided yet: asked at the first access to each session.
     #[default]
     Ask,
-    /// Hidden from Claude.
+    /// Hidden from this assistant.
     Forbidden,
-    /// Each command in the Claude terminal is approved in Cernux.
+    /// Each command in the assistant's terminal is approved in Cernux.
     Approve,
-    /// Commands in the Claude terminal run without approval (after the per-session consent).
+    /// Commands in the assistant's terminal run without approval (after the per-session consent).
     Free,
+}
+
+/// Which program an AI assistant is (only its setup instructions depend on it).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AiKind {
+    ClaudeCode,
+    ClaudeDesktop,
+    Cursor,
+    VsCode,
+    GeminiCli,
+    Codex,
+    Other,
+}
+
+/// An AI assistant registered to use the sessions (D43). Its access key is in
+/// `State::ai_secrets`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiClient {
+    pub id: String,
+    /// Shown in the bars, on its terminal tab and in the host settings.
+    pub name: String,
+    pub kind: AiKind,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Access to the user's own terminal tab (writing is always approved, command by command).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum ClaudeTab {
+pub enum AiTab {
     #[default]
     None,
     Read,
@@ -453,11 +510,11 @@ pub enum ClaudeTab {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct ClaudeConfig {
+pub struct AiConfig {
     #[serde(default)]
-    pub access: ClaudeAccess,
+    pub access: AiAccess,
     #[serde(default)]
-    pub tab: ClaudeTab,
+    pub tab: AiTab,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -490,9 +547,10 @@ pub struct Host {
     pub entry_title: Option<String>,
     /// No longer present in any synced source file of its inventories (awaiting review).
     #[serde(default)]
-    pub missing: bool,    /// Claude access (D43).
-    #[serde(default)]
-    pub claude: ClaudeConfig,
+    pub missing: bool,
+    /// What each registered AI assistant may do here (assistant id -> settings; D43).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ai: BTreeMap<String, AiConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -718,9 +776,10 @@ pub struct Profile {
     pub has_saved_password: bool,
     /// "Don't ask again" was chosen when offered to save a typed password.
     #[serde(default)]
-    pub save_offer_declined: bool,    /// Claude access (D43).
-    #[serde(default)]
-    pub claude: ClaudeConfig,
+    pub save_offer_declined: bool,
+    /// What each registered AI assistant may do here (assistant id -> settings; D43).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ai: BTreeMap<String, AiConfig>,
 }
 
 impl ProfileAuth {
@@ -774,11 +833,11 @@ pub struct Settings {
     /// Look for a new version once a day (D40). The request to GitHub carries nothing about the
     /// user; installing is always asked.
     pub check_updates: bool,
-    /// Claude may connect through Cernux's MCP server (D43). Off by default: nothing listens
-    /// for Claude until it is turned on.
-    pub claude_enabled: bool,
-    /// Locking the app withdraws every authorization given to Claude (D43).
-    pub claude_revoke_on_lock: bool,
+    /// AI assistants may connect through Cernux's MCP server (D43). Off by default: nothing
+    /// listens until it is turned on.
+    pub ai_enabled: bool,
+    /// Locking the app withdraws every authorization given to AI assistants (D43).
+    pub ai_revoke_on_lock: bool,
 }
 
 impl Default for Settings {
@@ -790,8 +849,8 @@ impl Default for Settings {
             keepalive_secs: 30,
             max_import_mib: 20,
             check_updates: true,
-            claude_enabled: false,
-            claude_revoke_on_lock: true,
+            ai_enabled: false,
+            ai_revoke_on_lock: true,
         }
     }
 }

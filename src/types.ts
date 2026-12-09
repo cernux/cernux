@@ -155,8 +155,8 @@ export interface Host {
   entry_title: string | null;
   /** No longer in any synced source file (awaiting review). */
   missing: boolean;
-  /** Claude access (D43). */
-  claude: ClaudeConfig;
+  /** What each registered AI assistant may do here (assistant id -> settings; absent = "ask"), D43. */
+  ai?: Record<string, AiConfig>;
 }
 
 export type ProfileAuth =
@@ -190,8 +190,8 @@ export interface Profile {
   has_saved_password: boolean;
   /** "Don't ask again" was chosen when offered to save a typed password. */
   save_offer_declined: boolean;
-  /** Claude access (D43). */
-  claude: ClaudeConfig;
+  /** What each registered AI assistant may do here (assistant id -> settings; absent = "ask"), D43. */
+  ai?: Record<string, AiConfig>;
 }
 
 /** The typed password worked: where may it be saved. */
@@ -238,10 +238,10 @@ export interface Settings {
   max_import_mib: number;
   /** Look for a new version once a day (D40). */
   check_updates: boolean;
-  /** Claude may connect through Cernux's MCP server (D43). */
-  claude_enabled: boolean;
-  /** Locking withdraws every authorization given to Claude (D43). */
-  claude_revoke_on_lock: boolean;
+  /** AI assistants may connect through Cernux's MCP server (D43). */
+  ai_enabled: boolean;
+  /** Locking withdraws every authorization given to AI assistants (D43). */
+  ai_revoke_on_lock: boolean;
 }
 
 /** A newer version found by the update check (D40). */
@@ -272,6 +272,8 @@ export interface StateView {
   collapsed: string[];
   /** "Separate windows" mode: every terminal in its own window, main window = sidebar only. */
   window_mode: boolean;
+  /** Registered AI assistants (D43). */
+  ai_clients: AiClientView[];
 }
 
 /** What a dialog window shows: kind "settings" | "import" | "host" | "profile". */
@@ -413,8 +415,8 @@ export type TermEvent =
   | { type: "locked" }
   /** "Become root" bar above the terminal (null: none). */
   | { type: "sudo"; ui: SudoUi | null }
-  /** Claude's consent or approval bar above the terminal (null: none), D43. */
-  | { type: "claude"; ui: ClaudeUi | null };
+  /** An AI assistant's consent or approval bar above the terminal (null: none), D43. */
+  | { type: "ai"; ui: AiUi | null };
 
 /** What the "Become root" bar shows (D42). */
 export type SudoUi =
@@ -444,8 +446,8 @@ export interface SessionInfo {
   summary: ConnSummary;
   /** Sidebar item: host id, or "p:" + manual connection id. */
   subject: string;
-  /** Claude terminal (D43): the session whose connection it uses. */
-  claude_of: string | null;
+  /** An AI assistant's terminal (D43): the session whose connection it uses. */
+  ai_of: string | null;
 }
 
 export interface PasswordCandidate {
@@ -500,23 +502,46 @@ export interface BackupSummary {
   known_hosts: number;
 }
 
-/** What Claude may do in a host's sessions (D43). */
-export type ClaudeAccess = "ask" | "forbidden" | "approve" | "free";
+/** What an AI assistant may do in a host's sessions (D43). */
+export type AiAccess = "ask" | "forbidden" | "approve" | "free";
 /** Access to the user's own tab (typing is always approved). */
-export type ClaudeTabAccess = "none" | "read" | "read_write";
-export interface ClaudeConfig {
-  access: ClaudeAccess;
-  tab: ClaudeTabAccess;
+export type AiTabAccess = "none" | "read" | "read_write";
+export interface AiConfig {
+  access: AiAccess;
+  tab: AiTabAccess;
 }
 
-/** Claude's bar above a terminal. */
-export type ClaudeUi =
-  | { type: "consent"; id: number; client: string; title: string; account: string; access: ClaudeAccess; tab: ClaudeTabAccess }
+export type AiKind = "claude_code" | "claude_desktop" | "cursor" | "vs_code" | "gemini_cli" | "codex" | "other";
+
+/** A registered AI assistant (its key is never in the state). */
+export interface AiClientView {
+  id: string;
+  name: string;
+  kind: AiKind;
+  enabled: boolean;
+  /** False after restoring a backup without credentials: make a new key. */
+  has_key: boolean;
+}
+
+/** An assistant's bar above a terminal. */
+export type AiUi =
+  | {
+      type: "consent";
+      id: number;
+      /** Registered name. */
+      ai: string;
+      /** What the program says it is (not verified). */
+      client: string;
+      title: string;
+      account: string;
+      access: AiAccess;
+      tab: AiTabAccess;
+    }
   | {
       type: "approval";
       id: number;
-      client: string;
-      place: "claude_terminal" | "user_tab";
+      ai: string;
+      place: "ai_terminal" | "user_tab";
       account: string;
       root: boolean;
       keys: boolean;
@@ -525,21 +550,28 @@ export type ClaudeUi =
       line: string | null;
     };
 
-/** Claude's state in a tab. */
-export interface ClaudeTabStatus {
+/** The assistants' state in a tab. */
+export interface AiTabStatus {
   session_id: string;
   state: "approval" | "asking" | "running" | "active";
-  access: ClaudeAccess | null;
-  tab: ClaudeTabAccess | null;
-  clients: string[];
-  terminal: boolean;
+  ais: { name: string; access: AiAccess; tab: AiTabAccess }[];
+  /** This tab is the terminal of that assistant. */
+  terminal_of: string | null;
   user_session: string;
 }
 
-export interface ClaudeSetup {
-  exe?: string;
-  claude_code?: string;
-  desktop_json?: string;
+export interface AiSetupStep {
+  text: string;
+  code: string | null;
+}
+
+export interface AiSetupView {
+  /** null: no key (make a new one). */
+  setup: { exe: string; steps: AiSetupStep[]; bundle: boolean } | null;
+  no_program: boolean;
+}
+
+export interface AiListening {
   listening: boolean;
   error: string | null;
 }

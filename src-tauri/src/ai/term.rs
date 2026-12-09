@@ -1,17 +1,18 @@
-//! The Claude terminal (D43): a shell on its own channel of the user's SSH connection (like
-//! SFTP), with a small shell function that marks where each of Claude's commands starts and ends
-//! and with which exit status, so Claude gets exactly that command's output.
+//! An AI assistant's terminal (D43): a shell on its own channel of the user's SSH connection (like
+//! SFTP), with a small shell function that marks where each of the assistant's commands starts
+//! and ends and with which exit status, so the assistant gets exactly that command's output.
 //!
 //! * The function is defined by one hidden line at the start (leading space: kept out of the
 //!   history where `HISTCONTROL` ignores such lines). Its markers are OSC 5379 sequences, as for
 //!   "Become root" (D41): `printf` renders them from `\033`, so the echoed command never contains
 //!   them.
-//! * Each command is typed as `__claude <nonce> '<command>' # claude` (visible, and in the shell
-//!   history with the "# claude" mark); multi-line commands go through `printf '%b'` so the
-//!   interactive shell reads one line.
+//! * Each command is typed as `__cernux <nonce> '<command>' # <assistant>` (visible, and in the
+//!   shell history with the assistant's mark; zsh gets `interactivecomments` first, so `#` starts
+//!   a comment there too); multi-line commands go through `printf '%b'` so the interactive shell
+//!   reads one line.
 //! * POSIX shells only (bash, zsh, sh, dash, ksh). With fish or csh, or when something between the
 //!   shell and Cernux drops the markers (tmux, screen started by login scripts), commands are
-//!   refused and Claude can still type keys and read the screen.
+//!   refused and the assistant can still type keys and read the screen.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ use crate::state::AppState;
 
 use super::screen;
 
-/// Output returned to Claude per call.
+/// Output returned to the assistant per call.
 pub const MAX_TEXT: usize = 30_000;
 /// Output read from the terminal's memory to build that text.
 pub const MAX_READ: usize = 512 * 1024;
@@ -34,9 +35,9 @@ pub(crate) struct Job {
     pub out_start: Option<u64>,
     scan: u64,
     pub done: Option<Done>,
-    /// Output given to Claude up to this position.
+    /// Output given to the assistant up to this position.
     pub reported: u64,
-    /// Ctrl+C was sent (Stop, or Claude's `interrupt`).
+    /// Ctrl+C was sent (Stop, or the assistant's `interrupt`).
     pub interrupted: bool,
     /// The terminal's last line (its prompt) before the command.
     pub prompt: Option<String>,
@@ -74,21 +75,22 @@ fn ready_marker(tag: &str) -> Vec<u8> {
 pub fn setup_line(tag: &str) -> String {
     concat!(
         " : TAG; [ -n \"${ZSH_VERSION-}\" ] && setopt interactivecomments; ",
-        "__claude() { printf '\\033]5379;%s\\007' \"$1-s\"; eval \"$2\"; set -- \"$1\" \"$?\"; ",
+        "__cernux() { printf '\\033]5379;%s\\007' \"$1-s\"; eval \"$2\"; set -- \"$1\" \"$?\"; ",
         "printf '\\033]5379;%s;%s;%s\\007' \"$1-e\" \"$2\" \"$(id -u)\"; return \"$2\"; }; ",
         "printf '\\033]5379;%s\\007' TAG-r\r"
     )
     .replace("TAG", tag)
 }
 
-/// The line typed for a command (see the module documentation).
-pub fn command_line(nonce: &str, cmd: &str) -> Vec<u8> {
+/// The line typed for a command (see the module documentation); `mark` is
+/// [`super::history_mark`] (only [a-z0-9-]).
+pub fn command_line(nonce: &str, cmd: &str, mark: &str) -> Vec<u8> {
     let q = |s: &str| s.replace('\'', "'\\''");
     if cmd.contains('\n') {
         let esc = cmd.replace('\\', "\\\\").replace('\n', "\\n");
-        format!("__claude {nonce} \"$(printf '%b' '{}')\" # claude\r", q(&esc)).into_bytes()
+        format!("__cernux {nonce} \"$(printf '%b' '{}')\" # {mark}\r", q(&esc)).into_bytes()
     } else {
-        format!("__claude {nonce} '{}' # claude\r", q(cmd)).into_bytes()
+        format!("__cernux {nonce} '{}' # {mark}\r", q(cmd)).into_bytes()
     }
 }
 
@@ -103,15 +105,15 @@ pub fn cut_setup(held: &[u8], tag: &str, ready: &[u8]) -> Vec<u8> {
     v
 }
 
-/// Open the Claude terminal on `parent`'s connection. Returns it and whether the helper works.
-pub(crate) async fn open(st: &AppState, parent: &Arc<Session>) -> Result<(Arc<Session>, bool), String> {
+/// Open the terminal of the assistant `name` on `parent`'s connection: (terminal, helper works).
+pub(crate) async fn open(st: &AppState, parent: &Arc<Session>, name: &str) -> Result<(Arc<Session>, bool), String> {
     let ch = parent.open_channel().await.map_err(|e| e.to_string())?;
-    ch.request_pty(false, "xterm-256color", 120, 32, 0, 0, &[]).await.map_err(|_| "The server refused a terminal for Claude.".to_string())?;
-    ch.request_shell(false).await.map_err(|_| "The server refused a shell for Claude.".to_string())?;
+    ch.request_pty(false, "xterm-256color", 120, 32, 0, 0, &[]).await.map_err(|_| "The server refused a terminal for you.".to_string())?;
+    ch.request_shell(false).await.map_err(|_| "The server refused a shell for you.".to_string())?;
     let (read, write) = ch.split();
-    let title = format!("{} · Claude", parent.title);
+    let title = format!("{} · {}", parent.title, screen::clean_display(name, 40));
     let s = st.sessions.register_child(parent.clone(), title, read, write);
-    st.claude.changed();
+    st.ai.changed();
     s.wait_prompt(Duration::from_millis(400), Duration::from_secs(15)).await;
     let tag = hex::encode(crate::vault::rand_bytes::<6>());
     let ready = ready_marker(&tag);
@@ -201,7 +203,7 @@ impl Job {
         }
     }
 
-    /// The command's output not given to Claude yet, as text.
+    /// The command's output not given to the assistant yet, as text.
     pub fn take_output(&mut self, t: &Session) -> String {
         let Some(from) = self.out_start.or(self.done.map(|_| self.sent)) else { return String::new() };
         let from = from.max(self.reported);
@@ -226,9 +228,9 @@ mod tests {
 
     #[test]
     fn command_lines_quote_exactly() {
-        assert_eq!(command_line("n1", "echo 'hi' there"), b"__claude n1 'echo '\\''hi'\\'' there' # claude\r".to_vec());
-        let ml = String::from_utf8(command_line("n1", "for i in 1 2\ndo echo \"$i\\n\"\ndone")).unwrap();
-        assert_eq!(ml, "__claude n1 \"$(printf '%b' 'for i in 1 2\\ndo echo \"$i\\\\n\"\\ndone')\" # claude\r");
+        assert_eq!(command_line("n1", "echo 'hi' there", "cursor"), b"__cernux n1 'echo '\\''hi'\\'' there' # cursor\r".to_vec());
+        let ml = String::from_utf8(command_line("n1", "for i in 1 2\ndo echo \"$i\\n\"\ndone", "claude-code")).unwrap();
+        assert_eq!(ml, "__cernux n1 \"$(printf '%b' 'for i in 1 2\\ndo echo \"$i\\\\n\"\\ndone')\" # claude-code\r");
         assert!(!ml[..ml.len() - 1].contains('\r') && !ml.contains('\n'), "one line for the interactive shell");
         let s = setup_line("abc");
         assert!(s.starts_with(" : abc;") && s.ends_with("abc-r\r") && !s.contains('\x1b'));
@@ -248,7 +250,7 @@ mod tests {
     fn end_marker_parsing() {
         // Marker shapes the helper prints.
         let n = "ab12";
-        let mut out = b"__claude ab12 'ls' # claude\r\n".to_vec();
+        let mut out = b"__cernux ab12 'ls' # cursor\r\n".to_vec();
         out.extend_from_slice(&start_marker(n));
         out.extend_from_slice(b"file1\r\nfile2\r\n");
         let end_at = out.len();

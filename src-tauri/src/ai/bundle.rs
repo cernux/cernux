@@ -1,5 +1,6 @@
-//! Claude setup (D43): the commands shown in Settings and the Claude Desktop bundle (.mcpb: a
-//! zip with `manifest.json` and a copy of this executable, started as `<copy> mcp`).
+//! Setting up an AI assistant (D43): the instructions shown in Settings for each kind of
+//! assistant (with its key), and the Claude Desktop bundle (.mcpb: a zip with `manifest.json`
+//! and a copy of this executable, started as `<copy> mcp`).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,10 +8,12 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::json;
 
-use super::defs;
+use crate::model::{AiClient, AiKind};
 
-/// The executable Claude should start: this one (on Linux, the AppImage file rather than its
-/// temporary mount).
+use super::{bridge::KEY_ENV, defs};
+
+/// The executable the assistant should start: this one (on Linux, the AppImage file rather than
+/// its temporary mount).
 pub fn exe_path() -> Option<PathBuf> {
     if cfg!(target_os = "linux") {
         if let Some(p) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) {
@@ -20,23 +23,88 @@ pub fn exe_path() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
-#[derive(Serialize)]
-pub struct Setup {
-    pub exe: String,
-    /// For Claude Code (a terminal command).
-    pub claude_code: String,
-    /// For Claude Desktop's claude_desktop_config.json.
-    pub desktop_json: String,
+/// One step of the instructions: a sentence and, maybe, text to copy.
+#[derive(Debug, Serialize)]
+pub struct Step {
+    pub text: String,
+    pub code: Option<String>,
 }
 
-pub fn setup() -> Option<Setup> {
+#[derive(Debug, Serialize)]
+pub struct Setup {
+    pub exe: String,
+    pub steps: Vec<Step>,
+    /// Claude Desktop: the .mcpb bundle can be saved.
+    pub bundle: bool,
+}
+
+fn step(text: &str, code: Option<String>) -> Step {
+    Step { text: text.into(), code }
+}
+
+/// A path for a terminal command: single quotes on Unix, double quotes on Windows (where a path
+/// cannot contain `"`).
+fn shell_path(p: &str) -> String {
+    if cfg!(windows) {
+        format!("\"{p}\"")
+    } else {
+        format!("'{}'", p.replace('\'', "'\\''"))
+    }
+}
+
+fn pretty(v: serde_json::Value) -> String {
+    serde_json::to_string_pretty(&v).unwrap_or_default()
+}
+
+/// The instructions for `c` with its key.
+pub fn setup(c: &AiClient, key: &str) -> Option<Setup> {
     let exe = exe_path()?.to_string_lossy().to_string();
-    let desktop = json!({"mcpServers": {defs::SERVER_NAME: {"command": exe, "args": ["mcp"]}}});
-    Some(Setup {
-        claude_code: format!("claude mcp add --scope user {} -- \"{}\" mcp", defs::SERVER_NAME, exe),
-        desktop_json: serde_json::to_string_pretty(&desktop).unwrap_or_default(),
-        exe,
-    })
+    let name = defs::SERVER_NAME;
+    let server = json!({"command": exe, "args": ["mcp"], "env": {KEY_ENV: key}});
+    let servers = pretty(json!({"mcpServers": {name: server}}));
+    let mut bundle = false;
+    let steps = match c.kind {
+        AiKind::ClaudeCode => vec![
+            step("Run this once in a terminal (for every project of this user):", Some(format!(
+                "claude mcp add --transport stdio --scope user --env {KEY_ENV}={key} {name} -- {} mcp",
+                shell_path(&exe)
+            ))),
+            step("Then start a new Claude Code session: it lists the \"cernux\" tools (/mcp shows them).", None),
+        ],
+        AiKind::ClaudeDesktop => {
+            bundle = true;
+            vec![
+                step("Either save the extension below and open it with Claude Desktop (Settings > Extensions), or add this to Claude Desktop's configuration file (Settings > Developer > Edit Config: claude_desktop_config.json, inside its \"mcpServers\" if it already has one), then restart Claude Desktop:", Some(servers)),
+            ]
+        }
+        AiKind::Cursor => vec![step(
+            "Add this to ~/.cursor/mcp.json (inside its \"mcpServers\" if it already has one), then check Cursor's Settings > MCP:",
+            Some(servers),
+        )],
+        AiKind::VsCode => vec![step(
+            "In VS Code, run \"MCP: Open User Configuration\" and add this to mcp.json (inside its \"servers\" if it already has one):",
+            Some(pretty(json!({"servers": {name: {"type": "stdio", "command": exe, "args": ["mcp"], "env": {KEY_ENV: key}}}}))),
+        )],
+        AiKind::GeminiCli => vec![step(
+            "Add this to ~/.gemini/settings.json (inside its \"mcpServers\" if it already has one), then restart Gemini CLI (/mcp lists the tools):",
+            Some(servers),
+        )],
+        AiKind::Codex => {
+            let q = |v: &str| serde_json::to_string(v).unwrap_or_default();
+            vec![step(
+                "Add this to ~/.codex/config.toml, then start Codex again:",
+                Some(format!("[mcp_servers.{name}]\ncommand = {}\nargs = [\"mcp\"]\nenv = {{ {KEY_ENV} = {} }}", q(&exe), q(key))),
+            )]
+        }
+        AiKind::Other => vec![
+            step("Add Cernux as a local (stdio) MCP server: run this program with the argument \"mcp\" and this environment variable.", None),
+            step("Program:", Some(exe.clone())),
+            step("Argument:", Some("mcp".into())),
+            step("Environment variable:", Some(format!("{KEY_ENV}={key}"))),
+            step("In the common JSON format:", Some(servers)),
+        ],
+    };
+    Some(Setup { exe, steps, bundle })
 }
 
 fn platform() -> &'static str {
@@ -49,8 +117,8 @@ fn platform() -> &'static str {
     }
 }
 
-/// manifest.json of the bundle (MCPB manifest version 0.3).
-pub fn manifest(server_file: &str) -> serde_json::Value {
+/// manifest.json of the bundle (MCPB manifest version 0.3), with the assistant's key.
+pub fn manifest(server_file: &str, key: &str) -> serde_json::Value {
     let tools: Vec<serde_json::Value> = defs::tools()
         .as_array()
         .map(|a| a.iter().map(|t| json!({"name": t["name"], "description": t["description"]})).collect())
@@ -61,26 +129,26 @@ pub fn manifest(server_file: &str) -> serde_json::Value {
         "display_name": "Cernux",
         "version": env!("CARGO_PKG_VERSION"),
         "description": "Use the SSH sessions open in Cernux: each session authorized by you in Cernux, commands approved there.",
-        "long_description": "Claude reaches only the SSH sessions open in the Cernux app on this computer, after you authorize each one in Cernux. Commands run in a separate \"Claude\" terminal tab, approved one by one unless you allow a host to run them freely; reading or typing in your own tab are separate options (typing is always approved). Requires Cernux running, unlocked, with Settings > Claude > \"Allow Claude to connect\" on. This bundle contains a copy of the Cernux program: set it up again after updating Cernux.",
+        "long_description": "Claude reaches only the SSH sessions open in the Cernux app on this computer, after you authorize each one in Cernux. Commands run in a separate terminal tab named after this assistant, approved one by one unless you allow a host to run them freely; reading or typing in your own tab are separate options (typing is always approved). Requires Cernux running and unlocked, with Settings > AI assistants > \"Allow AI assistants to connect\" on. This bundle contains this assistant's key and a copy of the Cernux program: keep it private, and save it again after updating Cernux.",
         "author": {"name": "The Cernux authors", "url": "https://github.com/cernux/cernux"},
         "homepage": "https://github.com/cernux/cernux",
         "license": "GPL-3.0-or-later",
         "server": {
             "type": "binary",
             "entry_point": server_file,
-            "mcp_config": {"command": format!("${{__dirname}}/{server_file}"), "args": ["mcp"]}
+            "mcp_config": {"command": format!("${{__dirname}}/{server_file}"), "args": ["mcp"], "env": {KEY_ENV: key}}
         },
         "tools": tools,
         "compatibility": {"platforms": [platform()]}
     })
 }
 
-/// Write the bundle to `dest`.
-pub fn write_bundle(dest: &Path) -> std::io::Result<()> {
+/// Write the bundle to `dest` (it contains the assistant's key).
+pub fn write_bundle(dest: &Path, key: &str) -> std::io::Result<()> {
     let exe = exe_path().ok_or_else(|| std::io::Error::other("cannot find the Cernux program"))?;
     let bin = std::fs::read(&exe)?;
     let server_file = if cfg!(windows) { "server/cernux-mcp.exe" } else { "server/cernux-mcp" };
-    let manifest = serde_json::to_vec_pretty(&manifest(server_file)).map_err(std::io::Error::other)?;
+    let manifest = serde_json::to_vec_pretty(&manifest(server_file, key)).map_err(std::io::Error::other)?;
     let tmp = dest.with_extension("mcpb.part");
     let res = (|| {
         let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
@@ -192,16 +260,34 @@ mod tests {
 
     #[test]
     fn manifest_has_the_required_fields() {
-        let m = manifest("server/cernux-mcp");
+        let key = "k".repeat(64);
+        let m = manifest("server/cernux-mcp", &key);
         for k in ["manifest_version", "name", "version", "description", "author", "server"] {
             assert!(!m[k].is_null(), "{k}");
         }
         assert_eq!(m["server"]["type"], "binary");
         assert_eq!(m["server"]["mcp_config"]["args"][0], "mcp");
+        assert_eq!(m["server"]["mcp_config"]["env"][KEY_ENV], key);
         assert_eq!(m["tools"].as_array().unwrap().len(), defs::tools().as_array().unwrap().len());
-        let s = setup().unwrap();
-        assert!(s.claude_code.starts_with("claude mcp add --scope user cernux -- \"") && s.claude_code.ends_with("\" mcp"));
-        let j: serde_json::Value = serde_json::from_str(&s.desktop_json).unwrap();
-        assert_eq!(j["mcpServers"]["cernux"]["args"][0], "mcp");
+    }
+
+    #[test]
+    fn setup_instructions_carry_the_key() {
+        let key = "0123456789abcdef".repeat(4);
+        let c = |kind| AiClient { id: "a".into(), name: "x".into(), kind, enabled: true };
+        let code = |kind| setup(&c(kind), &key).unwrap().steps.iter().filter_map(|s| s.code.clone()).collect::<Vec<_>>().join("\n");
+        let cc = code(AiKind::ClaudeCode);
+        assert!(cc.starts_with(&format!("claude mcp add --transport stdio --scope user --env CERNUX_AI_KEY={key} cernux -- ")) && cc.ends_with(" mcp"), "{cc}");
+        for kind in [AiKind::ClaudeDesktop, AiKind::Cursor, AiKind::GeminiCli] {
+            let j: serde_json::Value = serde_json::from_str(&code(kind)).unwrap();
+            assert_eq!(j["mcpServers"]["cernux"]["args"][0], "mcp");
+            assert_eq!(j["mcpServers"]["cernux"]["env"]["CERNUX_AI_KEY"], key);
+        }
+        let j: serde_json::Value = serde_json::from_str(&code(AiKind::VsCode)).unwrap();
+        assert_eq!(j["servers"]["cernux"]["type"], "stdio");
+        let t = code(AiKind::Codex);
+        assert!(t.starts_with("[mcp_servers.cernux]\ncommand = \"") && t.contains(&format!("env = {{ CERNUX_AI_KEY = \"{key}\" }}")), "{t}");
+        assert!(code(AiKind::Other).contains(&format!("CERNUX_AI_KEY={key}")));
+        assert!(setup(&c(AiKind::ClaudeDesktop), &key).unwrap().bundle);
     }
 }
