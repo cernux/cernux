@@ -84,14 +84,17 @@ rustls-platform-verifier = "0.7"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# `cernux mcp` finds the app's data folder (where its Claude socket is) as Tauri does (D43); already
+# in the dependency tree through Tauri.
+dirs = "7"
 
 # Mouse position/button while a detached window is dragged by its title bar (windrag.rs); both
 # are already in the dependency tree through Tauri.
 # Also the title bar / taskbar icons at the window's DPI (brand.rs).
 [target.'cfg(windows)'.dependencies]
 # Also: the KeePassXC named pipe's server must run as this user (keepass.rs); rename without
-# replacing (sftp.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# replacing (sftp.rs); Claude's named pipe for this user only (winsec.rs, D43).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # macOS Dock icon in the theme's colours (brand.rs); already in the dependency tree through Tauri.
 [target.'cfg(target_os = "macos")'.dependencies]

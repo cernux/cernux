@@ -19,10 +19,11 @@ import {
   ZOOM_MIN,
 } from "../prefs";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
 import { ask, askText } from "./dialogs";
 import { passwordStrength } from "../logic";
-import type { BackupSummary, Inventory, ProviderKind, ProviderView, Settings, StateView } from "../types";
+import type { BackupSummary, ClaudeSetup, Inventory, ProviderKind, ProviderView, Settings, StateView } from "../types";
 import { Field, Modal, SecretInput, StateBadge } from "./ui";
 import { IconTrash } from "./icons";
 import { CernuxLogo, CernuxMark } from "./Brand";
@@ -40,7 +41,9 @@ const KIND_LABEL: Record<ProviderKind, string> = {
 };
 
 export default function SettingsDialog(props: { state: StateView; version: string; reload: () => void; toast: ToastFn; onClose: () => void }) {
-  const [tab, setTab] = useState<"providers" | "contexts" | "sources" | "general" | "hosts" | "backup" | "security" | "about">("providers");
+  const [tab, setTab] = useState<"providers" | "contexts" | "sources" | "general" | "claude" | "hosts" | "backup" | "security" | "about">(
+    "providers",
+  );
   return (
     <Modal title="Settings" onClose={props.onClose} wide>
       <div className="settings-tabs">
@@ -50,6 +53,7 @@ export default function SettingsDialog(props: { state: StateView; version: strin
             ["contexts", "Contexts"],
             ["sources", "Sources"],
             ["general", "General"],
+            ["claude", "Claude"],
             ["hosts", "Known hosts"],
             ["backup", "Backup"],
             ["security", "Security"],
@@ -65,6 +69,7 @@ export default function SettingsDialog(props: { state: StateView; version: strin
       {tab === "contexts" && <Contexts {...props} />}
       {tab === "sources" && <SourceFiles {...props} />}
       {tab === "general" && <General {...props} />}
+      {tab === "claude" && <ClaudeTab {...props} />}
       {tab === "hosts" && <KnownHosts {...props} />}
       {tab === "backup" && <Backup {...props} />}
       {tab === "security" && <Security {...props} />}
@@ -950,6 +955,109 @@ function General(props: { state: StateView; version: string; reload: () => void;
           Save
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Claude Code / Claude Desktop through Cernux's MCP server (D43). */
+function ClaudeTab(props: { state: StateView; reload: () => void; toast: ToastFn }) {
+  const [enabled, setEnabled] = useState(props.state.settings.claude_enabled);
+  const [revoke, setRevoke] = useState(props.state.settings.claude_revoke_on_lock);
+  const [setup, setSetup] = useState<ClaudeSetup | null>(null);
+  const load = () =>
+    api
+      .claudeSetup()
+      .then(setSetup)
+      .catch(() => {});
+  useEffect(() => {
+    load();
+  }, []);
+  const saveSettings = (claude_enabled: boolean, claude_revoke_on_lock: boolean) =>
+    api
+      .settingsUpdate({ ...props.state.settings, claude_enabled, claude_revoke_on_lock })
+      .then(() => {
+        setEnabled(claude_enabled);
+        setRevoke(claude_revoke_on_lock);
+        props.reload();
+        window.setTimeout(load, 300);
+      })
+      .catch((e) => props.toast("error", errorMessage(e)));
+  const copy = (text: string) =>
+    writeText(text)
+      .then(() => props.toast("ok", "Copied."))
+      .catch((e) => props.toast("error", errorMessage(e)));
+  const saveBundle = async () => {
+    const path = await save({ defaultPath: "cernux.mcpb", filters: [{ name: "Claude Desktop extension", extensions: ["mcpb"] }] });
+    if (!path) return;
+    api
+      .claudeBundleSave(path.endsWith(".mcpb") ? path : path + ".mcpb")
+      .then(() => props.toast("ok", "Saved: open it with Claude Desktop to install it."))
+      .catch((e) => props.toast("error", errorMessage(e)));
+  };
+  return (
+    <div className="settings-tab claude-tab">
+      <p className="small">
+        Claude (Claude Code or Claude Desktop, on this computer) can use your SSH sessions through Cernux: it runs commands in its own “Claude” tab
+        on the same connection and, only if you allow it, reads or types in your tab. Each session is authorized by you the first time Claude
+        uses it; Claude never sees your passwords.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={enabled} onChange={(e) => saveSettings(e.target.checked, revoke)} />
+        Allow Claude to connect
+      </label>
+      {setup && (
+        <small className={setup.error ? "hint error" : "hint"}>
+          {setup.error
+            ? `Not listening: ${setup.error}`
+            : setup.listening
+              ? "Listening (only for your user on this computer)."
+              : "Off: nothing listens."}
+        </small>
+      )}
+      <label className="check">
+        <input type="checkbox" checked={revoke} onChange={(e) => saveSettings(enabled, e.target.checked)} />
+        Withdraw every authorization given to Claude when Cernux locks
+      </label>
+      <h3>Set up Claude</h3>
+      {setup?.claude_code ? (
+        <>
+          <p className="small">Claude Code: run this once in a terminal.</p>
+          <div className="row">
+            <code className="claude-snippet">{setup.claude_code}</code>
+            <button onClick={() => copy(setup.claude_code!)}>Copy</button>
+          </div>
+          <p className="small">
+            Claude Desktop: save the extension and open it with Claude Desktop (Settings &gt; Extensions), or add this to its configuration file
+            (claude_desktop_config.json).
+          </p>
+          <div className="row">
+            <button onClick={saveBundle}>Save the extension (.mcpb)…</button>
+            <button onClick={() => copy(setup.desktop_json!)}>Copy the configuration</button>
+          </div>
+          <pre className="claude-snippet">{setup.desktop_json}</pre>
+          <small className="hint">
+            These point to this copy of Cernux ({setup.exe}): set Claude up again if you move it. Cernux must be open and unlocked for Claude to
+            use it.
+          </small>
+        </>
+      ) : (
+        <p className="small muted">The path of this program could not be found: Claude cannot be set up from here.</p>
+      )}
+      <h3>Your responsibility</h3>
+      <ul className="small claude-resp">
+        <li>
+          Read every command before you approve it: an approved command runs with your account on that server (as root in a root session) and can
+          send data anywhere the server can reach.
+        </li>
+        <li>“Run without asking” lets Claude run any command on that host for the whole session: keep it for hosts where that is acceptable.</li>
+        <li>
+          Do not let Claude click Cernux for you (computer use, or commands on this computer): the approvals only protect you if you give them.
+        </li>
+        <li>
+          What Claude reads goes to Claude (Anthropic); the output of servers can try to mislead it. Any program running as your user on this computer
+          could also use this connection.
+        </li>
+      </ul>
     </div>
   );
 }

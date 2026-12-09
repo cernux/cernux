@@ -11,6 +11,7 @@ import ConnectFlow, { FlowSpec } from "./ConnectFlow";
 import SavePasswordDialog from "./SavePasswordDialog";
 import TerminalView from "./LazyTerminal";
 import { Modal, Toasts, useToasts } from "./ui";
+import { ClaudeTabButtons, useClaudeStatus } from "./Claude";
 import { IconClose, IconDetach, IconFolder, IconGrid, IconImport, IconInfo, IconLock, IconPlus, IconSettings, IconWindows } from "./icons";
 import { CernuxMark } from "./Brand";
 import UpdateCard from "./UpdateCard";
@@ -24,6 +25,8 @@ interface Tab {
   /** "web01 (2)": fixed when the tab opens (the lowest number free for that title), kept when
    * tabs are reordered or others close. */
   num: number;
+  /** Claude's terminal (D43): in separate-windows mode its window opens behind. */
+  claude?: boolean;
 }
 
 /** Lowest number not used by an open tab with the same title. */
@@ -177,6 +180,28 @@ export default function MainView() {
     const unHover = listen<{ x: number | null }>("tab-drag-hover", (e) =>
       setDropIndex(e.payload.x === null ? null : tabIndexAt(e.payload.x / getZoom())),
     );
+    // Claude opened its terminal on a session (D43): a new tab right after that session's, not
+    // activated (the user's keys stay where they are). In separate-windows mode it becomes a
+    // window like the others (opened without taking the focus).
+    const unClaude = listen("claude-state", () => {
+      api
+        .sessionList()
+        .then((list) => {
+          const fresh = list.filter((x) => x.claude_of && !x.closed && (!x.window || x.window === "main"));
+          if (!fresh.length) return;
+          setTabs((tabs) => {
+            let n = tabs;
+            for (const s of fresh) {
+              if (n.some((t) => t.sessionId === s.id)) continue;
+              const at = n.findIndex((t) => t.sessionId === s.claude_of);
+              const tab = { sessionId: s.id, title: s.title, closed: false, hostKey: s.subject || undefined, num: nextNum(n, s.title), claude: true };
+              n = at < 0 ? [...n, tab] : [...n.slice(0, at + 1), tab, ...n.slice(at + 1)];
+            }
+            return n;
+          });
+        })
+        .catch(() => {});
+    });
     // Data changed (here or in a dialog window).
     const unState = listen("state-changed", () => reload());
     // Source files changed on disk and were synced in the background.
@@ -203,6 +228,7 @@ export default function MainView() {
       un.then((f) => f());
       unHover.then((f) => f());
       unState.then((f) => f());
+      unClaude.then((f) => f());
       unSync.then((f) => f());
       unDrop.then((f) => f());
     };
@@ -210,6 +236,10 @@ export default function MainView() {
 
   // Activity heartbeat for the backend inactivity lock (throttled).
   useActivityPing();
+  // Claude's state of each tab (D43).
+  const claude = useClaudeStatus();
+  const claudeWaitingTab = (sid: string) =>
+    Object.values(claude).find((c) => c.terminal && c.user_session === sid && c.state === "approval")?.session_id ?? null;
 
   const openDialog = (kind: "settings" | "import" | "host" | "profile", id: string | null = null) =>
     api.dialogOpen(kind, id).catch((e) => toast("error", errorMessage(e)));
@@ -389,7 +419,7 @@ export default function MainView() {
 
   const detach = async (tab: Tab, atCursor = false) => {
     try {
-      await api.windowDetach(tab.sessionId, tab.title, atCursor, terminalTheme().background);
+      await api.windowDetach(tab.sessionId, tab.title, atCursor, terminalTheme().background, !!tab.claude && !atCursor);
       setTabs((ts) => {
         const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
         if (active === tab.sessionId) setActive(rest[rest.length - 1]?.sessionId ?? null);
@@ -676,6 +706,7 @@ export default function MainView() {
                   <IconFolder />
                 </button>
               )}
+              {!tab.closed && <ClaudeTabButtons status={claude[tab.sessionId]} sessionId={tab.sessionId} onError={(m) => toast("error", m)} />}
               <button className="icon" title="Disconnect and close" onClick={(e) => (e.stopPropagation(), closeTab(tab))}>
                 <IconClose />
               </button>
@@ -700,6 +731,11 @@ export default function MainView() {
                 tabKeys={tabKeys}
                 onError={termError}
                 onClosed={() => setTabs((ts) => ts.map((x) => (x.sessionId === tab.sessionId ? { ...x, closed: true } : x)))}
+                claudeWaiting={
+                  claudeWaitingTab(tab.sessionId) && tabs.some((t) => t.sessionId === claudeWaitingTab(tab.sessionId))
+                    ? () => setActive(claudeWaitingTab(tab.sessionId))
+                    : undefined
+                }
               />
             ))}
           </Suspense>

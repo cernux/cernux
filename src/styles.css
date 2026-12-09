@@ -120,6 +120,13 @@ body.resizing { cursor: col-resize; user-select: none; }
 .tab button.icon svg { width: 15px; height: 15px; }
 .tab .dot { width: 7px; height: 7px; }
 .tab-root { font-size: 10px; font-weight: 600; line-height: 1; padding: 2px 5px; border-radius: 8px; color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 60%, transparent); text-transform: uppercase; letter-spacing: .04em; }
+.tab-claude { font-size: 10px; font-weight: 600; line-height: 1; padding: 2px 5px; border-radius: 8px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); letter-spacing: .02em; white-space: nowrap; }
+.tab-claude.running { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.tab-claude.approval, .tab-claude.asking { color: var(--warn); border-color: var(--warn); animation: claude-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes claude-pulse { from { opacity: 1; } to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .tab-claude.approval, .tab-claude.asking { animation: none; } }
+.reattach-box .tab-claude { background: var(--panel); padding: 4px 6px; }
+.reattach.claude-btn { cursor: pointer; }
 .tab:hover { color: var(--text); }
 .tab.active { background: var(--term); color: var(--term-text); }
 .tabs.drop-target { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
@@ -385,3 +392,20 @@ pre.licences {
 .update-progress { display: flex; flex-direction: column; gap: 4px; }
 .update-progress progress { width: 100%; accent-color: var(--accent); }
 .update-notes { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: 13px; line-height: 1.5; max-height: 55vh; overflow: auto; margin: 0; }
+
+/* Claude (D43): consent and approval bars, never focused; buttons inactive for their first moments. */
+.osc-ask.claude-bar { top: 10px; bottom: auto; flex-direction: column; align-items: stretch; gap: 6px; width: min(760px, calc(100% - 40px)); }
+.osc-ask.claude-bar .small { flex-basis: auto; }
+.detached .osc-ask.claude-bar { top: 40px; } /* below the window's buttons (Stop stays reachable) */
+.osc-ask.claude-notice { width: auto; flex-direction: row; }
+.osc-ask.claude-bar.approval { border-color: var(--warn); }
+.claude-bar .claude-head { text-align: center; }
+.claude-row { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; }
+.claude-bar.arming button { opacity: .5; cursor: progress; }
+.claude-cmd { margin: 0; max-height: 30vh; overflow: auto; padding: 6px 8px; border-radius: 4px; background: var(--bg); border: 1px solid var(--border); font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; user-select: text; }
+.claude-reason { font-size: 12px; overflow-wrap: anywhere; }
+.claude-reason code { font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+.claude-root { margin-left: 6px; vertical-align: 1px; }
+.claude-settings label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.claude-snippet { display: block; flex: 1; min-width: 0; margin: 0; padding: 6px 8px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--border); font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; user-select: text; }
+.claude-resp { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }

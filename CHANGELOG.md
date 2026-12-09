@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**New**
+* Claude (Claude Code or Claude Desktop, on this computer) can work in your SSH sessions through
+  Cernux: it runs commands in a "Claude" tab of its own on the same connection and, only if you
+  allow it, reads your tab or types in it (always with your approval). Off until you switch it on
+  in Settings › Claude, which also shows how to set Claude up. Each host can be set to ask, to
+  allow (each command approved, or without asking) or to forbid Claude; each session is
+  authorized by you the first time Claude uses it, and the tab's Stop and Revoke buttons end it
+  at once (DECISIONS D43, docs/integrations/CLAUDE.md).
+
 ## 0.2.4 — 2026-12-07
 
 **New**

@@ -2,6 +2,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AgentIdentityView,
+  ClaudeConfig,
+  ClaudeSetup,
+  ClaudeTabStatus,
+  ClaudeAccess,
+  ClaudeTabAccess,
   ConnectEvent,
   ConnectRequest,
   ConnectResponse,
@@ -120,6 +125,8 @@ export const api = {
       sudo: SudoConfig;
       /** undefined = keep, null = forget */
       login_key?: LoginKey | null;
+      /** undefined = keep */
+      claude?: ClaudeConfig;
     },
   ) => invoke<void>("host_update", { hostId, patch }),
   hostSetSudo: (hostId: string, sudo: SudoConfig) => invoke<void>("host_set_sudo", { hostId, sudo }),
@@ -169,6 +176,8 @@ export const api = {
     login_key?: LoginKey | null;
     list_id?: string | null;
     new_list_name?: string | null;
+    /** undefined = keep */
+    claude?: ClaudeConfig;
   }) => invoke<string>("profile_save", { input }),
   profileDuplicate: (id: string) => invoke<string>("profile_duplicate", { id }),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),
@@ -204,8 +213,14 @@ export const api = {
   sessionList: () => invoke<SessionInfo[]>("session_list"),
 
   /** `background`: the terminal's "#rrggbb" background, shown while the new window loads. */
-  windowDetach: (sessionId: string, title: string, atCursor = false, background?: string) =>
-    invoke<void>("window_detach", { sessionId, title, atCursor, background: /^#[0-9a-f]{6}$/i.test(background ?? "") ? background : null }),
+  windowDetach: (sessionId: string, title: string, atCursor = false, background?: string, unfocused = false) =>
+    invoke<void>("window_detach", {
+      sessionId,
+      title,
+      atCursor,
+      background: /^#[0-9a-f]{6}$/i.test(background ?? "") ? background : null,
+      unfocused,
+    }),
   /** Detached window: its tab handle is dragged ("move"), dropped ("drop": true = re-attached) or not ("cancel"). */
   windowTabDrag: (phase: "move" | "drop" | "cancel") => invoke<boolean>("window_tab_drag", { phase }),
   windowSession: () => invoke<string | null>("window_session"),
@@ -235,6 +250,18 @@ export const api = {
     invoke<void>("session_send_password", { sessionId, providerId, credentialRef }),
   /** "Become root" bar: remember the entry that opened the root shell (true), or close the bar. */
   sessionSudoAnswer: (sessionId: string, remember: boolean) => invoke<void>("session_sudo_answer", { sessionId, remember }),
+
+  /** Claude (D43): each tab's state (main window: all; a terminal window: its own). */
+  claudeStatus: () => invoke<ClaudeTabStatus[]>("claude_status"),
+  claudeConsent: (sessionId: string, id: number, answer: { allow: boolean; access: ClaudeAccess; tab: ClaudeTabAccess; never: boolean }) =>
+    invoke<void>("claude_consent", { sessionId, id, answer }),
+  claudeApprove: (sessionId: string, id: number, run: boolean) => invoke<void>("claude_approve", { sessionId, id, run }),
+  /** Refuse the pending request and press Ctrl+C in what Claude runs. */
+  claudeStop: (sessionId: string) => invoke<void>("claude_stop", { sessionId }),
+  /** Claude loses this session (asked again next time). */
+  claudeRevoke: (sessionId: string) => invoke<void>("claude_revoke", { sessionId }),
+  claudeSetup: () => invoke<ClaudeSetup>("claude_setup"),
+  claudeBundleSave: (path: string) => invoke<void>("claude_bundle_save", { path }),
 
   sftpFromSession: (sessionId: string) => invoke<void>("sftp_from_session", { sessionId }),
   sftpOpenWindow: (sftpId: string) => invoke<void>("sftp_open_window", { sftpId }),

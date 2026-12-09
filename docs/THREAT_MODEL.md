@@ -17,7 +17,7 @@ mitigation, said plainly.
 | `BW_SESSION` | Cernux memory; child-process environment during `bw` calls |
 | KeePass association (id + public id key) | Encrypted vault |
 | Inventories, IPs, references, known host keys | Encrypted vault |
-| Terminal output | Memory only (scrollback ≤ 2 MiB per session) |
+| Terminal output | Memory only (scrollback ≤ 2 MiB per session); sent to Claude only from sessions the user authorized (D43) |
 | App master password / DEK | Never stored / memory while unlocked |
 
 ## Trust boundaries
@@ -30,6 +30,9 @@ mitigation, said plainly.
 5. **Backend ↔ Zabbix / Proxmox VE** (network; HTTPS; the answers are untrusted data).
 6. **Imported files** (untrusted data).
 7. **Backend ↔ GitHub Releases** (update check and packages; only signed packages are installed).
+8. **Backend ↔ Claude** (D43, off by default): the `cernux mcp` bridge started by Claude Code or
+   Claude Desktop, over a user-only local socket / named pipe. Claude's requests are untrusted:
+   Claude can be steered by what servers print.
 
 ## Threats and mitigations (STRIDE-style)
 
@@ -69,9 +72,16 @@ mitigation, said plainly.
 | Malicious update (D40) | Packages checked against the built-in minisign public key before anything is installed; the signature names its version (no replay of an old signed package, only newer versions offered); HTTPS; the private key only in repository secrets used by the `sign` job (read-only token; it accepts exactly the build jobs' artifacts and checks them against their checksums; no dependency or third-party code runs while the key is present, and the third-party SBOM action only runs after signing; `publish` checks every file against checksums handed over as the `sign` job's output) and in the owner's backup; installing only on the user's click; deb/rpm through `pkexec` with absolute paths, never a password typed into Cernux; on macOS only a program inside an application bundle replaces itself | Theft of the signing key together with control of the releases; a same-user process swapping the verified package in Cernux's private folder before `pkexec` reads it (same-user malware is out of scope) |
 | Withheld updates (freeze) | `latest.json` is not signed, only the packages it lists: it is protected by HTTPS, GitHub and the release's checksums and provenance; a manifest cannot offer an older version (only newer versions, and the signature names the version); the release workflow refuses a version that is not higher than the latest release | Whoever controls the GitHub releases, or a mirror set with `CERNUX_UPDATE_URL`, can withhold updates (keep announcing the current version, or remove `latest.json`) without the app noticing; an attacker on the network can block the check (it then retries hourly) |
 | Update check revealing usage | One request shortly after unlocking and then once a day, counting time spent suspended (hourly while it fails) to github.com, redirected to GitHub's download host: the URL and the plugin's User-Agent, no identifier; can be switched off | GitHub sees the IP address and the time |
+| Another local user driving the sessions through the Claude endpoint (D43) | Off by default (nothing listens); Unix socket in the private data folder (0700) with mode 0600, peer uid checked (SO_PEERCRED / getpeereid), the bridge also checks the socket's owner; Windows pipe named after the user's SID with a DACL for that user only, first instance only, remote clients refused, both ends check the other process's user SID | Any program running as the same user can connect like Claude does (it still needs the user's consent in Cernux for each session) |
+| Claude acting without the user's knowledge (D43) | Per host: Forbidden hosts are never listed; per session: a consent bar the first time each Claude connection uses it (before that only tab names are shown); approval of each command unless the host is set to "without asking"; typing in the user's own tab always approved; consent ends with the session, the client, Revoke, or the lock (default); Stop refuses the pending request and sends Ctrl+C; every command runs visibly in a terminal tab (no hidden channel) | "Run without asking" allows any command for the session; Claude's other tools (local shell, computer use) are outside Cernux |
+| Server output steering Claude (prompt injection, D43) | Output is always returned framed as untrusted data from the server; commands still need the user's approval; the bar shows the exact command (control, invisible and direction-changing characters refused) apart from Claude's reason, marked as not verified | With "without asking", an injected instruction can run commands with the session's account; data can leave through an approved command |
+| Accidental or forced approval (D43) | Cancel is the default; the bar never takes the keyboard focus (Enter goes to the terminal); clicks are ignored for 1.5 s after it appears and the backend refuses an answer given within 1 s; one request at a time per tab; "as root" shown for root shells | Claude controlling the screen (computer use) could click it: the user must not allow that |
+| Claude typing into the user's tab over the user (D43) | Only with "Read and type"; refused when the line has the user's text, a full-screen program is open or output is flowing, re-checked after the approval; the user's keys are held while it runs (Ctrl+C passes); marked `: claude;` in the history | — |
+| Secrets reaching Claude (D43) | Cernux never gives Claude passwords; concealed text (SGR 8) removed from what it reads; the user's tab only from the consent on, and only with "Read" | Secrets printed by commands or shown in the terminal go to Claude (Anthropic) |
 | Supply chain | Lockfiles, pinned versions, CI audit, SBOM, checksums; new crate versions proposed only after a week | Upstream compromise |
 
 ## Out of scope
 
-Malware/root on the client, physical memory attacks while unlocked, compromised password
+Malware/root on the client, physical memory attacks while unlocked, Claude's own tools outside
+Cernux (D43), compromised password
 managers, compromised SSH servers (beyond host-key pinning), side channels.

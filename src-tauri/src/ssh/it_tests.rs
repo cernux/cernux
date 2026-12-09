@@ -57,6 +57,7 @@ async fn harness(addr: &str, port: u16, user: &str) -> H {
             login_key: None,
             entry_title: None,
             missing: false,
+            claude: Default::default(),
         });
         Ok(())
     })
@@ -949,6 +950,7 @@ async fn ssh_it_key_then_password_and_saved_password() {
                 list_id: None,
                 has_saved_password: false,
                 save_offer_declined: false,
+                claude: Default::default(),
             });
             s.profile_secrets.insert("p-dave".into(), crate::model::ProfileSecret { password: "dave-pass-123".into() });
             Ok(())
@@ -991,5 +993,133 @@ async fn ssh_it_key_then_password_and_saved_password() {
     h.app.mutate(|s| Ok(s.profiles.iter_mut().find(|p| p.id == "p-alice").unwrap().save_offer_declined = true)).await.unwrap();
     let evs = drive(&h, preq("p-alice"), vec![("password", Some("alice-pass-123".into()))], false).await;
     assert!(has(&evs, "connected") && !has(&evs, "save_offer"), "{evs:?}");
+    h.app.sessions.close_all().await;
+}
+
+/// Claude's bar shown on `s` (waits for it), while the tool call `call` waits for the answer.
+async fn wait_claude_ui(s: &super::Session, call: &mut tokio::task::JoinHandle<(String, bool)>) -> crate::claude::ClaudeUi {
+    for _ in 0..300 {
+        if let Some(u) = s.claude_ui() {
+            return u;
+        }
+        if call.is_finished() {
+            panic!("the call ended without asking: {:?}", call.await);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no Claude bar on {}", s.title);
+}
+
+fn ui_id(u: &crate::claude::ClaudeUi) -> u64 {
+    match u {
+        crate::claude::ClaudeUi::Consent { id, .. } | crate::claude::ClaudeUi::Approval { id, .. } => *id,
+    }
+}
+
+/// D43: Claude's tools on a real server: consent, the Claude terminal with exact output and exit
+/// statuses, long commands, Ctrl+C, the user's tab (always approved), approval refused,
+/// Forbidden hosts hidden, the Claude terminal closed with its session.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_claude_tools() {
+    use crate::claude::{call_tool, ClaudeUi, ConsentAnswer};
+    use crate::model::{ClaudeAccess, ClaudeTab};
+    use serde_json::json;
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "bob").await;
+    let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![("password", Some("bob-pass-123".into()))], true).await;
+    let sid = evs.iter().find(|e| e["type"] == "connected").expect("connected")["session_id"].as_str().unwrap().to_string();
+    let user = h.app.sessions.get(&sid).unwrap();
+    user.wait_prompt(Duration::from_millis(400), Duration::from_secs(10)).await;
+    h.app.claude.apply_settings(true);
+    h.app.claude.register_client(7, "test-client 1.0".into());
+    let short: String = sid.chars().take(8).collect();
+    let call = |name: &'static str, args: Value| {
+        let app = h.app.clone();
+        tokio::spawn(async move { call_tool(&app, 7, name, args).await })
+    };
+
+    // Before consent: only the tab's name.
+    let (t, err) = call("list_sessions", json!({})).await.unwrap();
+    assert!(!err && t.contains(&short) && t.contains("not authorized yet"), "{t}");
+
+    // First command: the consent bar in the user's tab; allowed freely, the user's tab readable/writable.
+    let mut first = call("run_command", json!({"session": short, "command": "echo hi; false", "reason": "test"}));
+    let u = wait_claude_ui(&user, &mut first).await;
+    assert!(matches!(&u, ClaudeUi::Consent { client, .. } if client == "test-client 1.0"), "{u:?}");
+    let early = h.app.claude.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: ClaudeAccess::Free, tab: ClaudeTab::ReadWrite, never: false });
+    assert!(early.is_err(), "a click in the bar's first second is refused");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let saved = h.app.claude.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: ClaudeAccess::Free, tab: ClaudeTab::ReadWrite, never: false }).unwrap();
+    assert_eq!(saved.map(|c| c.access), Some(ClaudeAccess::Free));
+    let (t, err) = first.await.unwrap();
+    assert!(!err && t.contains("exit status 1") && t.contains("\nhi\n"), "{t}");
+    assert!(!t.contains("__claude") && !t.contains("5379"), "only the command's own output: {t}");
+    let term = h.app.sessions.children_of(&sid).pop().expect("Claude terminal");
+    assert!(term.title.ends_with("· Claude"));
+
+    // Multi-line, quotes, state kept between commands (cd).
+    let (t, _) = call("run_command", json!({"session": short, "command": "cd /tmp\nfor i in 1 2; do\n  echo \"n$i 'q'\"\ndone", "reason": "t"})).await.unwrap();
+    assert!(t.contains("exit status 0") && t.contains("n1 'q'\nn2 'q'"), "{t}");
+    let (t, _) = call("run_command", json!({"session": short, "command": "pwd; echo a\\\\b", "reason": "t"})).await.unwrap();
+    assert!(t.contains("/tmp\na\\b"), "{t}");
+
+    // Longer than the call: followed with command_status.
+    let (t, _) = call("run_command", json!({"session": short, "command": "sleep 3; echo late", "reason": "t", "wait_seconds": 1})).await.unwrap();
+    assert!(t.contains("still running"), "{t}");
+    let (t, err) = call("run_command", json!({"session": short, "command": "true", "reason": "t"})).await.unwrap();
+    assert!(err && t.contains("still running"), "one command at a time: {t}");
+    let (t, _) = call("command_status", json!({"session": short, "wait_seconds": 10})).await.unwrap();
+    assert!(t.contains("exit status 0") && t.contains("late"), "{t}");
+
+    // Ctrl+C: the shell drops the rest of the line, the prompt tells it ended.
+    let (t, _) = call("run_command", json!({"session": short, "command": "sleep 30", "reason": "t", "wait_seconds": 1})).await.unwrap();
+    assert!(t.contains("still running"), "{t}");
+    let (t, _) = call("interrupt", json!({"session": short})).await.unwrap();
+    assert!(t.contains("ended") || t.contains("exit status"), "{t}");
+    let (t, _) = call("read_screen", json!({"session": short, "lines": 30})).await.unwrap();
+    assert!(t.contains("late") && t.contains("untrusted"), "{t}");
+
+    // The user's tab: typed after the approval (always asked), marked in the history.
+    let mut typed = call("run_in_user_tab", json!({"session": short, "command": "echo FROM_CLAUDE", "reason": "t"}));
+    let u = wait_claude_ui(&user, &mut typed).await;
+    assert!(matches!(&u, ClaudeUi::Approval { text, line: Some(_), .. } if text == "echo FROM_CLAUDE"), "{u:?}");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    h.app.claude.answer_approval(&sid, ui_id(&u), true).unwrap();
+    let (t, err) = typed.await.unwrap();
+    assert!(!err && t.contains(": claude; echo FROM_CLAUDE") && t.contains("prompt is back"), "{t}");
+    assert!(!user.input_held(), "the user's keys come back");
+    let (t, _) = call("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
+    assert!(t.contains("FROM_CLAUDE"), "{t}");
+    // Never after the user's own text on the line.
+    user.note_user_input(b"ls -");
+    let (t, err) = call("run_in_user_tab", json!({"session": short, "command": "id", "reason": "t"})).await.unwrap();
+    assert!(err && t.contains("typed text"), "{t}");
+    user.note_user_input(b"\x15");
+
+    // Revoked: asked again; now each command approved, and the user refuses.
+    h.app.claude.revoke(&h.app, &sid);
+    let mut run = call("run_command", json!({"session": short, "command": "touch /tmp/never", "reason": "t"}));
+    let u = wait_claude_ui(&user, &mut run).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    h.app.claude.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: ClaudeAccess::Approve, tab: ClaudeTab::None, never: false }).unwrap();
+    let a = wait_claude_ui(&term, &mut run).await;
+    assert!(matches!(&a, ClaudeUi::Approval { text, root: false, .. } if text == "touch /tmp/never"), "{a:?}");
+    h.app.claude.answer_approval(&term.id, ui_id(&a), false).unwrap();
+    let (t, err) = run.await.unwrap();
+    assert!(err && t.contains("did not approve"), "{t}");
+    let (t, err) = call("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
+    assert!(err && t.contains("did not allow"), "{t}");
+
+    // Forbidden for this host: invisible.
+    h.app.mutate(|s| Ok(s.claude_config_mut("h1")?.access = ClaudeAccess::Forbidden)).await.unwrap();
+    let (t, _) = call("list_sessions", json!({})).await.unwrap();
+    assert!(!t.contains(&short), "{t}");
+    let (t, err) = call("read_screen", json!({"session": short})).await.unwrap();
+    assert!(err && t.contains("No such session"), "{t}");
+
+    // The Claude terminal ends with its session.
+    h.app.sessions.close(&sid).await.unwrap();
+    assert!(term.is_closed());
     h.app.sessions.close_all().await;
 }

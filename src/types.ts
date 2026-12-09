@@ -155,6 +155,8 @@ export interface Host {
   entry_title: string | null;
   /** No longer in any synced source file (awaiting review). */
   missing: boolean;
+  /** Claude access (D43). */
+  claude: ClaudeConfig;
 }
 
 export type ProfileAuth =
@@ -188,6 +190,8 @@ export interface Profile {
   has_saved_password: boolean;
   /** "Don't ask again" was chosen when offered to save a typed password. */
   save_offer_declined: boolean;
+  /** Claude access (D43). */
+  claude: ClaudeConfig;
 }
 
 /** The typed password worked: where may it be saved. */
@@ -234,6 +238,10 @@ export interface Settings {
   max_import_mib: number;
   /** Look for a new version once a day (D40). */
   check_updates: boolean;
+  /** Claude may connect through Cernux's MCP server (D43). */
+  claude_enabled: boolean;
+  /** Locking withdraws every authorization given to Claude (D43). */
+  claude_revoke_on_lock: boolean;
 }
 
 /** A newer version found by the update check (D40). */
@@ -404,7 +412,9 @@ export type TermEvent =
   | { type: "closed"; reason: string }
   | { type: "locked" }
   /** "Become root" bar above the terminal (null: none). */
-  | { type: "sudo"; ui: SudoUi | null };
+  | { type: "sudo"; ui: SudoUi | null }
+  /** Claude's consent or approval bar above the terminal (null: none), D43. */
+  | { type: "claude"; ui: ClaudeUi | null };
 
 /** What the "Become root" bar shows (D42). */
 export type SudoUi =
@@ -434,6 +444,8 @@ export interface SessionInfo {
   summary: ConnSummary;
   /** Sidebar item: host id, or "p:" + manual connection id. */
   subject: string;
+  /** Claude terminal (D43): the session whose connection it uses. */
+  claude_of: string | null;
 }
 
 export interface PasswordCandidate {
@@ -486,4 +498,48 @@ export interface BackupSummary {
   profiles: number;
   providers: number;
   known_hosts: number;
+}
+
+/** What Claude may do in a host's sessions (D43). */
+export type ClaudeAccess = "ask" | "forbidden" | "approve" | "free";
+/** Access to the user's own tab (typing is always approved). */
+export type ClaudeTabAccess = "none" | "read" | "read_write";
+export interface ClaudeConfig {
+  access: ClaudeAccess;
+  tab: ClaudeTabAccess;
+}
+
+/** Claude's bar above a terminal. */
+export type ClaudeUi =
+  | { type: "consent"; id: number; client: string; title: string; account: string; access: ClaudeAccess; tab: ClaudeTabAccess }
+  | {
+      type: "approval";
+      id: number;
+      client: string;
+      place: "claude_terminal" | "user_tab";
+      account: string;
+      root: boolean;
+      keys: boolean;
+      text: string;
+      reason: string;
+      line: string | null;
+    };
+
+/** Claude's state in a tab. */
+export interface ClaudeTabStatus {
+  session_id: string;
+  state: "approval" | "asking" | "running" | "active";
+  access: ClaudeAccess | null;
+  tab: ClaudeTabAccess | null;
+  clients: string[];
+  terminal: boolean;
+  user_session: string;
+}
+
+export interface ClaudeSetup {
+  exe?: string;
+  claude_code?: string;
+  desktop_json?: string;
+  listening: boolean;
+  error: string | null;
 }

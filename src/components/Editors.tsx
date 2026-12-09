@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
-import type { AgentIdentityView, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig, SudoMethod } from "../types";
+import { ClaudeSettingsEditor } from "./Claude";
+import type { AgentIdentityView, ClaudeConfig, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig, SudoMethod } from "../types";
 import { Field, Modal, StateBadge, SecretInput } from "./ui";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
@@ -141,6 +142,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
   const [username, setUsername] = useState(h.username ?? "");
   const [sudo, setSudo] = useState<SudoConfig>(h.sudo);
   const [loginKey, setLoginKey] = useState<LoginKey | null>(h.login_key ?? null);
+  const [claude, setClaude] = useState<ClaudeConfig>(h.claude ?? { access: "ask", tab: "none" });
   const providerName = (id: string) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)";
 
   const save = async () => {
@@ -152,6 +154,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
         username: username || null,
         sudo,
         login_key: JSON.stringify(loginKey) === JSON.stringify(h.login_key ?? null) ? undefined : loginKey,
+        claude,
       });
       props.onClose();
     } catch (e) {
@@ -179,6 +182,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
       </div>
       <SudoEditor value={sudo} onChange={setSudo} providerName={(id) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)"} />
       <LoginKeyField value={loginKey} onChange={setLoginKey} state={props.state} toast={props.toast} />
+      <ClaudeSettingsEditor value={claude} onChange={setClaude} />
       {h.entry_title && (
         <p className="small muted">
           Shown as “{h.entry_title}” (title of the password-manager entry last used). A label above takes precedence.
@@ -218,6 +222,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
   const [auth, setAuth] = useState<ProfileAuth>(p?.auth ?? { type: "search" });
   const [sudo, setSudo] = useState<SudoConfig>(p?.sudo ?? { enabled: false, source: { type: "same_password" }, method: "sudo_i" });
   const [loginKey, setLoginKey] = useState<LoginKey | null>(p?.login_key ?? null);
+  const [claude, setClaude] = useState<ClaudeConfig>(p?.claude ?? { access: "ask", tab: "none" });
   const [identities, setIdentities] = useState<AgentIdentityView[] | null>(null);
   const [found, setFound] = useState<ProviderResult[] | null>(null);
   // Password saved in Cernux (D34): typed here, sent once after saving the connection.
@@ -244,6 +249,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         login_key: JSON.stringify(loginKey) === JSON.stringify(p?.login_key ?? null) ? undefined : loginKey,
         list_id: listId && listId !== "__new" ? listId : null,
         new_list_name: listId === "__new" ? newList.trim() || null : null,
+        claude,
       });
     } catch (e) {
       return props.toast("error", errorMessage(e));
@@ -494,6 +500,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         <LoginKeyField value={loginKey} onChange={setLoginKey} state={st} toast={props.toast} />
       )}
       <SudoEditor value={sudo} onChange={setSudo} providerName={(id) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)"} />
+      <ClaudeSettingsEditor value={claude} onChange={setClaude} />
       <div className="actions">
         <button
           className="primary"

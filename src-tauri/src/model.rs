@@ -176,6 +176,19 @@ impl State {
             None => Ok(&mut self.host_mut(subject)?.sudo),
         }
     }
+    /// Claude access settings of a session's subject (host id, or "p:" + manual connection id).
+    pub fn claude_config(&self, subject: &str) -> AppResult<ClaudeConfig> {
+        match subject.strip_prefix("p:") {
+            Some(id) => Ok(self.profile(id)?.claude),
+            None => Ok(self.host(subject)?.claude),
+        }
+    }
+    pub fn claude_config_mut(&mut self, subject: &str) -> AppResult<&mut ClaudeConfig> {
+        match subject.strip_prefix("p:") {
+            Some(id) => Ok(&mut self.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("profile".into()))?.claude),
+            None => Ok(&mut self.host_mut(subject)?.claude),
+        }
+    }
     pub fn provider(&self, id: &str) -> Option<&ProviderInstance> {
         self.providers.iter().find(|p| p.id == id)
     }
@@ -413,6 +426,40 @@ pub struct SudoConfig {
     pub login_rejected: Option<String>,
 }
 
+/// What Claude (through Cernux's MCP server) may do in this host's sessions (D43). Asked again,
+/// with these values pre-selected, at the first access to each session.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeAccess {
+    /// Not decided yet: asked at the first access to each session.
+    #[default]
+    Ask,
+    /// Hidden from Claude.
+    Forbidden,
+    /// Each command in the Claude terminal is approved in Cernux.
+    Approve,
+    /// Commands in the Claude terminal run without approval (after the per-session consent).
+    Free,
+}
+
+/// Access to the user's own terminal tab (writing is always approved, command by command).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeTab {
+    #[default]
+    None,
+    Read,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ClaudeConfig {
+    #[serde(default)]
+    pub access: ClaudeAccess,
+    #[serde(default)]
+    pub tab: ClaudeTab,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Host {
     pub id: String,
@@ -443,7 +490,9 @@ pub struct Host {
     pub entry_title: Option<String>,
     /// No longer present in any synced source file of its inventories (awaiting review).
     #[serde(default)]
-    pub missing: bool,
+    pub missing: bool,    /// Claude access (D43).
+    #[serde(default)]
+    pub claude: ClaudeConfig,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -669,7 +718,9 @@ pub struct Profile {
     pub has_saved_password: bool,
     /// "Don't ask again" was chosen when offered to save a typed password.
     #[serde(default)]
-    pub save_offer_declined: bool,
+    pub save_offer_declined: bool,    /// Claude access (D43).
+    #[serde(default)]
+    pub claude: ClaudeConfig,
 }
 
 impl ProfileAuth {
@@ -723,6 +774,11 @@ pub struct Settings {
     /// Look for a new version once a day (D40). The request to GitHub carries nothing about the
     /// user; installing is always asked.
     pub check_updates: bool,
+    /// Claude may connect through Cernux's MCP server (D43). Off by default: nothing listens
+    /// for Claude until it is turned on.
+    pub claude_enabled: bool,
+    /// Locking the app withdraws every authorization given to Claude (D43).
+    pub claude_revoke_on_lock: bool,
 }
 
 impl Default for Settings {
@@ -734,6 +790,8 @@ impl Default for Settings {
             keepalive_secs: 30,
             max_import_mib: 20,
             check_updates: true,
+            claude_enabled: false,
+            claude_revoke_on_lock: true,
         }
     }
 }
@@ -787,7 +845,7 @@ pub fn clean_path(p: &str) -> Option<String> {
 pub const MAX_DISPLAY_NAME: usize = 120;
 
 /// Bidirectional-text controls: they can make a name display as something else.
-fn is_bidi_control(c: char) -> bool {
+pub fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 

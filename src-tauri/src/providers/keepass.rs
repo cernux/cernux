@@ -250,58 +250,10 @@ async fn open_endpoint(path: &str) -> std::io::Result<Box<dyn Stream>> {
         // Pipe names are machine-wide: another user (shared/RDS computer) could create this name
         // before KeePassXC starts. The server process must run as this user.
         use std::os::windows::io::AsRawHandle;
-        if !win_owner::pipe_server_is_current_user(s.as_raw_handle()) {
+        if !crate::winsec::pipe_server_is_current_user(s.as_raw_handle()) {
             return Err(untrusted());
         }
         Ok(Box::new(s))
-    }
-}
-
-#[cfg(windows)]
-mod win_owner {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
-    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
-
-    /// TOKEN_USER of a process, in a u64 buffer (pointer-aligned).
-    unsafe fn token_user(process: HANDLE) -> Option<Vec<u64>> {
-        let mut token: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
-            return None;
-        }
-        let mut len = 0u32;
-        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
-        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
-        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut len);
-        CloseHandle(token);
-        (ok != 0).then_some(buf)
-    }
-
-    pub fn pipe_server_is_current_user(pipe: std::os::windows::io::RawHandle) -> bool {
-        // SAFETY: plain Win32 calls on handles we own or that the OS gives us; every handle opened
-        // here is closed; the TOKEN_USER buffers outlive the SID pointers read from them.
-        unsafe {
-            let mut pid = 0u32;
-            if GetNamedPipeServerProcessId(pipe as HANDLE, &mut pid) == 0 {
-                return false;
-            }
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if process.is_null() {
-                return false;
-            }
-            let other = token_user(process);
-            CloseHandle(process);
-            let me = token_user(GetCurrentProcess());
-            match (other, me) {
-                (Some(a), Some(b)) => {
-                    let a = &*(a.as_ptr() as *const TOKEN_USER);
-                    let b = &*(b.as_ptr() as *const TOKEN_USER);
-                    EqualSid(a.User.Sid, b.User.Sid) != 0
-                }
-                _ => false,
-            }
-        }
     }
 }
 

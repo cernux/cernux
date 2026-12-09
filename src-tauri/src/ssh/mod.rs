@@ -47,6 +47,8 @@ pub enum TermEvent {
     Locked,
     /// "Become root" bar above the terminal (None: no bar).
     Sudo { ui: Option<SudoUi> },
+    /// Claude's consent or approval bar above the terminal (None: no bar), D43.
+    Claude { ui: Option<crate::claude::ClaudeUi> },
 }
 
 /// What the "Become root" bar shows (D42).
@@ -76,6 +78,8 @@ pub struct SessionInfo {
     pub window: Option<String>,
     pub summary: ConnSummary,
     pub subject: String,
+    /// Claude terminal (D43): the user session whose connection it uses.
+    pub claude_of: Option<String>,
 }
 
 /// What was used to open the session (shown in the UI). Never contains secrets.
@@ -218,6 +222,19 @@ struct Shared {
     /// Entry the user typed into the pending one-time sudo prompt (offered for remembering
     /// once the root shell opens).
     sudo_typed: Option<TypedEntry>,
+    /// Bytes ever added to the scrollback (positions for Claude's reads, D43).
+    total: u64,
+    /// A full-screen program (alternate screen: vim, less, top) is shown.
+    alt_screen: bool,
+    alt_tail: Vec<u8>,
+    /// Claude is typing in this terminal: the user's keys are held back (Ctrl+C goes through and
+    /// ends it), D43.
+    input_hold: bool,
+    /// The user typed on the command line since the last Enter / Ctrl+C / Ctrl+U (Claude never
+    /// types after the user's own text), D43.
+    line_dirty: bool,
+    /// Claude's consent or approval bar (D43).
+    claude_ui: Option<crate::claude::ClaudeUi>,
 }
 
 /// The last non-blank line of `out` contains `marker`.
@@ -243,11 +260,41 @@ fn cut_exchange(held: &[u8], tag: &[u8], prefix: &[u8]) -> Vec<u8> {
 }
 
 impl Shared {
+    fn new(summary: ConnSummary) -> Self {
+        Shared {
+            hold: None,
+            last_output: std::time::Instant::now(),
+            summary,
+            scrollback: VecDeque::new(),
+            attached: None,
+            decoder: Utf8Stream::default(),
+            closed: None,
+            sudo: None,
+            unacked: 0,
+            trimmed: false,
+            sudo_input: None,
+            sudo_ui: None,
+            sudo_typed: None,
+            total: 0,
+            alt_screen: false,
+            alt_tail: Vec::new(),
+            input_hold: false,
+            line_dirty: false,
+            claude_ui: None,
+        }
+    }
+
     fn prompt_pending(&self, marker: &[u8]) -> bool {
         self.hold.as_ref().is_some_and(|held| last_line_has(held, marker))
     }
 
     fn filter_input(&mut self, data: &[u8]) -> InputGate {
+        if self.input_hold {
+            if !data.contains(&0x03) {
+                return InputGate::Dropped;
+            }
+            self.input_hold = false;
+        }
         match self.sudo_input.as_mut() {
             None => InputGate::Send,
             Some(g) if data.iter().any(|&b| b == 0x03 || b == 0x04) => {
@@ -311,7 +358,10 @@ pub struct Session {
     pub title: String,
     pub meta: SessionMeta,
     writer: AsyncMutex<ChannelWriteHalf<Msg>>,
+    /// The connection (None for a Claude terminal, which uses its parent's).
     handle: AsyncMutex<Option<Handle<connect::ClientHandler>>>,
+    /// Claude terminal (D43): the user session whose connection this channel belongs to.
+    pub parent: Option<Arc<Session>>,
     shared: std::sync::Mutex<Shared>,
     /// Woken when the view acknowledges output (flow control).
     acked: tokio::sync::Notify,
@@ -349,6 +399,8 @@ impl Session {
 
     /// Append to scrollback and forward to the attached view.
     fn display(sh: &mut Shared, data: &[u8], unlocked: bool) {
+        sh.total += data.len() as u64;
+        crate::claude::screen::track_alt_screen(&mut sh.alt_tail, data, &mut sh.alt_screen);
         sh.scrollback.extend(data.iter().copied());
         let excess = sh.scrollback.len().saturating_sub(SCROLLBACK_BYTES);
         if excess > 0 {
@@ -431,6 +483,8 @@ impl Session {
         sh.sudo = None;
         sh.sudo_ui = None;
         sh.sudo_typed = None;
+        sh.input_hold = false;
+        sh.claude_ui = None;
         if let Some((ch, _)) = &sh.attached {
             let _ = ch.send(TermEvent::Closed { reason });
         }
@@ -453,6 +507,88 @@ impl Session {
             None => held,
         };
         Self::display(&mut sh, &shown, unlocked);
+    }
+
+    /// Stop retaining output and show `f(retained)` instead.
+    pub fn release_hold_map(&self, f: impl FnOnce(Vec<u8>) -> Vec<u8>, unlocked: bool) {
+        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(held) = sh.hold.take() else { return };
+        let shown = f(held);
+        Self::display(&mut sh, &shown, unlocked);
+    }
+
+    /// A copy of the retained output (None when nothing is retained).
+    pub fn held(&self) -> Option<Vec<u8>> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).hold.clone()
+    }
+
+    /// Position after the last byte added to the scrollback.
+    pub fn total(&self) -> u64 {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).total
+    }
+
+    /// Output added to the scrollback from position `from` (at most the last `max` bytes), the
+    /// position it starts at, and the end position. Older output may have left the scrollback:
+    /// the returned start is then later than `from`.
+    pub fn output_since(&self, from: u64, max: usize) -> (Vec<u8>, u64, u64) {
+        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let len = sh.scrollback.len() as u64;
+        let first = sh.total - len;
+        let start = from.max(first).max(sh.total.saturating_sub(max as u64)).min(sh.total);
+        let bytes = sh.scrollback.iter().skip((start - first) as usize).copied().collect();
+        (bytes, start, sh.total)
+    }
+
+    /// Time since the last output.
+    pub fn quiet_for(&self) -> std::time::Duration {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).last_output.elapsed()
+    }
+
+    /// A full-screen program (alternate screen) is shown.
+    pub fn alt_screen(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).alt_screen
+    }
+
+    /// A "Become root" flow is running (output hidden or keys held back).
+    pub fn sudo_busy(&self) -> bool {
+        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        sh.hold.is_some() || sh.sudo_input.is_some()
+    }
+
+    /// Hold the user's keys back while Claude types (Ctrl+C goes through and ends it).
+    pub fn set_input_hold(&self, on: bool) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).input_hold = on;
+    }
+
+    pub fn input_held(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).input_hold
+    }
+
+    /// The user typed on the command line since the last Enter / Ctrl+C / Ctrl+U.
+    pub fn line_dirty(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).line_dirty
+    }
+
+    /// Keys the user sent to the server (after the input gates).
+    pub fn note_user_input(&self, data: &[u8]) {
+        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        sh.line_dirty = crate::claude::screen::line_dirty_after(sh.line_dirty, data);
+    }
+
+    /// Show, change or remove Claude's bar (sent to the attached view).
+    pub fn set_claude_ui(&self, ui: Option<crate::claude::ClaudeUi>) {
+        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if sh.claude_ui == ui {
+            return;
+        }
+        sh.claude_ui = ui.clone();
+        if let Some((ch, _)) = &sh.attached {
+            let _ = ch.send(TermEvent::Claude { ui });
+        }
+    }
+
+    pub fn claude_ui(&self) -> Option<crate::claude::ClaudeUi> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).claude_ui.clone()
     }
 
     /// Wait until the shell is ready: no output for `quiet` and an unfinished last line (its
@@ -572,6 +708,9 @@ impl Session {
 
     /// A new channel on this session's authenticated connection (e.g. for SFTP).
     pub async fn open_channel(&self) -> AppResult<russh::Channel<Msg>> {
+        if let Some(p) = &self.parent {
+            return Box::pin(p.open_channel()).await;
+        }
         let g = self.handle.lock().await;
         let h = g.as_ref().ok_or_else(|| AppError::invalid("The session is closed."))?;
         // A server that never answers the channel request must not block the session (closing
@@ -614,12 +753,19 @@ impl Session {
             window: sh.attached.as_ref().map(|(_, w)| w.clone()),
             summary: sh.summary.clone(),
             subject: self.meta.subject.clone(),
+            claude_of: self.parent.as_ref().map(|p| p.id.clone()),
         }
     }
 
     /// Close the connection. Never waits on the input writer (it may be stuck behind a server
     /// that stopped reading) and never longer than a few seconds.
     async fn disconnect(&self) {
+        if self.parent.is_some() {
+            // A Claude terminal closes its channel only (the connection is its parent's).
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, async { self.writer.lock().await.close().await }).await;
+            self.mark_closed("Closed.".into());
+            return;
+        }
         if let Ok(mut g) = tokio::time::timeout(CLOSE_TIMEOUT, self.handle.lock()).await {
             if let Some(h) = g.take() {
                 let _ = tokio::time::timeout(CLOSE_TIMEOUT, h.disconnect(Disconnect::ByApplication, "", "en")).await;
@@ -657,27 +803,43 @@ impl SessionManager {
         read: ChannelReadHalf,
         write: ChannelWriteHalf<Msg>,
     ) -> Arc<Session> {
+        self.insert(title, summary, meta, Some(handle), None, read, write)
+    }
+
+    /// Register a Claude terminal: a shell channel on `parent`'s connection (D43).
+    pub fn register_child(&self, parent: Arc<Session>, title: String, read: ChannelReadHalf, write: ChannelWriteHalf<Msg>) -> Arc<Session> {
+        let mut summary = parent.summary();
+        summary.elevated = false;
+        summary.sudo = None;
+        summary.connected_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let meta = parent.meta.clone();
+        self.insert(title, summary, meta, None, Some(parent), read, write)
+    }
+
+    /// Claude terminals using `id`'s connection.
+    pub fn children_of(&self, id: &str) -> Vec<Arc<Session>> {
+        self.map().values().filter(|s| s.parent.as_ref().is_some_and(|p| p.id == id)).cloned().collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert(
+        &self,
+        title: String,
+        summary: ConnSummary,
+        meta: SessionMeta,
+        handle: Option<Handle<connect::ClientHandler>>,
+        parent: Option<Arc<Session>>,
+        read: ChannelReadHalf,
+        write: ChannelWriteHalf<Msg>,
+    ) -> Arc<Session> {
         let s = Arc::new(Session {
             id: uuid::Uuid::new_v4().to_string(),
             title,
             meta,
             writer: AsyncMutex::new(write),
-            handle: AsyncMutex::new(Some(handle)),
-            shared: std::sync::Mutex::new(Shared {
-                hold: None,
-                last_output: std::time::Instant::now(),
-                summary,
-                scrollback: VecDeque::new(),
-                attached: None,
-                decoder: Utf8Stream::default(),
-                closed: None,
-                sudo: None,
-                unacked: 0,
-                trimmed: false,
-                sudo_input: None,
-                sudo_ui: None,
-                sudo_typed: None,
-            }),
+            handle: AsyncMutex::new(handle),
+            parent,
+            shared: std::sync::Mutex::new(Shared::new(summary)),
             acked: tokio::sync::Notify::new(),
         });
         self.map().insert(s.id.clone(), s.clone());
@@ -733,6 +895,9 @@ impl SessionManager {
         if let Some(ui) = &sh.sudo_ui {
             let _ = ch.send(TermEvent::Sudo { ui: Some(ui.clone()) });
         }
+        if let Some(ui) = &sh.claude_ui {
+            let _ = ch.send(TermEvent::Claude { ui: Some(ui.clone()) });
+        }
         sh.attached = Some((ch, window));
         Ok(())
     }
@@ -752,6 +917,11 @@ impl SessionManager {
         }
     }
 
+    /// Every session (Claude's tools pick theirs, D43).
+    pub fn all(&self) -> Vec<Arc<Session>> {
+        self.map().values().cloned().collect()
+    }
+
     pub fn list(&self) -> Vec<SessionInfo> {
         self.map().values().map(|s| s.info()).collect()
     }
@@ -765,9 +935,16 @@ impl SessionManager {
     }
 
     pub async fn close(&self, id: &str) -> AppResult<()> {
+        // Its Claude terminals end with the connection.
+        let children: Vec<String> = self.children_of(id).iter().map(|c| c.id.clone()).collect();
         let s = self.map().remove(id);
         if let Some(s) = s {
             s.disconnect().await;
+        }
+        for c in children {
+            if let Some(c) = self.map().remove(&c) {
+                c.mark_closed("Connection closed.".into());
+            }
         }
         Ok(())
     }
@@ -789,6 +966,8 @@ impl SessionManager {
                 sh.sudo = None;
             }
             sh.sudo_input = None;
+            sh.input_hold = false;
+            sh.claude_ui = None;
             // An interrupted sudo flow must not keep output hidden (goes to scrollback).
             if let Some(held) = sh.hold.take() {
                 Session::display(&mut sh, &held, false);
@@ -821,21 +1000,7 @@ mod tests {
     use super::*;
 
     fn test_shared() -> Shared {
-        Shared {
-            hold: None,
-            last_output: std::time::Instant::now(),
-            summary: ConnSummary::default(),
-            scrollback: VecDeque::new(),
-            attached: None,
-            decoder: Utf8Stream::default(),
-            closed: None,
-            sudo: None,
-            unacked: 0,
-            trimmed: false,
-            sudo_input: None,
-            sudo_ui: None,
-            sudo_typed: None,
-        }
+        Shared::new(ConnSummary::default())
     }
 
     #[test]
@@ -963,18 +1128,8 @@ mod tests {
     fn sudo_prompt_pending_and_input_gate() {
         let mut sh = Shared {
             hold: Some(b" sudo -p '%p password (SSHC%%t%%): ' -i\r\n[sudo: u password (SSHC%t%): ] Password: ".to_vec()),
-            last_output: std::time::Instant::now(),
-            summary: ConnSummary::default(),
-            scrollback: VecDeque::new(),
-            attached: None,
-            decoder: Utf8Stream::default(),
-            closed: None,
-            sudo: None,
-            unacked: 0,
-            trimmed: false,
             sudo_input: Some(SudoInput::default()),
-            sudo_ui: None,
-            sudo_typed: None,
+            ..Shared::new(ConnSummary::default())
         };
         assert!(sh.prompt_pending(b"SSHC%t%"));
         assert!(matches!(sh.filter_input(b"typed"), InputGate::Dropped));
@@ -986,6 +1141,29 @@ mod tests {
         assert!(!sh.prompt_pending(b"SSHC%t%"));
         sh.sudo_input = None;
         assert!(matches!(sh.filter_input(b"ls"), InputGate::Send));
+    }
+
+    #[test]
+    fn claude_input_hold_lets_ctrl_c_through() {
+        let mut sh = test_shared();
+        sh.input_hold = true;
+        assert!(matches!(sh.filter_input(b"typed"), InputGate::Dropped));
+        assert!(sh.input_hold);
+        assert!(matches!(sh.filter_input(b"\x03"), InputGate::Send));
+        assert!(!sh.input_hold, "Ctrl+C ends the hold");
+        assert!(matches!(sh.filter_input(b"ls"), InputGate::Send));
+    }
+
+    #[test]
+    fn output_positions_survive_trimming() {
+        let mut sh = test_shared();
+        Session::display(&mut sh, b"abc", true);
+        assert_eq!(sh.total, 3);
+        Session::display(&mut sh, b"\x1b[?1049hvim", true);
+        assert!(sh.alt_screen);
+        Session::display(&mut sh, b"\x1b[?10", true);
+        Session::display(&mut sh, b"49l$ ", true);
+        assert!(!sh.alt_screen, "sequence split across chunks");
     }
 
 }

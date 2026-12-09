@@ -332,11 +332,14 @@ pub async fn ui_set_collapsed(w: WebviewWindow, st: S<'_>, ids: Vec<String>) -> 
 pub async fn settings_update(w: WebviewWindow, st: S<'_>, settings: Settings) -> AppResult<()> {
     data_window(&w)?;
     settings.validate()?;
+    let claude = settings.claude_enabled;
     st.mutate(|s| {
         s.settings = settings;
         Ok(())
     })
-    .await
+    .await?;
+    st.claude.apply_settings(claude);
+    Ok(())
 }
 
 // ------------------------------------------------------------------ contexts & inventories
@@ -951,7 +954,9 @@ pub struct HostPatch {
     sudo: SudoConfig,
     /// Absent = keep; null = forget; value = set.
     #[serde(default, deserialize_with = "double_option")]
-    login_key: Option<Option<LoginKey>>,
+    login_key: Option<Option<LoginKey>>,    /// Claude access (D43); absent = keep.
+    #[serde(default)]
+    claude: Option<ClaudeConfig>,
 }
 
 /// Distinguishes an absent field (None) from an explicit null (Some(None)).
@@ -1007,6 +1012,9 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         h.sudo = sudo;
         if let Some(k) = login_key {
             h.login_key = k;
+        }
+        if let Some(c) = patch.claude {
+            h.claude = c;
         }
         Ok(())
     })
@@ -1554,7 +1562,9 @@ pub struct ProfileInput {
     list_id: Option<String>,
     /// Create a new list with this name and put the connection in it.
     #[serde(default)]
-    new_list_name: Option<String>,
+    new_list_name: Option<String>,    /// Claude access (D43); absent = keep the stored value.
+    #[serde(default)]
+    claude: Option<ClaudeConfig>,
 }
 
 #[tauri::command]
@@ -1666,6 +1676,10 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             },
             has_saved_password: false,
             save_offer_declined: input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).is_some_and(|x| x.save_offer_declined),
+            claude: input
+                .claude
+                .or_else(|| input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).map(|x| x.claude))
+                .unwrap_or_default(),
         };
         let id = p.id.clone();
         // A saved password belongs to one server account and to an auth that uses it: another
@@ -1884,8 +1898,13 @@ pub async fn session_input(w: WebviewWindow, st: S<'_>, session_id: String, data
         return Err(AppError::invalid("Paste too large."));
     }
     let s = st.sessions.get(&session_id)?;
+    let claude_typing = s.input_held();
     match s.filter_input(data.as_bytes()) {
-        crate::ssh::InputGate::Send => s.send(data.as_bytes()).await,
+        crate::ssh::InputGate::Send => {
+            s.note_user_input(data.as_bytes());
+            s.send(data.as_bytes()).await
+        }
+        crate::ssh::InputGate::Dropped if claude_typing => Err(AppError::invalid("Claude is typing in this terminal: press Ctrl+C to stop it.")),
         crate::ssh::InputGate::Dropped => Err(AppError::invalid("sudo is waiting for its password: press Ctrl+C to cancel.")),
     }
 }
@@ -1909,7 +1928,12 @@ pub async fn session_resize(w: WebviewWindow, st: S<'_>, session_id: String, col
 pub async fn session_close(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
-    st.sessions.close(&session_id).await
+    let children: Vec<String> = st.sessions.children_of(&session_id).iter().map(|c| c.id.clone()).collect();
+    st.sessions.close(&session_id).await?;
+    for id in children.iter().chain(Some(&session_id)) {
+        st.claude.session_closed(id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1930,6 +1954,8 @@ pub async fn window_detach(
     title: String,
     at_cursor: Option<bool>,
     background: Option<crate::brand::Rgb>,
+    // Opened behind the current window (a Claude terminal, D43: the user's keys stay where they are).
+    unfocused: Option<bool>,
 ) -> AppResult<()> {
     main_only(&w)?;
     st.require_unlocked()?;
@@ -1980,7 +2006,8 @@ pub async fn window_detach(
     let mut b = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
         .title(format!("{title} - Cernux"))
         .inner_size(960.0, 600.0)
-        .min_inner_size(400.0, 240.0);
+        .min_inner_size(400.0, 240.0)
+        .focused(unfocused != Some(true));
     // The terminal's background from the first frame (no white or black flash while it loads).
     if let Some(crate::brand::Rgb([r, g, b2])) = background {
         b = b.background_color(tauri::window::Color(r, g, b2, 255));
@@ -2675,6 +2702,101 @@ pub(crate) async fn sudo_answer(st: &AppState, session_id: &str, remember: bool)
     Ok(())
 }
 
+// ------------------------------------------------------------------ Claude (D43)
+
+/// Claude's state of the tabs: every tab for the main window, its own session for a detached
+/// terminal window. Never anything Claude sent (commands are only in the bars).
+#[tauri::command]
+pub async fn claude_status(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<crate::claude::TabStatus>> {
+    st.require_unlocked()?;
+    let all = st.claude.status(&st);
+    if w.label() == MAIN {
+        return Ok(all);
+    }
+    let own = st.detached.lock().unwrap_or_else(|e| e.into_inner()).get(w.label()).cloned();
+    Ok(all.into_iter().filter(|t| own.as_deref() == Some(t.session_id.as_str())).collect())
+}
+
+/// The user's answer to Claude's consent bar in a tab (allowed choices are saved for the host).
+#[tauri::command]
+pub async fn claude_consent(w: WebviewWindow, st: S<'_>, session_id: String, id: u64, answer: crate::claude::ConsentAnswer) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    st.touch();
+    let subject = st.sessions.get(&session_id)?.meta.subject.clone();
+    if let Some(cfg) = st.claude.answer_consent(&session_id, id, answer)? {
+        if !subject.is_empty() {
+            // The host or manual connection may have been removed meanwhile.
+            let _ = st
+                .mutate(move |s| {
+                    *s.claude_config_mut(&subject)? = cfg;
+                    Ok(())
+                })
+                .await;
+        }
+    }
+    Ok(())
+}
+
+/// The user's answer to an approval bar.
+#[tauri::command]
+pub async fn claude_approve(w: WebviewWindow, st: S<'_>, session_id: String, id: u64, run: bool) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    st.touch();
+    st.claude.answer_approval(&session_id, id, run)
+}
+
+/// Tab button "Stop": refuse the pending request, Ctrl+C to what Claude runs.
+#[tauri::command]
+pub async fn claude_stop(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    st.claude.stop(&st, &session_id).await;
+    Ok(())
+}
+
+/// Tab button "Revoke": Claude loses this session (asked again next time).
+#[tauri::command]
+pub async fn claude_revoke(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    st.claude.revoke(&st, &session_id);
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct ClaudeSetupView {
+    #[serde(flatten)]
+    setup: Option<crate::claude::bundle::Setup>,
+    listening: bool,
+    error: Option<String>,
+}
+
+/// Settings > Claude: how to connect Claude Code / Claude Desktop, and whether Cernux listens.
+#[tauri::command]
+pub async fn claude_setup(w: WebviewWindow, st: S<'_>) -> AppResult<ClaudeSetupView> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    let (listening, error) = st.claude.listening();
+    Ok(ClaudeSetupView { setup: crate::claude::bundle::setup(), listening, error })
+}
+
+/// Save the Claude Desktop bundle (.mcpb) where the user chose.
+#[tauri::command]
+pub async fn claude_bundle_save(w: WebviewWindow, st: S<'_>, path: String) -> AppResult<()> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    let p = std::path::PathBuf::from(clean_path(&path).ok_or_else(|| AppError::invalid("Choose where to save the file."))?);
+    if !p.is_absolute() || p.extension().and_then(|e| e.to_str()) != Some("mcpb") {
+        return Err(AppError::invalid("The file name must end with .mcpb."));
+    }
+    tokio::task::spawn_blocking(move || crate::claude::bundle::write_bundle(&p))
+        .await
+        .map_err(|_| AppError::Other("internal error".into()))?
+        .map_err(|e| AppError::Other(format!("Could not write the bundle: {e}")))
+}
+
 // ------------------------------------------------------------------ SFTP
 
 fn sftp_window_ok(st: &AppState, w: &WebviewWindow, sftp_id: &str) -> AppResult<()> {
@@ -3094,6 +3216,7 @@ mod tests {
             login_key: None,
             entry_title: None,
             missing: false,
+            claude: Default::default(),
         };
         s.hosts.push(mk("a", &["i1"]));
         s.hosts.push(mk("bb", &["i1", "i2"]));

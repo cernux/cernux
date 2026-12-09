@@ -34,6 +34,7 @@ const host = (over: Partial<Host>): Host => ({
   login_key: null,
   entry_title: null,
   missing: false,
+  claude: { access: "ask", tab: "none" },
   ...over,
 });
 
@@ -217,6 +218,7 @@ describe("rememberedCredential", () => {
       list_id: null,
       has_saved_password: false,
       save_offer_declined: false,
+      claude: { access: "ask" as const, tab: "none" as const },
     };
     expect(rememberedCredential("auto", undefined, p)).toEqual({ provider_id: "bw", credential_ref: "i1" });
     expect(rememberedCredential("auto", undefined, { ...p, auth: { type: "search" } })).toBeNull();

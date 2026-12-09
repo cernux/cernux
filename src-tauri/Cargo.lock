@@ -665,6 +665,7 @@ dependencies = [
  "chacha20poly1305",
  "crypto_box",
  "des",
+ "dirs",
  "getrandom 0.4.3",
  "gtk",
  "hex",

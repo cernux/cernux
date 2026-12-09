@@ -5,7 +5,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
-import type { PasswordCandidate, SudoUi } from "../types";
+import type { ClaudeUi, PasswordCandidate, SudoUi } from "../types";
+import { ClaudeBar } from "./Claude";
 import { Modal } from "./ui";
 import { getOsc52, getTermFontSize, setOsc52, terminalTheme, termFontFamily } from "../prefs";
 import { clipboardPreview, countChars, decodeOsc52, PASTE_END, PASTE_START, sanitizePaste, splitInput } from "../logic";
@@ -58,6 +59,8 @@ export default function TerminalView(props: {
   tabKeys?: () => boolean;
   /** Input could not be sent (shown as an error; a note in the terminal otherwise). */
   onError?: (message: string) => void;
+  /** Claude waits for an approval in its own tab (D43): a notice with a button to show it. */
+  claudeWaiting?: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -72,6 +75,7 @@ export default function TerminalView(props: {
   const [oscAsk, setOscAsk] = useState<OscAsk | null>(null);
   const [sudoUi, setSudoUi] = useState<SudoUi | null>(null);
   const [sudoErr, setSudoErr] = useState<string | null>(null);
+  const [claudeUi, setClaudeUi] = useState<ClaudeUi | null>(null);
   const oscPending = useRef(false);
   const [note, setNote] = useState<string | null>(null);
   const visibleRef = useRef(props.visible);
@@ -356,6 +360,7 @@ export default function TerminalView(props: {
           }
           case "closed":
             ended = true;
+            setClaudeUi(null);
             // Taken by another window (detached / re-attached): not a disconnect.
             if (ev.reason === MOVED) break;
             term.write(`\r\n\x1b[2m[${ev.reason}]\x1b[0m\r\n`);
@@ -367,6 +372,9 @@ export default function TerminalView(props: {
           case "sudo":
             setSudoUi(ev.ui);
             setSudoErr(null);
+            break;
+          case "claude":
+            setClaudeUi(ev.ui);
             break;
         }
       })
@@ -503,6 +511,15 @@ export default function TerminalView(props: {
             </>
           )}
           {sudoErr && <span className="error small">{sudoErr}</span>}
+        </div>
+      )}
+      {claudeUi && props.visible && <ClaudeBar key={claudeUi.id} ui={claudeUi} sessionId={props.sessionId} />}
+      {!claudeUi && props.claudeWaiting && props.visible && (
+        <div className="osc-ask claude-bar claude-notice" role="status">
+          <span>Claude is waiting for your approval in its own tab.</span>
+          <button tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={props.claudeWaiting}>
+            Show it
+          </button>
         </div>
       )}
       {note && props.visible && <div className="term-note">{note}</div>}
