@@ -9,7 +9,8 @@
 //! * Each command is typed as `__cernux <nonce> '<command>' # <assistant>` (visible, and in the
 //!   shell history with the assistant's mark; zsh gets `interactivecomments` first, so `#` starts
 //!   a comment there too); multi-line commands go through `printf '%b'` so the interactive shell
-//!   reads one line.
+//!   reads one line. History expansion (`!`) is turned off first (bash `set +H`, zsh
+//!   `nobanghist`): inside the double quotes of the multi-line form it would change the command.
 //! * POSIX shells only (bash, zsh, sh, dash, ksh). With fish or csh, or when something between the
 //!   shell and Cernux drops the markers (tmux, screen started by login scripts), commands are
 //!   refused and the assistant can still type keys and read the screen.
@@ -74,7 +75,7 @@ fn ready_marker(tag: &str) -> Vec<u8> {
 /// The hidden line that defines the helper (`tag` also starts it, so the cut finds the echo).
 pub fn setup_line(tag: &str) -> String {
     concat!(
-        " : TAG; [ -n \"${ZSH_VERSION-}\" ] && setopt interactivecomments; ",
+        " : TAG; [ -n \"${BASH_VERSION-}\" ] && set +H; [ -n \"${ZSH_VERSION-}\" ] && setopt interactivecomments nobanghist; ",
         "__cernux() { printf '\\033]5379;%s\\007' \"$1-s\"; eval \"$2\"; set -- \"$1\" \"$?\"; ",
         "printf '\\033]5379;%s;%s;%s\\007' \"$1-e\" \"$2\" \"$(id -u)\"; return \"$2\"; }; ",
         "printf '\\033]5379;%s\\007' TAG-r\r"
@@ -234,6 +235,7 @@ mod tests {
         assert!(!ml[..ml.len() - 1].contains('\r') && !ml.contains('\n'), "one line for the interactive shell");
         let s = setup_line("abc");
         assert!(s.starts_with(" : abc;") && s.ends_with("abc-r\r") && !s.contains('\x1b'));
+        assert!(s.contains("set +H") && s.contains("nobanghist") && !s.contains('!'), "history expansion off, and the line has no '!'");
     }
 
     #[test]

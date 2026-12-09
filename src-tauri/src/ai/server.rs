@@ -108,6 +108,17 @@ async fn serve(st: &Arc<AppState>, stream: Box<dyn endpoint::Stream>, id: u64) {
 
 async fn run_calls<R: tokio::io::AsyncBufRead + Unpin>(st: &Arc<AppState>, r: &mut R, tx: &mpsc::UnboundedSender<Value>, client: u64) {
     let calls: Arc<Mutex<HashMap<u64, tokio::task::AbortHandle>>> = Arc::default();
+    // Calls end with the connection, also when it is aborted (assistant turned off, removed, new
+    // key, AI assistants off): nothing is sent for it afterwards.
+    struct AbortAll(Arc<Mutex<HashMap<u64, tokio::task::AbortHandle>>>);
+    impl Drop for AbortAll {
+        fn drop(&mut self) {
+            for (_, h) in self.0.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+                h.abort();
+            }
+        }
+    }
+    let _abort_all = AbortAll(calls.clone());
     while let Ok(Some(line)) = endpoint::read_line(r, MAX_IN).await {
         let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
         let Some(cid) = v["id"].as_u64() else { continue };
@@ -135,8 +146,5 @@ async fn run_calls<R: tokio::io::AsyncBufRead + Unpin>(st: &Arc<AppState>, r: &m
             }
             _ => {}
         }
-    }
-    for (_, h) in calls.lock().unwrap_or_else(|e| e.into_inner()).drain() {
-        h.abort();
     }
 }

@@ -88,11 +88,59 @@ pub fn line_dirty_after(mut dirty: bool, data: &[u8]) -> bool {
     dirty
 }
 
-/// Characters that change how text displays without being visible (bidirectional controls,
-/// zero-width characters): never in a command an assistant types, removed from what the approval bar
-/// shows.
+/// Characters that change how text displays without being visible: Unicode's
+/// Default_Ignorable_Code_Point (bidirectional controls, zero-width characters, variation
+/// selectors, tag characters, fillers...). Never in a command an assistant types; removed from
+/// what is displayed.
 pub fn is_invisible(c: char) -> bool {
-    crate::model::is_bidi_control(c) || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}')
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// Not allowed in what an assistant types (D43): control and invisible characters, and those that
+/// look like a space, like nothing, or like another character in the approval bar (spaces other
+/// than U+0020, line separators, blank symbols, combining marks, private-use characters,
+/// specials). What runs must be exactly what the user reads.
+pub fn is_deceptive(c: char) -> bool {
+    c.is_control()
+        || is_invisible(c)
+        || matches!(
+            c,
+            '\u{00A0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200A}'
+                | '\u{2028}'..='\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{2800}'
+                | '\u{0300}'..='\u{036F}'
+                | '\u{1AB0}'..='\u{1AFF}'
+                | '\u{1DC0}'..='\u{1DFF}'
+                | '\u{20D0}'..='\u{20FF}'
+                | '\u{FE20}'..='\u{FE2F}'
+                | '\u{E000}'..='\u{F8FF}'
+                | '\u{FFF9}'..='\u{FFFF}'
+                | '\u{F0000}'..='\u{10FFFF}'
+        )
 }
 
 /// Text for display in the interface: control and invisible characters removed.
@@ -361,5 +409,6 @@ mod tests {
         let k = keep_end("line1\nline2\nline3\n", 8);
         assert!(k.ends_with("line3\n") && k.starts_with("[12 earlier bytes left out]"), "{k}");
         assert_eq!(clean_display("a\u{202E}b\u{200B}c\x1b", 10), "abc");
+        assert_eq!(clean_display("a\u{E0020}b\u{FE0F}c\u{034F}", 10), "abc");
     }
 }

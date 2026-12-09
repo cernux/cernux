@@ -2,7 +2,7 @@
 // approval bars above a terminal, and the host / connection settings (one row per registered
 // assistant). The bars never take the keyboard focus (the terminal keeps it) and ignore clicks
 // during their first moments.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "../api";
 import type { AiAccess, AiClientView, AiConfig, AiKind, AiTabAccess, AiTabStatus, AiUi } from "../types";
@@ -124,14 +124,66 @@ const keepFocus = (e: React.MouseEvent) => {
 };
 
 /** A button that never takes the focus from the terminal. */
-function BarButton(props: { onClick: () => void; children: React.ReactNode; primary?: boolean; danger?: boolean; on?: boolean; title?: string }) {
+function BarButton(props: {
+  onClick: () => void;
+  children: React.ReactNode;
+  primary?: boolean;
+  danger?: boolean;
+  on?: boolean;
+  title?: string;
+  disabled?: boolean;
+}) {
   const cls = [props.primary ? "primary" : "", props.danger ? "danger" : "", props.on !== undefined ? (props.on ? "pill-toggle on" : "pill-toggle") : ""]
     .filter(Boolean)
     .join(" ");
   return (
-    <button className={cls} tabIndex={-1} title={props.title} onMouseDown={(e) => e.preventDefault()} onClick={props.onClick} aria-pressed={props.on}>
+    <button
+      className={cls}
+      tabIndex={-1}
+      title={props.title}
+      disabled={props.disabled}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={props.onClick}
+      aria-pressed={props.on}
+    >
       {props.children}
     </button>
+  );
+}
+
+const isPlain = (c: string) => c === "\n" || (c >= " " && c <= "~");
+
+/** The command exactly as it will run, characters outside plain ASCII highlighted (letters of
+ * other alphabets can look identical to ours). `onSeenAll` once its end has been in view. */
+function CommandBox(props: { text: string; onSeenAll: () => void }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const check = () => {
+    const el = ref.current;
+    if (el && el.scrollTop + el.clientHeight >= el.scrollHeight - 2) props.onSeenAll();
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(check, []);
+  const parts: React.ReactNode[] = [];
+  let plain = "";
+  [...props.text].forEach((c, i) => {
+    if (isPlain(c)) {
+      plain += c;
+      return;
+    }
+    if (plain) parts.push(plain);
+    plain = "";
+    const cp = "U+" + c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
+    parts.push(
+      <mark key={i} className="ai-nonascii" title={cp}>
+        {c}
+      </mark>,
+    );
+  });
+  if (plain) parts.push(plain);
+  return (
+    <pre ref={ref} className="ai-cmd" onScroll={check}>
+      {parts}
+    </pre>
   );
 }
 
@@ -143,6 +195,8 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
   const [err, setErr] = useState<string | null>(null);
   const [access, setAccess] = useState<AiAccess>(ui.type === "consent" ? ui.access : "approve");
   const [tab, setTab] = useState<AiTabAccess>(ui.type === "consent" ? ui.tab : "none");
+  // Run waits until the whole command has been in view (nothing hidden below the box's fold).
+  const [seenAll, setSeenAll] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(() => setReady(true), AI_BAR_DELAY_MS);
     return () => window.clearTimeout(t);
@@ -196,13 +250,22 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
     );
   }
   const where = ui.place === "user_tab" ? "type in THIS tab" : ui.keys ? "type keys in its own tab" : "run in its own tab";
+  const lines = ui.text.split("\n").length;
+  const unusual = [...ui.text].filter((c) => !isPlain(c)).length;
   return (
     <div className={"osc-ask ai-bar approval" + (ready ? "" : " arming")} role="alertdialog" aria-label="An AI assistant asks for approval" onMouseDown={keepFocus}>
       <span className="ai-head">
         <b>{ui.ai}</b> wants to {where} on <b>{ui.account}</b>
-        {ui.root && <span className="tab-root ai-root">as root</span>}:
+        {ui.root && <span className="tab-root ai-root">as root</span>}:{lines > 1 && <span className="muted"> ({lines} lines)</span>}
       </span>
-      <pre className="ai-cmd">{ui.text}</pre>
+      <CommandBox text={ui.text} onSeenAll={() => setSeenAll(true)} />
+      {unusual > 0 && (
+        <span className="small warn-text">
+          {unusual === 1 ? "1 character" : `${unusual} characters`} outside plain ASCII, highlighted: check them (letters of other alphabets can look
+          identical).
+        </span>
+      )}
+      {!seenAll && <span className="small warn-text">Scroll to the end of the command: Run waits until you have seen all of it.</span>}
       {ui.place === "user_tab" && <span className="muted small">Typed with a mark for your shell history (“: name; …”), then Enter.</span>}
       {ui.reason && (
         <span className="ai-reason">
@@ -218,7 +281,13 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
         <BarButton primary onClick={() => act(() => api.aiApprove(props.sessionId, ui.id, false))}>
           Cancel
         </BarButton>
-        <BarButton onClick={() => act(() => api.aiApprove(props.sessionId, ui.id, true))}>{ui.keys ? "Send" : "Run"}</BarButton>
+        <BarButton
+          disabled={!seenAll}
+          title={seenAll ? undefined : "Scroll to the end of the command first"}
+          onClick={() => seenAll && act(() => api.aiApprove(props.sessionId, ui.id, true))}
+        >
+          {ui.keys ? "Send" : "Run"}
+        </BarButton>
       </span>
       {err && <span className="error small">{err}</span>}
     </div>

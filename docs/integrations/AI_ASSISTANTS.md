@@ -96,6 +96,12 @@ you to open it.
   the default; the bar ignores clicks during its first moments (so a click meant for something
   else cannot approve) and never takes the keyboard from the terminal. Keys sent by an assistant
   (Enter, arrows, answers to a program) are approved the same way; Ctrl+C never needs approval.
+* **Nothing hidden in the bar:** what runs is exactly what the bar shows. Characters that do not
+  show as they run are refused (invisible ones, spaces other than the plain space, blank symbols,
+  combining marks), and so are runs of empty lines. Letters outside plain ASCII (accents, other
+  alphabets, which can look identical to ours) are highlighted. A long command shows its number of
+  lines, and *Run* waits until you have scrolled to its end. In your tab, `!` history expansion is
+  refused (your shell would change the command); the assistant's terminal turns it off.
 * **Your tab:** with *Read*, the assistant reads what appeared in your tab since you authorized it
   (text only, not colours; hidden text such as typed passwords is removed). With *Read and type*,
   it may type one command line in your tab, always with your approval, never while you have text

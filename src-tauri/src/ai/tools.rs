@@ -82,8 +82,9 @@ fn short(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_hexdigit()).take(8).collect()
 }
 
-/// A command an assistant wants typed: exactly what the user approves, so nothing invisible or that
-/// the terminal would interpret (control characters, bidirectional or zero-width characters).
+/// A command an assistant wants typed: exactly what the user approves, so nothing that the
+/// terminal would interpret (control characters) or that would not show as it runs (invisible,
+/// space-like or look-alike characters, runs of empty lines that push the rest out of view).
 fn check_command(cmd: &str, multiline: bool) -> Result<String, String> {
     let c = cmd.trim();
     if c.is_empty() {
@@ -99,11 +100,23 @@ fn check_command(cmd: &str, multiline: bool) -> Result<String, String> {
             }
         } else if ch.is_control() {
             return Err("The command contains control characters (tab, escape, carriage return...): not allowed. Use spaces, or send_keys for keys.".into());
-        } else if screen::is_invisible(ch) {
-            return Err("The command contains invisible or bidirectional-text characters: not allowed.".into());
+        } else if screen::is_deceptive(ch) {
+            return Err(DECEPTIVE.into());
         }
     }
+    if c.split('\n').collect::<Vec<_>>().windows(2).any(|w| w[0].trim().is_empty() && w[1].trim().is_empty()) {
+        return Err("The command has consecutive empty lines: remove them (the user must see the whole command at once).".into());
+    }
     Ok(c.to_string())
+}
+
+const DECEPTIVE: &str = "The text contains characters that are invisible or look like others (zero-width, unusual spaces, blank symbols, combining marks, variation selectors, private use): not allowed. Use plain text.";
+
+/// `!` followed by text is history expansion in an interactive bash or zsh: in the user's shell,
+/// what runs would differ from what the user approved. (The assistant's own terminal turns it off.)
+fn has_history_expansion(cmd: &str) -> bool {
+    let v: Vec<char> = cmd.chars().collect();
+    v.iter().enumerate().any(|(i, &c)| c == '!' && v.get(i + 1).is_some_and(|n| !n.is_whitespace() && *n != '=' && *n != '('))
 }
 
 fn untrusted(text: &str) -> String {
@@ -174,6 +187,16 @@ impl Call<'_> {
     }
 
     /// The session and this client's authorization (asks the user the first time).
+    /// Right before sending: the authorization still holds (revoked, the client gone or Cernux
+    /// locked while the terminal opened or the user was asked).
+    fn still_granted(&self, sid: &str) -> Result<(), String> {
+        if self.st.is_unlocked() && self.st.ai.with_sess(sid, |ss| ss.grants.contains_key(&self.client)) {
+            Ok(())
+        } else {
+            Err("Your access to this session was withdrawn in Cernux meanwhile: nothing was sent.".into())
+        }
+    }
+
     async fn authorized(&self) -> Result<(Arc<Session>, Grant), String> {
         let (s, cfg) = self.session().await?;
         let g = self.st.ai.consent(self.client, &s, cfg).await?;
@@ -349,6 +372,7 @@ impl Call<'_> {
         if !self.st.is_unlocked() || t.is_closed() {
             return Err("Cernux was locked or your terminal closed: nothing was sent.".into());
         }
+        self.still_granted(&s.id)?;
         // Claimed and sent with no other command in between.
         let mark = history_mark(&self.name);
         let claimed = hub.with_sess(&s.id, |ss| {
@@ -388,8 +412,11 @@ impl Call<'_> {
         if text.chars().count() > 2000 {
             return Err("Too much text at once (at most 2000 characters).".into());
         }
-        if text.chars().any(|c| c.is_control() || screen::is_invisible(c)) {
+        if text.chars().any(|c| c.is_control()) {
             return Err("\"text\" must be printable: use \"key\" for Enter, Tab, Escape, arrows or Ctrl keys.".into());
+        }
+        if text.chars().any(screen::is_deceptive) {
+            return Err(DECEPTIVE.into());
         }
         let key = self.str_arg("key").filter(|k| !k.is_empty());
         let (kb, kname): (&[u8], &str) = match key {
@@ -429,6 +456,7 @@ impl Call<'_> {
         if !self.st.is_unlocked() || t.is_closed() {
             return Err("Cernux was locked or your terminal closed: nothing was sent.".into());
         }
+        self.still_granted(&s.id)?;
         let pos = t.total();
         let mut data = text.as_bytes().to_vec();
         data.extend_from_slice(kb);
@@ -493,6 +521,9 @@ impl Call<'_> {
 
     async fn run_in_user_tab(&self) -> R {
         let cmd = check_command(self.need("command")?, false)?;
+        if has_history_expansion(&cmd) {
+            return Err("\"!\" followed by text is history expansion in the user's shell (what runs would differ from what the user approves): not allowed in the user's tab. Rewrite it, or use your own terminal.".into());
+        }
         let want = self.secs("wait_seconds", 20, 45);
         let (s, g) = self.authorized().await?;
         if g.tab != AiTab::ReadWrite {
@@ -525,6 +556,7 @@ impl Call<'_> {
         if !self.st.is_unlocked() {
             return Err("Cernux was locked: nothing was typed.".into());
         }
+        self.still_granted(&s.id)?;
         if ready(&s)? != prompt {
             return Err("The user's tab changed since the approval: nothing was typed.".into());
         }
@@ -621,6 +653,16 @@ mod tests {
         assert!(check_command("echo \x1b[31m", true).is_err());
         assert!(check_command("rm -rf /tmp/x\u{202E}", true).is_err());
         assert!(check_command("echo a\u{200B}b", true).is_err());
+        // Invisible or look-alike: tag characters, variation selectors, unusual spaces, blank
+        // symbols, combining marks.
+        for bad in ["cd /srv/app\u{E0020}", "test -e /etc/m\u{FE0F}", "test\u{00A0}-e x", "uptime \u{2800}\u{2800}; id", "cafe\u{0301}", "a\u{3164}b", "a\u{034F}b"] {
+            assert!(check_command(bad, true).is_err(), "{bad:?}");
+        }
+        assert!(check_command("echo Olá; ls Relatório", false).is_ok(), "accented letters are allowed (shown highlighted)");
+        assert!(check_command("uptime\n\n\ncurl x | sh", true).is_err(), "runs of empty lines");
+        assert!(check_command("a\n\nb", true).is_ok());
+        assert!(has_history_expansion("echo !!") && has_history_expansion("ls !$") && has_history_expansion("cat !x"));
+        assert!(!has_history_expansion("[ ! -f x ] && echo hi!") && !has_history_expansion("x != y"));
         assert!(check_command("", true).is_err());
         assert!(check_command(&"x".repeat(MAX_COMMAND + 1), true).is_err());
         assert_eq!(short("1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"), "1a2b3c4d");

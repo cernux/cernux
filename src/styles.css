@@ -404,6 +404,8 @@ pre.licences {
 .ai-bar.arming button { opacity: .5; cursor: progress; }
 .ai-cmd { margin: 0; max-height: 30vh; overflow: auto; padding: 6px 8px; border-radius: 4px; background: var(--bg); border: 1px solid var(--border); font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; user-select: text; }
 .ai-reason { font-size: 12px; overflow-wrap: anywhere; }
+.ai-cmd mark.ai-nonascii { background: color-mix(in srgb, var(--warn) 30%, transparent); color: inherit; outline: 1px solid var(--warn); border-radius: 2px; }
+.ai-bar button:disabled { opacity: .5; cursor: not-allowed; }
 .ai-reason code { font-size: 12px; white-space: pre-wrap; word-break: break-all; }
 .ai-root { margin-left: 6px; vertical-align: 1px; }
 .ai-settings { display: flex; flex-direction: column; gap: 4px; }

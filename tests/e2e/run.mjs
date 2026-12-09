@@ -1474,6 +1474,24 @@ try {
       r = await refused;
       assert.ok(r.error && r.text.includes("did not approve"), r.text);
 
+      // 7b. Nothing hidden in the bar: invisible characters refused; a long command shows its line
+      // count and Run waits until its end has been in view; letters outside ASCII highlighted.
+      r = await ai.call("run_command", { session: short, command: "cd /tmp\u{E0020}\nls", reason: "e2e" });
+      assert.ok(r.error && r.text.includes("invisible"), r.text);
+      const long = ai.call("run_command", { session: short, command: "echo Olá\n" + "true\n".repeat(60) + "echo HIDDEN-PART", reason: "e2e" });
+      await toMyTab();
+      await clickText(".ai-notice button", "Show it");
+      await waitFor(() => byText(".ai-bar.approval .ai-head", "(62 lines)"), "line count");
+      assert.equal(await js(`return document.querySelector(".ai-bar.approval .ai-cmd mark.ai-nonascii")?.textContent`), "á", "non-ASCII highlighted");
+      await sleep(1600);
+      const runBtn = async () => (await js(`return [...document.querySelectorAll(".ai-bar.approval button")].find((b) => b.textContent === "Run")`))[ELEM];
+      assert.equal(await js(`return arguments[0].disabled`, { [ELEM]: await runBtn() }), true, "Run disabled before the end was seen");
+      await js(`const p = document.querySelector(".ai-bar.approval .ai-cmd"); p.scrollTop = p.scrollHeight; p.dispatchEvent(new Event("scroll"));`);
+      await waitFor(async () => (await js(`return arguments[0].disabled`, { [ELEM]: await runBtn() })) === false, "Run enabled once the end was seen");
+      await clickText(".ai-bar.approval button", "Cancel");
+      r = await long;
+      assert.ok(r.error && r.text.includes("did not approve"), r.text);
+
       // 8. Revoke from my tab: asked again next time.
       await toMyTab();
       await click((await waitFor(async () => (await find(".tabs .tab.active .ai-revoke"))[0], "Revoke button")));
@@ -1530,6 +1548,7 @@ try {
       await toggle();
       await waitFor(async () => (await handles()).length === 1, "back to tabs");
       await waitFor(async () => (await tabsN()) === n, "tabs as before");
+      await waitFor(async () => (await js("return window.innerWidth")) > 700, "normal size again");
 
       // 12. Turned off, then removed in Settings: refused at once; its host settings go too.
       await openSettings();
