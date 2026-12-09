@@ -12,8 +12,10 @@ It is off until you switch it on: nothing listens before that, and an assistant 
 registered is refused.
 
 **Tested with:** the automated tests drive the whole path (an assistant's side of the protocol →
-the `cernux mcp` bridge → Cernux → a real OpenSSH server), with two registered assistants. It has
-not been tried with the real programs yet (see the end of this page).
+the `cernux mcp` bridge → Cernux → a real OpenSSH server), with two registered assistants, and a
+GUI test on Linux registers an assistant in Settings and clicks its bars in the real app (tabs
+and separate windows). It has not been tried with the real programs yet (see the end of this
+page).
 
 ## Setting it up
 
@@ -87,7 +89,7 @@ you to open it.
   shell on the same connection (no new login, like SFTP), so it starts as the login user. Each
   assistant has its own. If an assistant becomes root there (`sudo -i`), it types in that root
   shell with keys (each line approved; the bar shows the line it types after, and **as root** for
-  a `#` prompt). You can watch the tab, type in it, or close it.
+  a `#` prompt). You can watch the tab, type in it, or close it; it closes with your tab.
 * **Approvals:** with *I approve each command*, each command shows a bar above the assistant's tab
   with its name, the exact command, the host, the account (and **as root** when that shell is
   root), and its reason, which is only the assistant's description and not checked. *Cancel* is

@@ -25,8 +25,9 @@ interface Tab {
   /** "web01 (2)": fixed when the tab opens (the lowest number free for that title), kept when
    * tabs are reordered or others close. */
   num: number;
-  /** An AI assistant's terminal (D43): in separate-windows mode its window opens behind. */
-  ai?: boolean;
+  /** An AI assistant's terminal (D43): the user's session it works on. In separate-windows mode
+   * its window opens behind; it closes with the user's tab. */
+  aiOf?: string;
 }
 
 /** Lowest number not used by an open tab with the same title. */
@@ -194,7 +195,7 @@ export default function MainView() {
             for (const s of fresh) {
               if (n.some((t) => t.sessionId === s.id)) continue;
               const at = n.findIndex((t) => t.sessionId === s.ai_of);
-              const tab = { sessionId: s.id, title: s.title, closed: false, hostKey: s.subject || undefined, num: nextNum(n, s.title), ai: true };
+              const tab = { sessionId: s.id, title: s.title, closed: false, hostKey: s.subject || undefined, num: nextNum(n, s.title), aiOf: s.ai_of! };
               n = at < 0 ? [...n, tab] : [...n.slice(0, at + 1), tab, ...n.slice(at + 1)];
             }
             return n;
@@ -351,8 +352,10 @@ export default function MainView() {
   const closeTab = async (tab: Tab) => {
     await api.sessionClose(tab.sessionId).catch(() => {});
     setTabs((ts) => {
-      const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
-      if (active === tab.sessionId) setActive(rest[rest.length - 1]?.sessionId ?? null);
+      // The AI assistants' terminals on this session ended with it: their tabs go too (D43).
+      const gone = (t: Tab) => t.sessionId === tab.sessionId || t.aiOf === tab.sessionId;
+      const rest = ts.filter((t) => !gone(t));
+      if (ts.some((t) => gone(t) && t.sessionId === active)) setActive(rest[rest.length - 1]?.sessionId ?? null);
       return rest;
     });
   };
@@ -424,7 +427,7 @@ export default function MainView() {
 
   const detach = async (tab: Tab, atCursor = false) => {
     try {
-      await api.windowDetach(tab.sessionId, tab.title, atCursor, terminalTheme().background, !!tab.ai && !atCursor);
+      await api.windowDetach(tab.sessionId, tab.title, atCursor, terminalTheme().background, !!tab.aiOf && !atCursor);
       setTabs((ts) => {
         const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
         if (active === tab.sessionId) setActive(rest[rest.length - 1]?.sessionId ?? null);

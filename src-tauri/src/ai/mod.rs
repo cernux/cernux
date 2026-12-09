@@ -502,7 +502,9 @@ impl AiHub {
         };
         self.changed();
         match wait(rx, ANSWER_WAIT).await {
-            Waited::Answer(Consent::Allow(g)) => Ok(g.with_host(cfg)),
+            // The user's answer replaces the host's settings (saved by the command): the settings
+            // read before asking are stale.
+            Waited::Answer(Consent::Allow(g)) => Ok(g),
             Waited::Answer(Consent::Deny) => Err(DENIED.into()),
             Waited::Answer(Consent::Withdrawn) | Waited::Gone => Err("The request was withdrawn in Cernux (stopped, revoked or locked).".into()),
             Waited::Timeout => Err(format!(

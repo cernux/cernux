@@ -1331,6 +1331,234 @@ try {
       await windowGone("Settings");
     });
 
+  await step("AI assistants (D43): registered in Settings, settings per host, consent and approval bars, wrong key refused", async () => {
+    // 1. Settings > AI assistants: switch on, register one assistant, read its key from the setup.
+    let key;
+    await openSettings();
+    await inDialog("Settings", async () => {
+      await clickText(`${DLG} .settings-tabs button`, "AI assistants");
+      await waitFor(() => byText(`${DLG} .hint`, "Off: nothing listens."), "off by default");
+      await click((await waitFor(() => js(`return [...document.querySelectorAll("label.check")].find((l) => l.textContent.includes("Allow AI assistants to connect"))?.querySelector("input")`), "switch"))[ELEM]);
+      await waitFor(() => byText(`${DLG} .hint`, "Listening"), "listening");
+      await js(
+        `Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], "other"); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`,
+        (await waitFor(() => js(`return document.querySelector('select[aria-label="Which assistant"]')`), "kind")),
+      );
+      await type((await find(`${DLG} input[aria-label="Its name in Cernux"]`))[0], "E2E Agent");
+      await clickText(`${DLG} button`, "Add");
+      const env = await waitFor(() => byText(`${DLG} .ai-snippet`, "CERNUX_AI_KEY="), "setup with the key");
+      key = (await text(env)).trim().replace(/^CERNUX_AI_KEY=/, "");
+      assert.match(key, /^[0-9a-f]{64}$/);
+      assert.ok(await byText(`${DLG} .ai-clients`, "E2E Agent"), "listed");
+      if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/ai-settings.png`]);
+      await escClose();
+    });
+    await windowGone("Settings");
+
+    // 2. test-srv's settings for this assistant: each command approved; may read and type in my tab.
+    await js(`const h=[...document.querySelectorAll(".sidebar .host")].find(x=>x.textContent.includes("test-srv")); const r=h.getBoundingClientRect(); h.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:r.x+10,clientY:r.y+10}));`);
+    await clickText(".context-menu button", "Edit");
+    await inDialog("Edit test-srv", async () => {
+      const setSel = async (label, v) =>
+        js(
+          `Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`,
+          await waitFor(() => js(`return document.querySelector('select[aria-label="' + arguments[0] + '"]')`, label), label),
+          v,
+        );
+      await setSel("What E2E Agent may do", "approve");
+      await setSel("E2E Agent's access to my tab", "read_write");
+      await clickText(`${DLG} button`, "Save");
+    });
+    await windowGone("Edit test-srv");
+
+    // 3. A session, and an MCP client on the real bridge (`cernux mcp`, key in the environment).
+    const tabsN = async () => (await find(".tabs .tab")).length;
+    const n = await tabsN();
+    await clickText(".sidebar .host", "test-srv");
+    await type(await waitFor(async () => (await find('.modal input[type="password"]'))[0], "password prompt"), "alice-pass-123" + ENTER);
+    await waitFor(async () => (await tabsN()) === n + 1 && (await termText()).includes("alice@"), "test-srv connected");
+    const userSid = await js(`return document.querySelector(".tabs .tab.active").dataset.sid`);
+    const short = userSid.slice(0, 8);
+    /** My tab, clicked on its title (the tab's buttons sit beside it). */
+    const toMyTab = async () => {
+      await click((await js(`return document.querySelector('.tabs .tab[data-sid="' + arguments[0] + '"] .tab-title')`, userSid))[ELEM]);
+      await waitFor(async () => (await js(`return document.querySelector(".tabs .tab.active").dataset.sid`)) === userSid, "my tab active");
+    };
+    const mcp = (k) => {
+      const p = spawn(APP, ["mcp"], { env: { ...process.env, CERNUX_AI_KEY: k }, stdio: ["pipe", "pipe", "pipe"] });
+      const pending = new Map();
+      let buf = "", next = 1, err = "";
+      p.stderr.on("data", (d) => (err += d));
+      p.stdout.on("data", (d) => {
+        buf += d;
+        for (let i; (i = buf.indexOf("\n")) >= 0; ) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 1);
+          if (!line.trim()) continue;
+          const m = JSON.parse(line);
+          pending.get(m.id)?.(m);
+          pending.delete(m.id);
+        }
+      });
+      const request = (method, params) =>
+        new Promise((res, rej) => {
+          const id = next++;
+          const t = setTimeout(() => rej(new Error(`no answer to ${method} (bridge stderr: ${err.slice(-300)})`)), 60000);
+          pending.set(id, (m) => (clearTimeout(t), res(m)));
+          p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+        });
+      const call = async (name, args = {}) => {
+        const r = await request("tools/call", { name, arguments: args });
+        assert.ok(r.result, JSON.stringify(r));
+        return { text: r.result.content.map((c) => c.text).join("\n"), error: !!r.result.isError };
+      };
+      return { p, request, call, notify: (method) => p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method }) + "\n") };
+    };
+    const ai = mcp(key);
+    try {
+      const init = await ai.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e-client", version: "1.0" } });
+      assert.equal(init.result.protocolVersion, "2025-06-18");
+      ai.notify("notifications/initialized");
+      assert.equal((await ai.request("tools/list", {})).result.tools.length, 8);
+      let r = await ai.call("list_sessions");
+      assert.ok(!r.error && r.text.includes(short) && r.text.includes("not authorized yet"), r.text);
+
+      // 4. First command: the consent bar in the user's tab, with the registered name; the
+      // host's settings preselected; a click in its first moments is ignored.
+      const run = ai.call("run_command", { session: short, command: "echo AI-$((20+3))", reason: "e2e check" });
+      const bar = await waitFor(() => byText(".ai-bar", "asks to use"), "consent bar");
+      const t = await text(bar);
+      assert.ok(t.includes("E2E Agent") && t.includes("(e2e-client 1.0)") && t.includes("alice@"), t);
+      assert.ok(await js(`return !document.activeElement || !document.activeElement.closest(".ai-bar")`), "the bar never takes the focus");
+      await clickText(".ai-bar button", "Allow");
+      await sleep(300);
+      assert.ok(await byText(".ai-bar", "asks to use"), "an early click is ignored");
+      assert.ok(await js(`return [...document.querySelectorAll(".ai-bar button[aria-pressed=true]")].map((b) => b.textContent).join("|")`).then((x) => x.includes("I approve each one") && x.includes("Read and type")), "host settings preselected");
+      if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/ai-consent.png`]);
+      await sleep(1500);
+      await clickText(".ai-bar button", "Allow");
+      await waitFor(async () => !(await byText(".ai-bar", "asks to use")), "consent bar closed");
+
+      // 5. Its own tab opens next to mine, not activated; the approval waits there: a notice in
+      // my tab shows it; Run after reading the command.
+      await waitFor(() => js(`return [...document.querySelectorAll(".tabs .tab")].some((t) => t.textContent.includes("test-srv · E2E Agent"))`), "assistant's tab");
+      assert.equal(await js(`return document.querySelector(".tabs .tab.active").dataset.sid`), userSid, "my tab stays active");
+      await clickText(".ai-notice button", "Show it");
+      const ap = await waitFor(() => byText(".ai-bar.approval", "wants to run in its own tab"), "approval bar");
+      assert.equal(await text((await find(".ai-bar.approval .ai-cmd"))[0]), "echo AI-$((20+3))");
+      assert.ok((await text(ap)).includes("e2e check"), "its reason shown");
+      if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/ai-approval.png`]);
+      await sleep(1600);
+      await clickText(".ai-bar.approval button", "Run");
+      r = await run;
+      assert.ok(!r.error && r.text.includes("exit status 0") && r.text.includes("AI-23"), r.text);
+      await waitFor(async () => (await termText()).includes("AI-23"), "output in the assistant's tab");
+      assert.ok(await js(`return !!document.querySelector(".tabs .tab .tab-ai")`), "badge on the tabs");
+
+      // 6. Typing in my tab: always approved, marked in the history.
+      await toMyTab();
+      const typed = ai.call("run_in_user_tab", { session: short, command: "echo USER-TAB-$((1+1))", reason: "e2e" });
+      await waitFor(() => byText(".ai-bar.approval", "type in THIS tab"), "approval for my tab");
+      await sleep(1600);
+      await clickText(".ai-bar.approval button", "Run");
+      r = await typed;
+      assert.ok(!r.error, r.text);
+      await waitFor(async () => (await termText()).includes(": e2e-agent; echo USER-TAB-$((1+1))") && (await termText()).includes("USER-TAB-2"), "typed with the mark");
+
+      // 7. Refused: Cancel.
+      const refused = ai.call("run_command", { session: short, command: "touch /tmp/e2e-never", reason: "e2e" });
+      await clickText(".ai-notice button", "Show it");
+      await waitFor(() => byText(".ai-bar.approval", "touch /tmp/e2e-never"), "second approval");
+      await sleep(1600);
+      await clickText(".ai-bar.approval button", "Cancel");
+      r = await refused;
+      assert.ok(r.error && r.text.includes("did not approve"), r.text);
+
+      // 8. Revoke from my tab: asked again next time.
+      await toMyTab();
+      await click((await waitFor(async () => (await find(".tabs .tab.active .ai-revoke"))[0], "Revoke button")));
+      r = await ai.call("list_sessions");
+      assert.ok(r.text.includes("not authorized yet"), r.text);
+
+      // 9. Another key: refused.
+      const intruder = mcp("ab".repeat(32));
+      try {
+        r = await intruder.call("list_sessions");
+        assert.ok(r.error && r.text.includes("not registered"), r.text);
+      } finally {
+        intruder.p.stdin.end();
+      }
+
+      // 10. Closing my tab closes the assistant's terminal and its tab.
+      await toMyTab();
+      await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
+      await waitFor(async () => (await tabsN()) === n, "both tabs closed");
+
+      // 11. Separate windows mode: the assistant's terminal opens as a window behind mine; closing
+      // my window (as the window's close button does) closes the assistant's window too.
+      const toggle = async () => click((await find('.side-actions button[aria-label="Separate windows"]'))[0]);
+      await waitFor(async () => (await handles()).length === 1, "only the main window open", 10000);
+      await toggle();
+      await waitFor(async () => (await handles()).length === 1 + n, `${n} terminal window(s)`);
+      const known = await handles();
+      await clickText(".sidebar .host", "test-srv");
+      await type(await waitFor(async () => (await find('.modal input[type="password"]'))[0], "password prompt"), "alice-pass-123" + ENTER);
+      const mine = await waitFor(async () => (await handles()).find((h) => !known.includes(h)), "my terminal window");
+      const inMine = async (fn) => {
+        await wd("POST", s("/window"), { handle: mine });
+        try {
+          return await fn();
+        } finally {
+          await toMain();
+        }
+      };
+      const sid2 = await inMine(() => waitFor(() => js(`return window.__TAURI_INTERNALS__.invoke("window_session")`), "my window's session"));
+      await inMine(() => waitFor(async () => (await termText()).includes("alice@"), "shell in my window"));
+      const free = ai.call("run_command", { session: sid2.slice(0, 8), command: "echo WIN-$((5+5))", reason: "e2e windows" });
+      await inMine(async () => {
+        await waitFor(() => byText(".ai-bar", "asks to use"), "consent bar in my window");
+        await sleep(1600);
+        await clickText(".ai-bar button", "Run without asking");
+        await clickText(".ai-bar button", "Allow");
+      });
+      r = await free;
+      assert.ok(!r.error && r.text.includes("WIN-10"), r.text);
+      await waitFor(async () => (await handles()).length === known.length + 2, "the assistant's window");
+      // The window closes while the script runs: its result may never come back.
+      await inMine(() => js(`const i = window.__TAURI_INTERNALS__.invoke; i("session_close", { sessionId: arguments[0] }).then(() => i("window_close_self")); return true`, sid2)).catch(() => {});
+      await waitFor(async () => (await handles()).length === known.length, "my window and the assistant's closed");
+      await toggle();
+      await waitFor(async () => (await handles()).length === 1, "back to tabs");
+      await waitFor(async () => (await tabsN()) === n, "tabs as before");
+
+      // 12. Turned off, then removed in Settings: refused at once; its host settings go too.
+      await openSettings();
+      await inDialog("Settings", async () => {
+        await clickText(`${DLG} .settings-tabs button`, "AI assistants");
+        const on = await waitFor(() => js(`return [...document.querySelectorAll(".ai-clients label.check")].find((l) => l.textContent.includes("On"))?.querySelector("input")`), "On switch");
+        await click(on[ELEM]);
+        await waitFor(() => js(`return arguments[0].checked === false`, on), "turned off");
+      });
+      r = await ai.call("list_sessions");
+      assert.ok(r.error, r.text);
+      await inDialog("Settings", async () => {
+        await clickText(`${DLG} .ai-clients button`, "Remove");
+        // The confirmation is an in-app dialog of this window.
+        await waitFor(() => byText(".modal", "Remove E2E Agent?"), "confirmation");
+        await clickText(".modal button", "Remove");
+        await waitFor(() => byText(`${DLG} p`, "None yet"), "removed");
+        // Off again for the next steps.
+        await click((await js(`return [...document.querySelectorAll("label.check")].find((l) => l.textContent.includes("Allow AI assistants to connect")).querySelector("input")`))[ELEM]);
+        await waitFor(() => byText(`${DLG} .hint`, "Off: nothing listens."), "off");
+        await escClose();
+      });
+      await windowGone("Settings");
+    } finally {
+      ai.p.stdin.end();
+    }
+
+  });
+
   // Last: from here on a password manager is configured (the D34 step expects none).
   await step("become root: sudo asks for root's password; an entry chosen from the bar is remembered and typed next time (D42)", async () => {
     // Bitwarden through a simulated bw CLI (tests/e2e/fake-bw): one entry, root of the test server.

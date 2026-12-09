@@ -1948,13 +1948,28 @@ pub async fn session_resize(w: WebviewWindow, st: S<'_>, session_id: String, col
 }
 
 #[tauri::command]
-pub async fn session_close(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
+pub async fn session_close(app: AppHandle, w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
     let children: Vec<String> = st.sessions.children_of(&session_id).iter().map(|c| c.id.clone()).collect();
     st.sessions.close(&session_id).await?;
     for id in children.iter().chain(Some(&session_id)) {
         st.ai.session_closed(id);
+    }
+    // The AI assistants' terminals ended with it: their windows close too (their tabs close in
+    // the main window), D43.
+    let labels: Vec<String> = st
+        .detached
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, sid)| children.contains(sid))
+        .map(|(l, _)| l.clone())
+        .collect();
+    for l in labels {
+        if let Some(win) = app.get_webview_window(&l) {
+            let _ = win.destroy();
+        }
     }
     Ok(())
 }

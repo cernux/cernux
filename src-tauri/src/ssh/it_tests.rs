@@ -1155,6 +1155,18 @@ async fn ssh_it_ai_tools() {
     let (t, err) = call_b("list_sessions", json!({})).await.unwrap();
     assert!(err && t.contains("turned off or removed"), "{t}");
 
+    // The choice in the consent bar replaces the host's settings, from the first command on.
+    h.app.mutate(|s| s.set_ai_config("h1", "ai-a", AiConfig { access: AiAccess::Approve, tab: AiTab::ReadWrite })).await.unwrap();
+    h.app.ai.revoke(&h.app, &sid);
+    let mut run = call("run_command", json!({"session": short, "command": "echo freely", "reason": "t"}));
+    let u = wait_ai_ui(&user, &mut run).await;
+    assert!(matches!(&u, AiUi::Consent { access: AiAccess::Approve, tab: AiTab::ReadWrite, .. }), "the host's settings preselected: {u:?}");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: AiAccess::Free, tab: AiTab::ReadWrite, never: false }).unwrap();
+    let (t, err) = run.await.unwrap();
+    assert!(!err && t.contains("freely") && term.ai_ui().is_none(), "no approval asked: {t}");
+    h.app.mutate(|s| s.set_ai_config("h1", "ai-a", AiConfig::default())).await.unwrap();
+
     // Revoked from the user's tab: asked again; now each command approved, and the user refuses.
     h.app.ai.revoke(&h.app, &sid);
     let mut run = call("run_command", json!({"session": short, "command": "touch /tmp/never", "reason": "t"}));
