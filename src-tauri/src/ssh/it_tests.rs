@@ -1072,10 +1072,10 @@ async fn ssh_it_ai_tools() {
     let u = wait_ai_ui(&user, &mut first).await;
     assert!(matches!(&u, AiUi::Consent { ai, client, .. } if ai == "Claude Code" && client == "test-client 1.0"), "{u:?}");
     let early = h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: AiAccess::Free, tab: AiTab::ReadWrite, never: false });
-    assert!(early.is_err(), "a click in the bar's first second is refused");
+    assert!(early.is_err(), "a click right as the bar appears is refused");
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let saved = h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: AiAccess::Free, tab: AiTab::ReadWrite, never: false }).unwrap();
-    assert_eq!(saved, Some(("ai-a".to_string(), AiConfig { access: AiAccess::Free, tab: AiTab::ReadWrite })));
+    assert_eq!(saved, Some(("ai-a".to_string(), AiConfig { access: AiAccess::Free, tab: AiTab::ReadWrite, root: false })));
     let (t, err) = first.await.unwrap();
     assert!(!err && t.contains("exit status 1") && t.contains("\nhi\n"), "{t}");
     assert!(!t.contains("__cernux") && !t.contains("5379"), "only the command's own output: {t}");
@@ -1145,7 +1145,7 @@ async fn ssh_it_ai_tools() {
     let (t, _) = call("list_sessions", json!({})).await.unwrap();
     assert!(t.contains("your own terminal"), "the other assistant keeps its access: {t}");
     // Forbidden for this host, for that assistant only.
-    h.app.mutate(|s| s.set_ai_config("h1", "ai-b", AiConfig { access: AiAccess::Forbidden, tab: AiTab::None })).await.unwrap();
+    h.app.mutate(|s| s.set_ai_config("h1", "ai-b", AiConfig { access: AiAccess::Forbidden, tab: AiTab::None, root: false })).await.unwrap();
     let (t, _) = call_b("list_sessions", json!({})).await.unwrap();
     assert!(!t.contains(&short), "{t}");
     let (t, _) = call("list_sessions", json!({})).await.unwrap();
@@ -1156,7 +1156,7 @@ async fn ssh_it_ai_tools() {
     assert!(err && t.contains("turned off or removed"), "{t}");
 
     // The choice in the consent bar replaces the host's settings, from the first command on.
-    h.app.mutate(|s| s.set_ai_config("h1", "ai-a", AiConfig { access: AiAccess::Approve, tab: AiTab::ReadWrite })).await.unwrap();
+    h.app.mutate(|s| s.set_ai_config("h1", "ai-a", AiConfig { access: AiAccess::Approve, tab: AiTab::ReadWrite, root: false })).await.unwrap();
     h.app.ai.revoke(&h.app, &sid);
     let mut run = call("run_command", json!({"session": short, "command": "echo freely", "reason": "t"}));
     let u = wait_ai_ui(&user, &mut run).await;
@@ -1165,6 +1165,32 @@ async fn ssh_it_ai_tools() {
     h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: true, access: AiAccess::Free, tab: AiTab::ReadWrite, never: false }).unwrap();
     let (t, err) = run.await.unwrap();
     assert!(!err && t.contains("freely") && term.ai_ui().is_none(), "no approval asked: {t}");
+    // (Saved in the host's settings by the command that answers the bar.)
+    h.app.mutate(|s| s.set_ai_config("h1", "ai-a", AiConfig { access: AiAccess::Free, tab: AiTab::ReadWrite, root: false })).await.unwrap();
+
+    // Once the host is decided for an assistant, its other connections are not asked.
+    h.app.ai.register_client(9, "ai-a", "Claude Code", "second conversation");
+    let (t, err) = call_as(9, "request_access", json!({"session": short})).await.unwrap();
+    assert!(!err && t.contains("Authorized") && user.ai_ui().is_none(), "{t}");
+
+    // become_root: always approved, even when commands run freely; then commands run as root
+    // (the helper works in the root shell); leaving root gives the login user's shell back.
+    let mut root = call("become_root", json!({"session": short, "reason": "t"}));
+    let a = wait_ai_ui(&term, &mut root).await;
+    assert!(matches!(&a, AiUi::Approval { become_root: true, text, .. } if text == "sudo -i"), "{a:?}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    h.app.ai.answer_approval(&term.id, ui_id(&a), true).unwrap();
+    let (t, err) = root.await.unwrap();
+    assert!(!err && t.contains("now a root shell") && !t.contains("does not work"), "{t}");
+    let (t, _) = call("run_command", json!({"session": short, "command": "echo U=$(id -u)", "reason": "t"})).await.unwrap();
+    assert!(t.contains("U=0\n") && t.contains("exit status 0"), "{t}");
+    let (t, _) = call("list_sessions", json!({})).await.unwrap();
+    assert!(t.contains("running as ROOT"), "{t}");
+    let (t, _) = call("become_root", json!({"session": short, "reason": "t"})).await.unwrap();
+    assert!(t.contains("already runs as root"), "{t}");
+    call("send_keys", json!({"session": short, "text": "exit", "key": "enter", "reason": "t"})).await.unwrap();
+    let (t, _) = call("run_command", json!({"session": short, "command": "echo U=$(id -u)", "reason": "t"})).await.unwrap();
+    assert!(t.contains("exit status 0") && t.contains("U=") && !t.contains("U=0\n"), "back to the login user: {t}");
     h.app.mutate(|s| s.set_ai_config("h1", "ai-a", AiConfig::default())).await.unwrap();
 
     // Revoked from the user's tab: asked again; now each command approved, and the user refuses.
@@ -1189,7 +1215,7 @@ async fn ssh_it_ai_tools() {
     let u = wait_ai_ui(&user, &mut ask).await;
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let saved = h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: false, access: AiAccess::Approve, tab: AiTab::None, never: true }).unwrap();
-    assert_eq!(saved, Some(("ai-a".to_string(), AiConfig { access: AiAccess::Forbidden, tab: AiTab::None })));
+    assert_eq!(saved, Some(("ai-a".to_string(), AiConfig { access: AiAccess::Forbidden, tab: AiTab::None, root: false })));
     let (t, err) = ask.await.unwrap();
     assert!(err && t.contains("denied"), "{t}");
     h.app.mutate(move |s| s.set_ai_config("h1", "ai-a", saved.unwrap().1)).await.unwrap();
@@ -1198,8 +1224,29 @@ async fn ssh_it_ai_tools() {
     let (t, err) = call("read_screen", json!({"session": short})).await.unwrap();
     assert!(err && t.contains("No such session"), "{t}");
 
+    // A host decided for a new assistant, with its terminal opening as root: no question, the
+    // terminal is root at once (no approval for that), each command still approved.
+    h.app
+        .mutate(|s| {
+            s.ai_clients.push(AiClient { id: "ai-c".into(), name: "Gemini".into(), kind: AiKind::GeminiCli, enabled: true });
+            s.set_ai_config("h1", "ai-c", AiConfig { access: AiAccess::Approve, tab: AiTab::Read, root: true })
+        })
+        .await
+        .unwrap();
+    h.app.ai.register_client(10, "ai-c", "Gemini", "gemini");
+    let mut run = call_as(10, "run_command", json!({"session": short, "command": "echo U=$(id -u)", "reason": "t"}));
+    let term_c = ai_terminal(&h, &sid, "Gemini").await;
+    let a = wait_ai_ui(&term_c, &mut run).await;
+    assert!(user.ai_ui().is_none(), "no consent asked");
+    assert!(matches!(&a, AiUi::Approval { root: true, become_root: false, .. }), "{a:?}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    h.app.ai.answer_approval(&term_c.id, ui_id(&a), true).unwrap();
+    let (t, err) = run.await.unwrap();
+    assert!(!err && t.contains("U=0\n"), "{t}");
+    assert!(term_c.summary().elevated);
+
     // The assistants' terminals end with their session.
     h.app.sessions.close(&sid).await.unwrap();
-    assert!(term.is_closed() && term_b.is_closed());
+    assert!(term.is_closed() && term_b.is_closed() && term_c.is_closed());
     h.app.sessions.close_all().await;
 }

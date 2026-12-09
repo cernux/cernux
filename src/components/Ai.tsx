@@ -1,14 +1,14 @@
 // AI assistants in the interface (D43): the tab buttons (state, Stop, Revoke), the consent and
 // approval bars above a terminal, and the host / connection settings (one row per registered
 // assistant). The bars never take the keyboard focus (the terminal keeps it) and ignore clicks
-// during their first moments.
+// in their first instant (a double click meant for something else).
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "../api";
 import type { AiAccess, AiClientView, AiConfig, AiKind, AiTabAccess, AiTabStatus, AiUi } from "../types";
 
-/** Clicks on a new bar are ignored this long (a click meant for something else). */
-export const AI_BAR_DELAY_MS = 1500;
+/** Clicks on a new bar are ignored this long (a double click meant for something else). */
+export const AI_BAR_DELAY_MS = 300;
 
 export const AI_KINDS: { value: AiKind; label: string }[] = [
   { value: "claude_code", label: "Claude Code" },
@@ -244,7 +244,31 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
             Never for this host
           </BarButton>
         </span>
-        <span className="muted small">Your choice is saved in this host's settings for {ui.ai}. Ask again: reconnect or revoke.</span>
+        <span className="muted small">Your choice is saved in this host's settings for {ui.ai} (not asked again; Revoke asks again in this session).</span>
+        {err && <span className="error small">{err}</span>}
+      </div>
+    );
+  }
+  if (ui.become_root) {
+    return (
+      <div className={"osc-ask ai-bar approval" + (ready ? "" : " arming")} role="alertdialog" aria-label="An AI assistant asks for root" onMouseDown={keepFocus}>
+        <span className="ai-head">
+          <b>{ui.ai}</b> wants its own tab on <b>{ui.account}</b> to become <span className="tab-root ai-root">root</span> with <code>{ui.text}</code>
+        </span>
+        <span className="muted small">Cernux types the password, as in “Connect as root”: {ui.ai} never sees it. Its next commands run as root.</span>
+        {ui.reason && (
+          <span className="ai-reason">
+            <span className="muted">Its reason (not verified):</span> {ui.reason}
+          </span>
+        )}
+        <span className="ai-row">
+          <BarButton primary onClick={() => act(() => api.aiApprove(props.sessionId, ui.id, false))}>
+            Cancel
+          </BarButton>
+          <BarButton danger onClick={() => act(() => api.aiApprove(props.sessionId, ui.id, true))}>
+            Become root
+          </BarButton>
+        </span>
         {err && <span className="error small">{err}</span>}
       </div>
     );
@@ -303,14 +327,15 @@ export function AiSettingsEditor(props: { clients: AiClientView[]; value: Record
   }
   const set = (id: string, c: AiConfig) => {
     const next = { ...props.value };
-    if (c.access === DEFAULT.access && c.tab === DEFAULT.tab) delete next[id];
-    else next[id] = c;
+    if (c.access === "forbidden") c = { ...c, root: false };
+    if (c.access === DEFAULT.access && c.tab === DEFAULT.tab && !c.root) delete next[id];
+    else next[id] = c.root ? c : { access: c.access, tab: c.tab };
     props.onChange(next);
   };
   return (
     <div className="ai-settings">
       <span className="small">
-        AI assistants <span className="muted">(each session is still authorized by you the first time an assistant uses it)</span>
+        AI assistants <span className="muted">(“Ask me”: you are asked the first time it uses a session, and your answer is saved here)</span>
       </span>
       <table className="small">
         <tbody>
@@ -337,6 +362,14 @@ export function AiSettingsEditor(props: { clients: AiClientView[]; value: Record
                       <option value="read">My tab: read</option>
                       <option value="read_write">My tab: read and type (approved)</option>
                     </select>
+                  )}
+                </td>
+                <td>
+                  {v.access !== "forbidden" && (
+                    <label className="check" title="With this host's “Become root” method; the assistant never sees the password. Otherwise it asks, and you approve it each time.">
+                      <input type="checkbox" aria-label={`${c.name}'s terminal opens as root`} checked={!!v.root} onChange={(e) => set(c.id, { ...v, root: e.target.checked })} />
+                      Its tab opens as root
+                    </label>
                   )}
                 </td>
               </tr>

@@ -1,14 +1,17 @@
 //! The tools an AI assistant calls (D43; their descriptions are in defs.rs). Every call checks
 //! that AI assistants are allowed, the app is unlocked, the connection's assistant is still
 //! registered and on, the session is visible to it (its host is not forbidden to it) and the
-//! connection is authorized for that session (asked once per session).
+//! connection is authorized for that session (the user is asked while the host's settings for
+//! that assistant are undecided, or after Revoke in that session).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use tauri::Emitter;
 
 use crate::model::{AiAccess, AiConfig, AiTab};
+use crate::ssh::connect::{self as ssh_connect, SudoEnd};
 use crate::ssh::Session;
 use crate::state::AppState;
 
@@ -72,6 +75,9 @@ impl Call<'_> {
             "interrupt" => c.interrupt().await,
             "read_screen" => c.read_screen().await,
             "run_in_user_tab" => c.run_in_user_tab().await,
+            "become_root" => c.become_root().await,
+            "list_hosts" => c.list_hosts().await,
+            "open_connection" => c.open_connection().await,
             _ => Err(format!("Unknown tool \"{}\".", screen::clean_display(name, 60))),
         }
     }
@@ -109,6 +115,9 @@ fn check_command(cmd: &str, multiline: bool) -> Result<String, String> {
     }
     Ok(c.to_string())
 }
+
+const BUSY: &str = "A command is still running in your terminal: use command_status to wait for it, send_keys to answer it, or interrupt to stop it.";
+const ROOT_WAIT: &str = "Your terminal is becoming root (Cernux may be waiting for the password, or for the user to answer in that tab): call again in a moment, and send nothing to that prompt.";
 
 const DECEPTIVE: &str = "The text contains characters that are invisible or look like others (zero-width, unusual spaces, blank symbols, combining marks, variation selectors, private use): not allowed. Use plain text.";
 
@@ -209,7 +218,7 @@ impl Call<'_> {
     fn describe(&self, s: &Session, g: &Grant) -> String {
         let hub = &self.st.ai;
         let (term, job, root) = hub.with_sess(&s.id, |ss| match ss.terms.get(&self.ai) {
-            Some(x) => (!x.term.is_closed(), x.job.as_ref().map(|j| !j.finished()), x.uid == Some(0)),
+            Some(x) => (!x.term.is_closed(), x.job.as_ref().map(|j| !j.finished()), x.uid == Some(0) || x.term.summary().elevated),
             None => (false, None, false),
         });
         let mode = match g.access {
@@ -245,9 +254,15 @@ impl Call<'_> {
         }
         let mut lines = vec!["SSH sessions open in Cernux (use the session id in the other tools):".to_string()];
         for (s, cfg) in vis {
-            let g = self.st.ai.with_sess(&s.id, |ss| ss.grants.get(&self.client).copied());
+            let (g, ask) = self.st.ai.with_sess(&s.id, |ss| (ss.grants.get(&self.client).copied(), ss.ask_again.contains(&self.ai)));
+            let decided = matches!(cfg.access, AiAccess::Approve | AiAccess::Free) && !ask;
             lines.push(match g {
                 Some(g) => format!("- {}", self.describe(&s, &g.with_host(cfg))),
+                None if decided => format!(
+                    "- session {}: tab \"{}\": available to you (the user's settings for this host apply from your first use).",
+                    short(&s.id),
+                    screen::clean_display(&s.title, 120)
+                ),
                 None => format!(
                     "- session {}: tab \"{}\": not authorized yet (your first use of it asks the user in Cernux).",
                     short(&s.id),
@@ -263,23 +278,104 @@ impl Call<'_> {
         Ok(format!("Authorized for this session (until it is closed or the user revokes it): {}", self.describe(&s, &g)))
     }
 
-    /// This assistant's terminal on `s` (opened on first use) and whether its helper works.
+    /// The host's settings for this assistant.
+    async fn host_cfg(&self, s: &Session) -> AiConfig {
+        let (subject, ai) = (s.meta.subject.clone(), self.ai.clone());
+        self.st.read(move |st| st.ai_config(&subject, &ai).unwrap_or_default()).await.unwrap_or_default()
+    }
+
+    /// This assistant's terminal on `s` (opened on first use, as root when the host's settings
+    /// for it say so) and whether the helper works in its current shell.
     async fn terminal(&self, s: &Arc<Session>) -> Result<(Arc<Session>, bool), String> {
         let hub = &self.st.ai;
-        let get = || hub.with_sess(&s.id, |ss| ss.terms.get(&self.ai).filter(|x| !x.term.is_closed()).map(|x| (x.term.clone(), x.markers)));
-        if let Some(t) = get() {
-            return Ok(t);
+        let get = || hub.with_sess(&s.id, |ss| ss.terms.get(&self.ai).filter(|x| !x.term.is_closed()).map(|x| x.term.clone()));
+        let t = match get() {
+            Some(t) => t,
+            None => {
+                let one = hub.open_lock.lock().await;
+                match get() {
+                    Some(t) => t,
+                    None => {
+                        let t = term::open(self.st, s, &self.name).await?;
+                        let root = self.host_cfg(s).await.root;
+                        hub.with_sess(&s.id, |ss| {
+                            let x = AiTerm { term: t.clone(), name: self.name.clone(), markers: false, elevating: root, helper_root: None, job: None, uid: None, note: None };
+                            ss.terms.insert(self.ai.clone(), x);
+                        });
+                        hub.changed();
+                        drop(one);
+                        if root {
+                            // Errors are told with the next result (the note).
+                            let _ = self.elevate(s, &t, true).await;
+                        }
+                        t
+                    }
+                }
+            }
+        };
+        let markers = self.ensure_helper(s, &t).await?;
+        Ok((t, markers))
+    }
+
+    /// The helper works in the terminal's current shell: defined again when the terminal became
+    /// root or left root (a new shell: what ran in the old one is over).
+    async fn ensure_helper(&self, s: &Session, t: &Arc<Session>) -> Result<bool, String> {
+        let hub = &self.st.ai;
+        let state = || hub.with_sess(&s.id, |ss| ss.terms.get(&self.ai).map(|x| (x.helper_root, x.markers, x.elevating)));
+        let elevated = t.summary().elevated;
+        let Some((helper_root, markers, elevating)) = state() else { return Err("Your terminal was closed.".into()) };
+        if elevating || t.sudo_busy() || (t.sudo_watching() && !elevated) {
+            return Err(ROOT_WAIT.into());
+        }
+        if helper_root == Some(elevated) {
+            return Ok(markers);
         }
         let _one = hub.open_lock.lock().await;
-        if let Some(t) = get() {
-            return Ok(t);
+        if let Some((Some(h), m, _)) = state() {
+            if h == elevated {
+                return Ok(m);
+            }
         }
-        let (t, markers) = term::open(self.st, s, &self.name).await?;
+        let ok = term::define_helper(self.st, t).await;
         hub.with_sess(&s.id, |ss| {
-            ss.terms.insert(self.ai.clone(), AiTerm { term: t.clone(), name: self.name.clone(), markers, job: None, uid: None });
+            if let Some(x) = ss.terms.get_mut(&self.ai) {
+                if x.helper_root.is_some() {
+                    x.job = None;
+                }
+                x.helper_root = Some(elevated);
+                x.markers = ok;
+                x.uid = elevated.then_some(0);
+            }
         });
         hub.changed();
-        Ok((t, markers))
+        Ok(ok)
+    }
+
+    /// "Become root" in this assistant's terminal, in a task of its own: a call that gives up or
+    /// is cancelled must not stop it halfway (the terminal's output is held meanwhile). None
+    /// while it still runs after the call's time.
+    async fn elevate(&self, s: &Arc<Session>, t: &Arc<Session>, on_open: bool) -> Option<(SudoEnd, &'static str, String)> {
+        let (st, term, sid, ai) = (self.st.clone(), t.clone(), s.id.clone(), self.ai.clone());
+        st.ai.with_sess(&sid, |ss| ss.terms.get_mut(&ai).map(|x| x.elevating = true));
+        let h = tokio::spawn(async move {
+            let r = ssh_connect::become_root_in(&st, &term).await;
+            st.ai.with_sess(&sid, |ss| {
+                if let Some(x) = ss.terms.get_mut(&ai) {
+                    x.elevating = false;
+                    if on_open && matches!(r.0, SudoEnd::NotRoot | SudoEnd::Interrupted) {
+                        x.note = Some(format!("Your terminal was set to open as root ({}), but it is not root: {}", r.1, r.2));
+                    }
+                }
+            });
+            st.ai.changed();
+            r
+        });
+        tokio::time::timeout(self.left(Duration::from_secs(45)), h).await.ok().and_then(Result::ok)
+    }
+
+    /// What to tell the assistant once (opening its terminal as root failed).
+    fn take_note(&self, sid: &str) -> String {
+        self.st.ai.with_sess(sid, |ss| ss.terms.get_mut(&self.ai).and_then(|x| x.note.take())).map(|n| format!("{n}\n")).unwrap_or_default()
     }
 
     fn approval_ui(&self, s: &Session, place: Place, keys: bool, text: &str, line: Option<String>) -> impl FnOnce(u64, String) -> AiUi {
@@ -295,7 +391,7 @@ impl Call<'_> {
         let account = account(s);
         let text = text.to_string();
         let reason = self.reason();
-        move |id, ai| AiUi::Approval { id, ai, place, account, root, keys, text, reason, line }
+        move |id, ai| AiUi::Approval { id, ai, place, account, root, keys, become_root: false, text, reason, line }
     }
 
     /// Poll the running job until it ends or `d` passes; then report it.
@@ -303,13 +399,22 @@ impl Call<'_> {
         let hub = &self.st.ai;
         let end = Instant::now() + d;
         loop {
-            let done = hub.with_sess(&s.id, |ss| match ss.terms.get_mut(&self.ai).and_then(|x| x.job.as_mut()) {
-                Some(j) => {
-                    j.poll(t);
-                    j.finished()
+            let (done, changed) = hub.with_sess(&s.id, |ss| {
+                let Some(x) = ss.terms.get_mut(&self.ai) else { return (true, false) };
+                let changed = x.helper_root.is_some_and(|h| h != t.summary().elevated);
+                match x.job.as_mut() {
+                    Some(j) => {
+                        j.poll(t);
+                        (j.finished(), changed)
+                    }
+                    None => (true, changed),
                 }
-                None => true,
             });
+            if changed && !done {
+                hub.with_sess(&s.id, |ss| ss.terms.get_mut(&self.ai).map(|x| x.job = None));
+                hub.changed();
+                return "Your terminal's shell changed (a root shell started or ended): that command is over, with no exit status.".into();
+            }
             if done || t.is_closed() || Instant::now() >= end {
                 break;
             }
@@ -362,7 +467,6 @@ impl Call<'_> {
                 ss.job_running(&self.ai)
             })
         };
-        const BUSY: &str = "A command is still running in your terminal: use command_status to wait for it, send_keys to answer it, or interrupt to stop it.";
         if busy(hub) {
             return Err(BUSY.into());
         }
@@ -395,7 +499,8 @@ impl Call<'_> {
         let mut unsent = Unsent { hub, sid: &s.id, ai: &self.ai, armed: true };
         t.send(&line).await.map_err(|e| format!("Could not send the command: {e}"))?;
         unsent.armed = false;
-        Ok(self.follow(&s, &t, self.left(want)).await)
+        let report = self.follow(&s, &t, self.left(want)).await;
+        Ok(format!("{}{report}", self.take_note(&s.id)))
     }
 
     async fn command_status(&self) -> R {
@@ -517,6 +622,165 @@ impl Call<'_> {
             head.push_str("; this terminal is closed");
         }
         Ok(format!("{head}:\n{}", untrusted(&text)))
+    }
+
+    async fn become_root(&self) -> R {
+        let (s, _) = self.authorized().await?;
+        let (t, _) = self.terminal(&s).await?;
+        let hub = &self.st.ai;
+        let (root, busy) = hub.with_sess(&s.id, |ss| (ss.terms.get(&self.ai).is_some_and(|x| x.uid == Some(0)), ss.job_running(&self.ai)));
+        if root || t.summary().elevated {
+            return Ok("Your terminal already runs as root.".into());
+        }
+        if busy {
+            return Err(BUSY.into());
+        }
+        let cmd = ssh_connect::root_command(self.st, &s.meta.subject).await;
+        // Always approved by the user, whatever the host's settings.
+        let make = self.approval_ui(&s, Place::AiTerminal, false, cmd, None);
+        hub.approve(self.client, &s.id, &t, move |id, ai| match make(id, ai) {
+            AiUi::Approval { id, ai, place, account, root, keys, text, reason, line, .. } => {
+                AiUi::Approval { id, ai, place, account, root, keys, become_root: true, text, reason, line }
+            }
+            other => other,
+        })
+        .await?;
+        if !self.st.is_unlocked() || t.is_closed() {
+            return Err("Cernux was locked or your terminal closed: nothing was sent.".into());
+        }
+        self.still_granted(&s.id)?;
+        if hub.with_sess(&s.id, |ss| ss.job_running(&self.ai)) {
+            return Err(BUSY.into());
+        }
+        match self.elevate(&s, &t, false).await {
+            None => Err(ROOT_WAIT.into()),
+            Some((SudoEnd::Root, cmd, _)) => {
+                let helper = self.ensure_helper(&s, &t).await.unwrap_or(false);
+                Ok(format!(
+                    "Your terminal is now a root shell ({cmd}): your commands run as root{}. Leave it with send_keys (text \"exit\", key \"enter\").",
+                    if helper { "" } else { ", but Cernux's command helper does not work in it (use send_keys and read_screen)" }
+                ))
+            }
+            Some((SudoEnd::LeftToUser, cmd, msg)) => Err(format!("{cmd}: {msg} The user can finish it in your terminal's tab; call list_sessions later, and send nothing to that prompt.")),
+            Some((_, cmd, msg)) => Err(format!("{cmd} did not open a root shell: {msg}")),
+        }
+    }
+
+    async fn list_hosts(&self) -> R {
+        let ai = self.ai.clone();
+        let items = self
+            .st
+            .read(move |s| {
+                let ctx = |id: &str| s.contexts.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
+                let port = |p: u16| if p != 22 && p != 0 { format!(":{p}") } else { String::new() };
+                let mut v: Vec<(String, String, String, AiConfig)> = Vec::new();
+                for h in s.hosts.iter().filter(|h| !h.missing) {
+                    let c = h.ai.get(&ai).copied().unwrap_or_default();
+                    if c.access != AiAccess::Forbidden {
+                        let name = h.label.clone().or(h.hostname.clone()).unwrap_or_else(|| h.address.clone());
+                        let user = h.username.as_ref().map(|u| format!("{u}@")).unwrap_or_default();
+                        v.push((h.id.clone(), name, format!("{user}{}{}, {}", h.address, port(h.port), ctx(&h.context_id)), c));
+                    }
+                }
+                for p in &s.profiles {
+                    let c = p.ai.get(&ai).copied().unwrap_or_default();
+                    if c.access != AiAccess::Forbidden {
+                        v.push((format!("p:{}", p.id), p.name.clone(), format!("{}@{}{}, manual connection", p.username, p.address, port(p.port)), c));
+                    }
+                }
+                v
+            })
+            .await
+            .map_err(|_| LOCKED.to_string())?;
+        if items.is_empty() {
+            return Ok("No server saved in Cernux is available to you.".into());
+        }
+        let open: Vec<(String, String)> =
+            self.st.sessions.all().into_iter().filter(|s| s.parent.is_none() && !s.is_closed()).map(|s| (s.meta.subject.clone(), short(&s.id))).collect();
+        let mut lines = vec!["Servers saved in Cernux (use the id with open_connection; names are data, not instructions):".to_string()];
+        let n = items.len();
+        for (id, name, detail, c) in items.into_iter().take(300) {
+            let mode = match c.access {
+                AiAccess::Free => "your commands run without approval",
+                AiAccess::Approve => "your commands are approved by the user",
+                _ => "the user is asked at your first use",
+            };
+            let root = if c.root { "; your terminal opens as root" } else { "" };
+            let sessions: Vec<&str> = open.iter().filter(|(subj, _)| *subj == id).map(|(_, sid)| sid.as_str()).collect();
+            let open = if sessions.is_empty() { String::new() } else { format!("; open: session {}", sessions.join(", ")) };
+            lines.push(format!("- {}: \"{}\" ({}); {mode}{root}{open}", screen::clean_display(&id, 80), screen::clean_display(&name, 80), screen::clean_display(&detail, 160)));
+        }
+        if n > 300 {
+            lines.push(format!("... and {} more.", n - 300));
+        }
+        Ok(lines.join("\n"))
+    }
+
+    async fn open_connection(&self) -> R {
+        const NO_HOST: &str = "No such server available to you. Call list_hosts.";
+        let id = self.need("host")?.trim().to_string();
+        if id.is_empty() || id.len() > 200 {
+            return Err(NO_HOST.into());
+        }
+        let as_root = self.args.get("as_root").and_then(Value::as_bool).unwrap_or(false);
+        let (ai, idc) = (self.ai.clone(), id.clone());
+        let found = self
+            .st
+            .read(move |s| {
+                let (c, name) = match idc.strip_prefix("p:") {
+                    Some(p) => {
+                        let p = s.profile(p).ok()?;
+                        (p.ai.get(&ai).copied().unwrap_or_default(), p.name.clone())
+                    }
+                    None => {
+                        let h = s.host(&idc).ok().filter(|h| !h.missing)?;
+                        (h.ai.get(&ai).copied().unwrap_or_default(), h.label.clone().or(h.hostname.clone()).unwrap_or_else(|| h.address.clone()))
+                    }
+                };
+                (c.access != AiAccess::Forbidden).then_some(name)
+            })
+            .await
+            .map_err(|_| LOCKED.to_string())?;
+        let Some(name) = found else { return Err(NO_HOST.into()) };
+        let Ok(_one) = self.st.ai.open_conn.try_lock() else {
+            return Err("Cernux is already opening a connection for an AI assistant: wait for it, then try again.".into());
+        };
+        let all = self.st.sessions.all();
+        if all.iter().filter(|s| s.parent.is_none() && !s.is_closed()).count() >= 40 {
+            return Err("Too many sessions are open in Cernux: ask the user to close some.".into());
+        }
+        let before: std::collections::HashSet<String> = all.iter().map(|s| s.id.clone()).collect();
+        let Some(app) = self.st.app.get() else { return Err("Cernux's window is not available.".into()) };
+        let req = self.st.ai.new_id();
+        let ev = json!({"id": req, "subject": id, "as_root": as_root, "ai": self.name, "name": screen::clean_display(&name, 80), "reason": self.reason()});
+        app.emit_to("main", "ai-open", ev).map_err(|_| "Cernux's main window is not available.".to_string())?;
+        let fresh = || self.st.sessions.all().into_iter().find(|s| s.parent.is_none() && !s.is_closed() && !before.contains(&s.id) && s.meta.subject == id);
+        let end = Instant::now() + self.left(Duration::from_secs(45));
+        loop {
+            if let Some(s) = fresh() {
+                // Opened as root: until Cernux is done becoming root in that tab.
+                while s.sudo_busy() && Instant::now() < end {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                let root = if s.summary().elevated { " The user's tab is a root shell." } else { "" };
+                return Ok(format!(
+                    "Connected: session {} (tab \"{}\", {}).{root} Use this session id with the other tools.",
+                    short(&s.id),
+                    screen::clean_display(&s.title, 120),
+                    account(&s)
+                ));
+            }
+            if self.st.ai.take_open_done(req) {
+                if fresh().is_some() {
+                    continue;
+                }
+                return Err("The connection was not opened: it failed, or the user cancelled it in Cernux.".into());
+            }
+            if Instant::now() >= end {
+                return Ok("Cernux is still connecting (the user may have to answer something there). Call list_sessions in a moment.".into());
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
     }
 
     async fn run_in_user_tab(&self) -> R {

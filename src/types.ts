@@ -509,6 +509,8 @@ export type AiTabAccess = "none" | "read" | "read_write";
 export interface AiConfig {
   access: AiAccess;
   tab: AiTabAccess;
+  /** Its terminal opens as root (the host's "Become root" method). */
+  root?: boolean;
 }
 
 export type AiKind = "claude_code" | "claude_desktop" | "cursor" | "vs_code" | "gemini_cli" | "codex" | "other";
@@ -545,6 +547,8 @@ export type AiUi =
       account: string;
       root: boolean;
       keys: boolean;
+      /** "Become root" in the assistant's terminal (text: the command Cernux types). */
+      become_root: boolean;
       text: string;
       reason: string;
       line: string | null;
@@ -563,6 +567,17 @@ export interface AiTabStatus {
 export interface AiSetupStep {
   text: string;
   code: string | null;
+}
+
+/** An AI assistant asks the main window to open a connection (D43). */
+export interface AiOpenRequest {
+  id: number;
+  /** Host id, or "p:" + manual connection id. */
+  subject: string;
+  as_root: boolean;
+  ai: string;
+  name: string;
+  reason: string;
 }
 
 export interface AiSetupView {

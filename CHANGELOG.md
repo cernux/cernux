@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+**Changed** (after trying 0.3.0, which was a local test build)
+* AI assistants: once a host's settings for an assistant are decided, its sessions and new
+  conversations use them without asking again (the bar only appears while the host is "Ask me",
+  or after Revoke in that session). Locking no longer withdraws their access by default.
+* AI assistants can become root in their own tab, as "Connect as root" does (Cernux types the
+  password; the assistant never sees it), always approved by you; a host can be set to open an
+  assistant's tab as root.
+* AI assistants can list the servers saved in Cernux and open a connection, as if you had clicked
+  it.
+* The window flashes in the taskbar when an assistant's bar, a connection's question or the sudo
+  password bar waits for you; approval buttons react almost at once (0.3 s instead of 1.5 s).
+
 ## 0.3.0 — 2026-12-09
 
 **New**

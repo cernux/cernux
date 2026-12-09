@@ -9,18 +9,22 @@
 //!   it in its setup (environment variable `CERNUX_AI_KEY`). A connection without the key of an
 //!   enabled registration is refused; the bars and tabs show the registered name, never the name
 //!   a program says it has.
-//! * Each host (or manual connection) has settings per assistant. Each SSH session is authorized
-//!   by the user the first time a connection of an assistant uses it (a bar above that tab, with
-//!   the host's settings for that assistant pre-selected). The authorization lasts until the
-//!   session or that connection ends, the user revokes it, or (by default) the app locks. Hosts
-//!   forbidden to an assistant are invisible to it; before the authorization it only sees the
-//!   tab's name.
+//! * Each host (or manual connection) has settings per assistant. While they are "Ask me", the
+//!   first use of a session by a connection of that assistant asks the user (a bar above that
+//!   tab), and the answer becomes the host's settings; once decided, they apply to its sessions at
+//!   once. An authorization lasts until the session or that connection ends or the user revokes it
+//!   (then asked again in that session), or the app locks if the user chose so. Hosts forbidden
+//!   to an assistant are invisible to it; before the authorization it only sees the tab's name.
+//! * An assistant may list the hosts not forbidden to it and open a connection (a new tab, as if
+//!   the user had clicked the host, with the credentials Cernux uses for it).
+//! * Root: its terminal opens as root when the host's settings for it say so ("Become root" with
+//!   the host's method and entry); otherwise it asks with `become_root`, always approved.
 //! * Each assistant runs commands in its own terminal ("web01 · Cursor": another shell channel on
 //!   the same SSH connection, like SFTP), each one approved in Cernux or, if the host allows it,
 //!   freely. Reading the user's own tab (only what it showed since the authorization) and typing
 //!   in it are separate options; typing there is always approved, command by command.
 //! * Approvals: one pending request per terminal, above it, never taking the keyboard focus,
-//!   showing the exact text, host and user; a click in its first second is refused. Terminal
+//!   showing the exact text, host and user; the window flashes when it is not focused. Terminal
 //!   output given to an assistant is plain text, framed as untrusted data.
 
 pub mod bridge;
@@ -48,8 +52,9 @@ use crate::state::AppState;
 
 /// How long a tool call waits for the user's answer (MCP clients give up after about a minute).
 const ANSWER_WAIT: Duration = Duration::from_secs(45);
-/// A click on a bar during its first second is refused (it was meant for something else).
-const MIN_ANSWER_DELAY: Duration = Duration::from_millis(1000);
+/// A click on a bar right as it appears is refused (a double click meant for something else;
+/// the interface ignores clicks a little longer).
+const MIN_ANSWER_DELAY: Duration = Duration::from_millis(250);
 
 /// Which terminal a request concerns.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,6 +90,8 @@ pub enum AiUi {
         root: bool,
         /// Keys for a running program rather than a command line.
         keys: bool,
+        /// "Become root" in the assistant's terminal (`text` is the command Cernux types).
+        become_root: bool,
         text: String,
         reason: String,
         /// The line the text goes after (the user's tab: its prompt; keys: the program's line).
@@ -182,9 +189,16 @@ struct AiTerm {
     name: String,
     /// Its shell runs the helper that marks where each command starts and ends.
     markers: bool,
+    /// "Become root" runs in it now.
+    elevating: bool,
+    /// Whether that shell was root when the helper was defined (None: not defined yet). When
+    /// the terminal becomes root or leaves root, the helper is defined in the new shell.
+    helper_root: Option<bool>,
     job: Option<term::Job>,
     /// User id the shell runs as (from the last command).
     uid: Option<u32>,
+    /// Told to the assistant with its next result (opening as root failed).
+    note: Option<String>,
 }
 
 /// The assistants' state for one user session.
@@ -199,6 +213,8 @@ struct SessState {
     terms: HashMap<String, AiTerm>,
     /// The assistant typing in the user's tab (the user's keys are held back meanwhile).
     writing: Option<String>,
+    /// Assistants revoked here: the user is asked again, whatever the host's settings.
+    ask_again: HashSet<String>,
 }
 
 impl SessState {
@@ -278,8 +294,12 @@ pub struct AiHub {
     /// Connection tasks (aborted when assistants are turned off, or one is removed).
     conns: Mutex<HashMap<u64, tokio::task::AbortHandle>>,
     next: AtomicU64,
-    /// One terminal opened at a time.
+    /// One terminal opened (or made root) at a time.
     open_lock: tokio::sync::Mutex<()>,
+    /// One connection opened for an assistant at a time.
+    open_conn: tokio::sync::Mutex<()>,
+    /// Connections asked by assistants whose flow ended in the main window (connected or not).
+    open_done: Mutex<HashSet<u64>>,
 }
 
 impl Default for AiHub {
@@ -293,6 +313,8 @@ impl Default for AiHub {
             conns: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             open_lock: tokio::sync::Mutex::new(()),
+            open_conn: tokio::sync::Mutex::new(()),
+            open_done: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -363,6 +385,13 @@ impl AiHub {
         }
     }
 
+    /// A bar above `on` waits for the user: its window flashes if it is not focused.
+    fn attention(&self, on: &Session) {
+        if let Some(st) = self.app() {
+            st.attention(Some(&on.id));
+        }
+    }
+
     pub fn enabled(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
     }
@@ -392,6 +421,18 @@ impl AiHub {
             drop(hub);
             self.changed();
         }
+    }
+
+    /// The main window's flow for a connection an assistant asked for ended.
+    pub fn open_done(&self, id: u64) {
+        let mut d = lock(&self.open_done);
+        if d.len() < 64 {
+            d.insert(id);
+        }
+    }
+
+    fn take_open_done(&self, id: u64) -> bool {
+        lock(&self.open_done).remove(&id)
     }
 
     fn set_listen_error(&self, e: Option<String>) {
@@ -476,6 +517,14 @@ impl AiHub {
             if ss.denied.contains(&client) {
                 return Err(DENIED.into());
             }
+            // The host's settings for this assistant are decided: no question.
+            if matches!(cfg.access, AiAccess::Approve | AiAccess::Free) && !ss.ask_again.contains(&info.ai) {
+                let g = Grant { access: cfg.access, tab: cfg.tab, since: sess.total() };
+                ss.grants.insert(client, g);
+                drop(hub);
+                self.changed();
+                return Ok(g);
+            }
             match &ss.consent {
                 Some(a) if a.client == client => a.tx.subscribe(),
                 Some(_) => return Err("Another AI assistant is waiting for the user's authorization on this tab: try again later.".into()),
@@ -501,6 +550,7 @@ impl AiHub {
             }
         };
         self.changed();
+        self.attention(sess);
         match wait(rx, ANSWER_WAIT).await {
             // The user's answer replaces the host's settings (saved by the command): the settings
             // read before asking are stale.
@@ -530,6 +580,7 @@ impl AiHub {
             (rx, id)
         };
         self.changed();
+        self.attention(on);
         let _guard = PendingApproval { hub: self, user_sid, id };
         match wait(rx, ANSWER_WAIT).await {
             Waited::Answer(true) => Ok(()),
@@ -557,12 +608,13 @@ impl AiHub {
             let g = Grant { access: ans.access, tab: ans.tab, since: a.on.total() };
             ss.grants.insert(a.client, g);
             ss.denied.remove(&a.client);
+            ss.ask_again.remove(&a.ai);
             let _ = a.tx.send(Some(Consent::Allow(g)));
-            Some((a.ai.clone(), AiConfig { access: ans.access, tab: ans.tab }))
+            Some((a.ai.clone(), AiConfig { access: ans.access, tab: ans.tab, root: false }))
         } else {
             ss.denied.insert(a.client);
             let _ = a.tx.send(Some(Consent::Deny));
-            ans.never.then(|| (a.ai.clone(), AiConfig { access: AiAccess::Forbidden, tab: AiTab::None }))
+            ans.never.then(|| (a.ai.clone(), AiConfig { access: AiAccess::Forbidden, tab: AiTab::None, root: false }))
         };
         if let Some((ai, _)) = save.as_ref().filter(|(_, c)| c.access == AiAccess::Forbidden) {
             let mine = hub.conns_of(ai);
@@ -650,13 +702,20 @@ impl AiHub {
     }
 
     /// "Revoke": the assistant of this terminal (or, from the user's tab, every assistant) loses
-    /// this session (asked again next time).
+    /// this session (the user is asked again next time, whatever the host's settings).
     pub fn revoke(&self, st: &AppState, sid: &str) {
         let (user_sid, only) = self.tab_of(st, sid);
         {
             let mut hub = self.hub();
             let mine = only.as_ref().map(|ai| hub.conns_of(ai));
+            // Every assistant with access or a terminal here (or the one of this terminal).
+            let ais: Vec<String> = match (&only, hub.sessions.get(&user_sid)) {
+                (Some(ai), _) => vec![ai.clone()],
+                (None, Some(ss)) => ss.grants.keys().filter_map(|c| hub.clients.get(c).map(|i| i.ai.clone())).chain(ss.terms.keys().cloned()).collect(),
+                (None, None) => Vec::new(),
+            };
             let Some(ss) = hub.sessions.get_mut(&user_sid) else { return };
+            ss.ask_again.extend(ais);
             ss.cancel_asks(only.as_deref(), Consent::Withdrawn);
             match mine {
                 Some(m) => {
@@ -829,11 +888,11 @@ mod tests {
     fn grant_follows_stricter_host_settings() {
         let g = Grant { access: AiAccess::Free, tab: AiTab::ReadWrite, since: 0 };
         assert_eq!(g.with_host(AiConfig::default()), g, "a host still undecided");
-        let h = g.with_host(AiConfig { access: AiAccess::Approve, tab: AiTab::Read });
+        let h = g.with_host(AiConfig { access: AiAccess::Approve, tab: AiTab::Read, root: false });
         assert_eq!((h.access, h.tab), (AiAccess::Approve, AiTab::Read));
         // A host changed to more permissive settings does not widen an existing grant.
         let g = Grant { access: AiAccess::Approve, tab: AiTab::None, since: 0 };
-        let h = g.with_host(AiConfig { access: AiAccess::Free, tab: AiTab::ReadWrite });
+        let h = g.with_host(AiConfig { access: AiAccess::Free, tab: AiTab::ReadWrite, root: false });
         assert_eq!((h.access, h.tab), (AiAccess::Approve, AiTab::None));
     }
 

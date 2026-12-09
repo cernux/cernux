@@ -1200,7 +1200,7 @@ try {
           theme,
         );
         await sleep(300);
-        for (const tab of ["Password managers", "Contexts", "Source files", "General", "Known hosts", "Backup", "Security", "About"]) {
+        for (const tab of ["Password managers", "Contexts", "Sources", "General", "AI assistants", "Known hosts", "Backup", "Security", "About"]) {
           await clickText(".settings-tabs button", tab);
           await sleep(250);
           await shot(`theme-${theme}-${tab.split(" ")[0].toLowerCase()}`);
@@ -1355,7 +1355,8 @@ try {
     });
     await windowGone("Settings");
 
-    // 2. test-srv's settings for this assistant: each command approved; may read and type in my tab.
+    // 2. test-srv's settings for this assistant: not decided yet (asked), may read and type in my
+    // tab; the option to open its terminal as root is there.
     await js(`const h=[...document.querySelectorAll(".sidebar .host")].find(x=>x.textContent.includes("test-srv")); const r=h.getBoundingClientRect(); h.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:r.x+10,clientY:r.y+10}));`);
     await clickText(".context-menu button", "Edit");
     await inDialog("Edit test-srv", async () => {
@@ -1365,8 +1366,8 @@ try {
           await waitFor(() => js(`return document.querySelector('select[aria-label="' + arguments[0] + '"]')`, label), label),
           v,
         );
-      await setSel("What E2E Agent may do", "approve");
       await setSel("E2E Agent's access to my tab", "read_write");
+      assert.ok(await js(`return !!document.querySelector('input[type=checkbox][aria-label$="terminal opens as root"]')`), "root option");
       await clickText(`${DLG} button`, "Save");
     });
     await windowGone("Edit test-srv");
@@ -1419,23 +1420,20 @@ try {
       const init = await ai.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e-client", version: "1.0" } });
       assert.equal(init.result.protocolVersion, "2025-06-18");
       ai.notify("notifications/initialized");
-      assert.equal((await ai.request("tools/list", {})).result.tools.length, 8);
+      assert.equal((await ai.request("tools/list", {})).result.tools.length, 11);
       let r = await ai.call("list_sessions");
       assert.ok(!r.error && r.text.includes(short) && r.text.includes("not authorized yet"), r.text);
 
-      // 4. First command: the consent bar in the user's tab, with the registered name; the
-      // host's settings preselected; a click in its first moments is ignored.
+      // 4. First command: the consent bar in the user's tab, with the registered name and the
+      // host's settings preselected (the answer is saved in them).
       const run = ai.call("run_command", { session: short, command: "echo AI-$((20+3))", reason: "e2e check" });
       const bar = await waitFor(() => byText(".ai-bar", "asks to use"), "consent bar");
       const t = await text(bar);
       assert.ok(t.includes("E2E Agent") && t.includes("(e2e-client 1.0)") && t.includes("alice@"), t);
       assert.ok(await js(`return !document.activeElement || !document.activeElement.closest(".ai-bar")`), "the bar never takes the focus");
-      await clickText(".ai-bar button", "Allow");
-      await sleep(300);
-      assert.ok(await byText(".ai-bar", "asks to use"), "an early click is ignored");
       assert.ok(await js(`return [...document.querySelectorAll(".ai-bar button[aria-pressed=true]")].map((b) => b.textContent).join("|")`).then((x) => x.includes("I approve each one") && x.includes("Read and type")), "host settings preselected");
       if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/ai-consent.png`]);
-      await sleep(1500);
+      await sleep(400);
       await clickText(".ai-bar button", "Allow");
       await waitFor(async () => !(await byText(".ai-bar", "asks to use")), "consent bar closed");
 
@@ -1448,7 +1446,7 @@ try {
       assert.equal(await text((await find(".ai-bar.approval .ai-cmd"))[0]), "echo AI-$((20+3))");
       assert.ok((await text(ap)).includes("e2e check"), "its reason shown");
       if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/ai-approval.png`]);
-      await sleep(1600);
+      await sleep(400);
       await clickText(".ai-bar.approval button", "Run");
       r = await run;
       assert.ok(!r.error && r.text.includes("exit status 0") && r.text.includes("AI-23"), r.text);
@@ -1459,7 +1457,7 @@ try {
       await toMyTab();
       const typed = ai.call("run_in_user_tab", { session: short, command: "echo USER-TAB-$((1+1))", reason: "e2e" });
       await waitFor(() => byText(".ai-bar.approval", "type in THIS tab"), "approval for my tab");
-      await sleep(1600);
+      await sleep(400);
       await clickText(".ai-bar.approval button", "Run");
       r = await typed;
       assert.ok(!r.error, r.text);
@@ -1469,7 +1467,7 @@ try {
       const refused = ai.call("run_command", { session: short, command: "touch /tmp/e2e-never", reason: "e2e" });
       await clickText(".ai-notice button", "Show it");
       await waitFor(() => byText(".ai-bar.approval", "touch /tmp/e2e-never"), "second approval");
-      await sleep(1600);
+      await sleep(400);
       await clickText(".ai-bar.approval button", "Cancel");
       r = await refused;
       assert.ok(r.error && r.text.includes("did not approve"), r.text);
@@ -1483,7 +1481,7 @@ try {
       await clickText(".ai-notice button", "Show it");
       await waitFor(() => byText(".ai-bar.approval .ai-head", "(62 lines)"), "line count");
       assert.equal(await js(`return document.querySelector(".ai-bar.approval .ai-cmd mark.ai-nonascii")?.textContent`), "á", "non-ASCII highlighted");
-      await sleep(1600);
+      await sleep(400);
       const runBtn = async () => (await js(`return [...document.querySelectorAll(".ai-bar.approval button")].find((b) => b.textContent === "Run")`))[ELEM];
       assert.equal(await js(`return arguments[0].disabled`, { [ELEM]: await runBtn() }), true, "Run disabled before the end was seen");
       await js(`const p = document.querySelector(".ai-bar.approval .ai-cmd"); p.scrollTop = p.scrollHeight; p.dispatchEvent(new Event("scroll"));`);
@@ -1491,6 +1489,41 @@ try {
       await clickText(".ai-bar.approval button", "Cancel");
       r = await long;
       assert.ok(r.error && r.text.includes("did not approve"), r.text);
+
+      // 7c. Root: become_root is always approved (cancelled here).
+      await toMyTab();
+      const root = ai.call("become_root", { session: short, reason: "e2e root" });
+      await clickText(".ai-notice button", "Show it");
+      await waitFor(() => byText(".ai-bar.approval", "to become root with"), "become root bar");
+      assert.ok(await byText(".ai-bar.approval code", "sudo -i"), "the command Cernux types");
+      if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/ai-root.png`]);
+      await sleep(400);
+      await clickText(".ai-bar.approval button", "Cancel");
+      r = await root;
+      assert.ok(r.error && r.text.includes("did not approve"), r.text);
+
+      // 7d. Another conversation of the same assistant: test-srv is decided now, so it is not
+      // asked again. It lists the saved servers and opens a connection, as if I had clicked it.
+      const ai2 = mcp(key);
+      try {
+        await ai2.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e-client", version: "2.0" } });
+        ai2.notify("notifications/initialized");
+        r = await ai2.call("request_access", { session: short });
+        assert.ok(!r.error && r.text.includes("Authorized"), r.text);
+        assert.ok(!(await byText(".ai-bar", "asks to use")), "not asked again");
+        r = await ai2.call("list_hosts");
+        const line = r.text.split("\n").find((l) => l.includes('"test-srv"') && l.includes("open: session") && l.includes(short));
+        assert.ok(line && line.includes("approved by the user"), r.text);
+        const opened = ai2.call("open_connection", { host: line.match(/^- (\S+): "/)[1], reason: "e2e open" });
+        await type(await waitFor(async () => (await find('.modal input[type="password"]'))[0], "password prompt"), "alice-pass-123" + ENTER);
+        r = await opened;
+        assert.ok(!r.error && /Connected: session [0-9a-f]{8}/.test(r.text), r.text);
+        await waitFor(async () => (await tabsN()) === n + 3 && (await termText()).includes("alice@"), "its tab, active");
+        await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
+        await waitFor(async () => (await tabsN()) === n + 2, "closed");
+      } finally {
+        ai2.p.stdin.end();
+      }
 
       // 8. Revoke from my tab: asked again next time.
       await toMyTab();
@@ -1533,12 +1566,17 @@ try {
       const sid2 = await inMine(() => waitFor(() => js(`return window.__TAURI_INTERNALS__.invoke("window_session")`), "my window's session"));
       await inMine(() => waitFor(async () => (await termText()).includes("alice@"), "shell in my window"));
       const free = ai.call("run_command", { session: sid2.slice(0, 8), command: "echo WIN-$((5+5))", reason: "e2e windows" });
-      await inMine(async () => {
-        await waitFor(() => byText(".ai-bar", "asks to use"), "consent bar in my window");
-        await sleep(1600);
-        await clickText(".ai-bar button", "Run without asking");
-        await clickText(".ai-bar button", "Allow");
-      });
+      // test-srv is decided for this assistant (step 4): not asked; the approval waits in the
+      // assistant's window, opened behind mine.
+      const theirs = await waitFor(async () => (await handles()).find((h) => !known.includes(h) && h !== mine), "the assistant's window");
+      await wd("POST", s("/window"), { handle: theirs });
+      try {
+        await waitFor(() => byText(".ai-bar.approval", "WIN-"), "approval in the assistant's window");
+        await sleep(400);
+        await clickText(".ai-bar.approval button", "Run");
+      } finally {
+        await toMain();
+      }
       r = await free;
       assert.ok(!r.error && r.text.includes("WIN-10"), r.text);
       await waitFor(async () => (await handles()).length === known.length + 2, "the assistant's window");

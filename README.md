@@ -53,8 +53,9 @@ and the head is Cernux, where they meet.
   transfer queue.
 * **AI assistants in your terminals, on your terms** (off by default): Claude Code, Cursor, Codex
   or any MCP client you register runs commands in a tab of its own on the same connection; you
-  choose per host and per assistant whether it asks, runs freely or never sees the host, authorize
-  each session, and approve each command ([how](docs/integrations/AI_ASSISTANTS.md)).
+  choose per host and per assistant whether it asks, runs freely or never sees the host, approve
+  its commands and when it becomes root (Cernux types the password, never the assistant), and it
+  can open the servers you saved ([how](docs/integrations/AI_ASSISTANTS.md)).
 * **Careful by default:** your own master password protects everything Cernux stores
   (Argon2id + XChaCha20-Poly1305). Server keys are checked first, pasted text cannot carry hidden
   commands, and the server cannot touch your clipboard without asking.

@@ -278,6 +278,7 @@ pub fn run() {
             commands::ai_client_new_key,
             commands::ai_client_remove,
             commands::ai_client_setup,
+            commands::ai_open_done,
             commands::ai_bundle_save,
             commands::sftp_from_session,
             commands::sftp_open_window,

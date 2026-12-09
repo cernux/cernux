@@ -329,6 +329,23 @@ pub struct SessionMeta {
     pub allowed: Vec<String>,
     /// Sidebar item this session belongs to: host id, or "p:" + manual connection id.
     pub subject: String,
+    /// Where the login password came from, to fetch it again for "Become root" in an AI
+    /// assistant's terminal (D43). Never the password.
+    pub login_pw: LoginPassword,
+    /// An opaque name of the login credential (see `login_rejected` in the host's sudo settings).
+    pub login_id: String,
+}
+
+/// Where a session's login password came from (no secret).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LoginPassword {
+    /// Typed by the user (not kept), or none (key, agent).
+    #[default]
+    None,
+    /// A password-manager entry (fetched again when needed).
+    Entry(crate::model::CredentialRef),
+    /// The password saved in Cernux for this manual connection.
+    Saved,
 }
 
 /// Last terminal line looks like a password prompt ("Password:", "[sudo] password for x:",
@@ -723,6 +740,11 @@ impl Session {
 
     pub fn summary(&self) -> ConnSummary {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.clone()
+    }
+
+    /// "Become root" still follows this terminal (also while the user answers sudo's prompt).
+    pub fn sudo_watching(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo.is_some()
     }
 
     pub fn set_sudo_watch(&self, w: Option<SudoWatch>) {

@@ -258,6 +258,7 @@ export const api = {
   aiConsent: (sessionId: string, id: number, answer: { allow: boolean; access: AiAccess; tab: AiTabAccess; never: boolean }) =>
     invoke<void>("ai_consent", { sessionId, id, answer }),
   aiApprove: (sessionId: string, id: number, run: boolean) => invoke<void>("ai_approve", { sessionId, id, run }),
+  aiOpenDone: (id: number) => invoke<void>("ai_open_done", { id }),
   /** Refuse what is asked and press Ctrl+C in what runs (an assistant's tab: that assistant only). */
   aiStop: (sessionId: string) => invoke<void>("ai_stop", { sessionId }),
   /** The session is asked again next time (an assistant's tab: that assistant only). */

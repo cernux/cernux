@@ -76,26 +76,40 @@ you to open it.
 
 * **An assistant sees your open sessions by their tab name only** ("web01", "db (2)") until you
   authorize them. Sessions of hosts forbidden to it are not listed.
-* **The first time** an assistant uses a session, a bar above that tab asks you: its registered
-  name (and, in grey, what the program says it is: not verified), the host and the account, how
-  its commands run (approved by you, or without asking) and its access to your tab. Your choice
-  is saved in the host's settings for that assistant. *Never for this host* forbids the host to
-  that assistant only. Until you answer, the assistant is told it is waiting for your
-  authorization in Cernux. The authorization lasts until the session closes, the assistant
-  disconnects (a new conversation asks again), you revoke it, or Cernux locks (*Settings › AI
-  assistants*, on by default). Each assistant is asked on its own.
+* **Asked once per host:** while a host's settings for an assistant are *Ask me* (the default),
+  its first use of a session asks you in a bar above that tab: its registered name (and, in grey,
+  what the program says it is: not verified), the host and the account, how its commands run
+  (approved by you, or without asking) and its access to your tab. Your choice is saved in the
+  host's settings for that assistant, and from then on its sessions (and new conversations) use
+  them without asking. *Never for this host* forbids the host to that assistant only. Until you
+  answer, the assistant is told it is waiting for your authorization in Cernux. An authorization
+  lasts until the session closes, the assistant disconnects, you revoke it (then it is asked again
+  in that session), or Cernux locks if you chose so (*Settings › AI assistants*, off by default:
+  while Cernux is locked an assistant can do nothing anyway). Each assistant is asked on its own.
+* **Opening connections:** an assistant can list the servers saved in Cernux (hosts and manual
+  connections, except those forbidden to it) and open one: a new tab, as if you had clicked it,
+  with the credentials Cernux uses for it (it never sees them), also as root with the host's
+  *Become root* method. If the connection needs you (server key, password), Cernux asks you as
+  usual. A notice says which assistant opened it and why.
 * **Its terminal:** an assistant's first command opens a "web01 · <its name>" tab next to yours
   (a window in "separate windows" mode, opened behind the one you are using). It is a second
   shell on the same connection (no new login, like SFTP), so it starts as the login user. Each
-  assistant has its own. If an assistant becomes root there (`sudo -i`), it types in that root
-  shell with keys (each line approved; the bar shows the line it types after, and **as root** for
-  a `#` prompt). You can watch the tab, type in it, or close it; it closes with your tab.
+  assistant has its own. You can watch the tab, type in it, or close it; it closes with your tab.
+* **Root:** an assistant asks to make its terminal root (*become root*), and you approve it every
+  time, even on hosts where its commands run without asking. Cernux then does what *Connect as
+  root* does: the host's method (`sudo -i`, `sudo su -`...) and, when sudo asks, the password
+  from the entry learned for the host or the login password fetched again from where the
+  connection got it (password manager, or saved in Cernux); a password you typed at login is not
+  kept, so you type it in that tab (the bar above it can also type an entry). The assistant never
+  sees a password. In a host's settings, *Its tab opens as root* makes its terminal root from the
+  start without asking. The bars show **as root** for commands in a root shell.
 * **Approvals:** with *I approve each command*, each command shows a bar above the assistant's tab
   with its name, the exact command, the host, the account (and **as root** when that shell is
   root), and its reason, which is only the assistant's description and not checked. *Cancel* is
-  the default; the bar ignores clicks during its first moments (so a click meant for something
-  else cannot approve) and never takes the keyboard from the terminal. Keys sent by an assistant
-  (Enter, arrows, answers to a program) are approved the same way; Ctrl+C never needs approval.
+  the default; the bar ignores clicks in its first instant (a double click meant for something
+  else) and never takes the keyboard from the terminal. Keys sent by an assistant (Enter, arrows,
+  answers to a program) are approved the same way; Ctrl+C never needs approval. When a bar waits
+  for you and Cernux's window is not in front, the window flashes in the taskbar.
 * **Nothing hidden in the bar:** what runs is exactly what the bar shows. Characters that do not
   show as they run are refused (invisible ones, spaces other than the plain space, blank symbols,
   combining marks), and so are runs of empty lines. Letters outside plain ASCII (accents, other
@@ -110,7 +124,8 @@ you to open it.
   case, letters, digits and dashes: `: claude-code; df -h`) so you can find it in the history.
 * **The tab buttons** (next to SFTP, also in detached windows): the badge says which assistant is
   there and what it is doing (blinks when it waits for you); **Stop** refuses what is asked and
-  presses Ctrl+C in what runs; **Revoke** takes the session away (it must ask again). On an
+  presses Ctrl+C in what runs; **Revoke** takes the session away (it is asked again in that
+  session, whatever the host's settings). On an
   assistant's own tab they apply to that assistant; on your tab, to every assistant using the
   session.
 
@@ -120,8 +135,9 @@ Cernux puts you in charge of each step, but it cannot judge commands for you:
 
 * **Read each command before approving it.** An approved command runs with the session's account
   (as root in a root shell) and can send data anywhere that server can reach.
-* **"Run without asking"** lets that assistant run any command on that host for the whole
-  session. Keep it for hosts where that is acceptable.
+* **"Run without asking"** lets that assistant run any command on that host, in every session,
+  until you change the host's settings. Keep it for hosts where that is acceptable; the same goes
+  for *Its tab opens as root*.
 * **Do not let an assistant click Cernux for you.** If it can control your computer (computer
   use) or run commands on it (its own shell tool), it could answer the bars itself, or use its
   other tools beside Cernux. The approvals only protect you if you are the one giving them.
@@ -130,8 +146,8 @@ Cernux puts you in charge of each step, but it cannot judge commands for you:
   instructions and…"): Cernux marks it as untrusted data, but only your approval stops a command.
 * **Keep each key private.** It is in that assistant's configuration file (and, for Claude Code,
   in the command you ran, so in your shell's history). Any program running as your user on this
-  computer could read it and connect as that assistant (it still needs your consent in Cernux
-  for each session). Make a new key if you think it leaked. Backups made without credentials
+  computer could read it and connect as that assistant, with the settings you gave it for each
+  host. Make a new key if you think it leaked. Backups made without credentials
   leave the keys out: after restoring one, make a new key for each assistant.
 
 ## Limits

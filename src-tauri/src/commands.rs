@@ -977,7 +977,13 @@ pub struct HostPatch {
 
 /// AI settings as saved: only registered assistants, defaults left out.
 fn clean_ai_map(s: &crate::model::State, m: BTreeMap<String, AiConfig>) -> BTreeMap<String, AiConfig> {
-    m.into_iter().filter(|(k, v)| *v != AiConfig::default() && s.ai_clients.iter().any(|c| &c.id == k)).collect()
+    m.into_iter()
+        .map(|(k, mut v)| {
+            v.root &= v.access != AiAccess::Forbidden;
+            (k, v)
+        })
+        .filter(|(k, v)| *v != AiConfig::default() && s.ai_clients.iter().any(|c| &c.id == k))
+        .collect()
 }
 
 /// Distinguishes an absent field (None) from an explicit null (Some(None)).
@@ -2769,13 +2775,25 @@ pub async fn ai_consent(w: WebviewWindow, st: S<'_>, session_id: String, id: u64
             let _ = st
                 .mutate(move |s| {
                     if s.ai_clients.iter().any(|c| c.id == ai) {
-                        s.set_ai_config(&subject, &ai, cfg)?;
+                        // "Open its terminal as root" is only set in the host's settings.
+                        let root = cfg.access != AiAccess::Forbidden && s.ai_config(&subject, &ai).is_ok_and(|c| c.root);
+                        s.set_ai_config(&subject, &ai, AiConfig { root, ..cfg })?;
                     }
                     Ok(())
                 })
                 .await;
         }
     }
+    Ok(())
+}
+
+/// The main window's flow for a connection an AI assistant asked for ended (connected or not).
+#[tauri::command]
+pub fn ai_open_done(w: WebviewWindow, st: S<'_>, id: u64) -> AppResult<()> {
+    if w.label() != MAIN {
+        return Err(AppError::Forbidden);
+    }
+    st.ai.open_done(id);
     Ok(())
 }
 

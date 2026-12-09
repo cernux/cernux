@@ -1017,7 +1017,7 @@ function AiAssistants(props: { state: StateView; reload: () => void; toast: Toas
       )}
       <label className="check">
         <input type="checkbox" checked={settings.ai_revoke_on_lock} onChange={(e) => saveSettings({ ai_revoke_on_lock: e.target.checked })} />
-        Withdraw every authorization given to AI assistants when Cernux locks
+        Withdraw every authorization given to AI assistants when Cernux locks <span className="muted">(while it is locked they can do nothing anyway)</span>
       </label>
       <h3>Registered assistants</h3>
       {clients.length === 0 && <p className="small muted">None yet: add the assistant you use below, then set it up.</p>}

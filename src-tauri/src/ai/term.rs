@@ -106,8 +106,8 @@ pub fn cut_setup(held: &[u8], tag: &str, ready: &[u8]) -> Vec<u8> {
     v
 }
 
-/// Open the terminal of the assistant `name` on `parent`'s connection: (terminal, helper works).
-pub(crate) async fn open(st: &AppState, parent: &Arc<Session>, name: &str) -> Result<(Arc<Session>, bool), String> {
+/// Open the terminal of the assistant `name` on `parent`'s connection (its shell is ready).
+pub(crate) async fn open(st: &AppState, parent: &Arc<Session>, name: &str) -> Result<Arc<Session>, String> {
     let ch = parent.open_channel().await.map_err(|e| e.to_string())?;
     ch.request_pty(false, "xterm-256color", 120, 32, 0, 0, &[]).await.map_err(|_| "The server refused a terminal for you.".to_string())?;
     ch.request_shell(false).await.map_err(|_| "The server refused a shell for you.".to_string())?;
@@ -116,6 +116,12 @@ pub(crate) async fn open(st: &AppState, parent: &Arc<Session>, name: &str) -> Re
     let s = st.sessions.register_child(parent.clone(), title, read, write);
     st.ai.changed();
     s.wait_prompt(Duration::from_millis(400), Duration::from_secs(15)).await;
+    Ok(s)
+}
+
+/// Define the helper in the terminal's current shell (again after it became root, or left
+/// root): whether it works there.
+pub(crate) async fn define_helper(st: &AppState, s: &Arc<Session>) -> bool {
     let tag = hex::encode(crate::vault::rand_bytes::<6>());
     let ready = ready_marker(&tag);
     s.start_hold();
@@ -139,7 +145,7 @@ pub(crate) async fn open(st: &AppState, parent: &Arc<Session>, name: &str) -> Re
     } else {
         s.release_hold(None, b"", unlocked);
     }
-    Ok((s, ok))
+    ok
 }
 
 impl Job {

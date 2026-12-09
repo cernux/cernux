@@ -6,7 +6,7 @@ import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import { t } from "../i18n";
 import { filterHosts, hostBadge, sortByAddress, type HostBadge } from "../logic";
-import type { Host, Profile, SessionInfo, StateView, SyncReport, SaveOffer } from "../types";
+import type { AiOpenRequest, Host, Profile, SessionInfo, StateView, SyncReport, SaveOffer } from "../types";
 import ConnectFlow, { FlowSpec } from "./ConnectFlow";
 import SavePasswordDialog from "./SavePasswordDialog";
 import TerminalView from "./LazyTerminal";
@@ -326,6 +326,34 @@ export default function MainView() {
       mode,
       asRoot: asRoot || p.sudo.enabled,
     });
+
+  // An AI assistant asked to open a connection (D43): as if the user had clicked the host.
+  const aiOpen = useRef<(p: AiOpenRequest) => void>(() => {});
+  aiOpen.current = (p) => {
+    const h = p.subject.startsWith("p:") ? undefined : st?.hosts.find((x) => x.id === p.subject);
+    const pr = p.subject.startsWith("p:") ? st?.profiles.find((x) => `p:${x.id}` === p.subject) : undefined;
+    const key = h ? `h:${h.id}` : pr ? `p:${pr.id}` : "";
+    if ((!h && !pr) || flows.some((f) => f.key === key)) {
+      api.aiOpenDone(p.id).catch(() => {});
+      return;
+    }
+    toast("info", `${p.ai} is opening a connection to ${p.name}${p.as_root ? " as root" : ""}${p.reason ? `: ${p.reason}` : "."}`);
+    if (h) startFlow({ target: { type: "host", host_id: h.id }, host: h, mode: "auto", asRoot: p.as_root, aiRequest: p.id });
+    else if (pr)
+      startFlow({
+        target: { type: "profile", profile_id: pr.id },
+        profile: p.as_root ? { ...pr, sudo: { ...pr.sudo, enabled: true } } : pr,
+        mode: "auto",
+        asRoot: p.as_root || pr.sudo.enabled,
+        aiRequest: p.id,
+      });
+  };
+  useEffect(() => {
+    const un = listen<AiOpenRequest>("ai-open", (e) => aiOpen.current(e.payload));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
 
   // Drag the sidebar edge to resize (saved locally; double-click resets).
   const startResize = (e: React.MouseEvent) => {
@@ -827,7 +855,10 @@ export default function MainView() {
             setActive(sid);
           }}
           onSaveOffer={(o) => setSaveOffers((x) => [...x, o])}
-          onDone={() => setFlows((fs) => fs.filter((x) => x.key !== f.key))}
+          onDone={() => {
+            if (f.aiRequest) api.aiOpenDone(f.aiRequest).catch(() => {});
+            setFlows((fs) => fs.filter((x) => x.key !== f.key));
+          }}
         />
       ))}
 

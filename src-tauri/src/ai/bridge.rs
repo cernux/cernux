@@ -303,7 +303,7 @@ mod tests {
         b.handle(r#"{"jsonrpc":"2.0","id":"two","method":"tools/list"}"#).await;
         let v = next(&rx).await;
         assert_eq!(v["id"], "two");
-        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 11);
         b.handle(list).await;
         let v = next(&rx).await;
         assert_eq!(v["result"]["isError"], true);

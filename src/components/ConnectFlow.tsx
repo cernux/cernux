@@ -17,6 +17,8 @@ export interface FlowSpec {
   size: { cols: number; rows: number };
   /** "sftp": open an SFTP window instead of a terminal tab. */
   purpose?: "shell" | "sftp";
+  /** Asked by an AI assistant (D43): told to the backend when the flow ends. */
+  aiRequest?: number;
 }
 
 type Prompt = Extract<

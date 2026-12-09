@@ -188,6 +188,7 @@ impl Ctx {
         let (tx, rx) = oneshot::channel();
         self.app.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), tx);
         self.emit(make(id.clone()));
+        self.app.attention(None);
         let r = tokio::time::timeout(PROMPT_TIMEOUT, rx).await;
         self.app.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         match r {
@@ -877,7 +878,24 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
             refs.push(r.clone());
         }
     }
-    let meta = super::SessionMeta { address: plan.address.clone(), port: plan.port, refs, allowed: plan.allowed.clone(), subject: subject.clone() };
+    let login_pw = match &plan.credential {
+        _ if password.is_none() || typed => super::LoginPassword::None,
+        CredentialChoice::ProviderRef { provider_id, credential_ref } => {
+            super::LoginPassword::Entry(CredentialRef { provider_id: provider_id.clone(), credential_ref: credential_ref.clone() })
+        }
+        CredentialChoice::KeyFile { entry: Some(e), .. } | CredentialChoice::Agent { entry: Some(e), .. } => super::LoginPassword::Entry(e.clone()),
+        CredentialChoice::SavedPassword => super::LoginPassword::Saved,
+        _ => super::LoginPassword::None,
+    };
+    let meta = super::SessionMeta {
+        address: plan.address.clone(),
+        port: plan.port,
+        refs,
+        allowed: plan.allowed.clone(),
+        subject: subject.clone(),
+        login_pw,
+        login_id: login_id(&plan.credential),
+    };
     let session = app.sessions.register(title.clone(), summary, meta, handle, read, write);
     ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title, summary: session.summary() });
     let _ = plan.context_id;
@@ -892,7 +910,8 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         let id = login_id(&plan.credential);
         let rejected = app.read(|s| s.sudo_config(&subject).ok().and_then(|c| c.login_rejected.clone())).await.ok().flatten();
         let login = SudoLogin { user: username.clone(), rejected_before: rejected.as_deref() == Some(id.as_str()), id, subject: subject.clone() };
-        run_sudo(ctx, &session, req.sudo_method, &src, password.take(), &query, login).await;
+        let report = |status: SudoStatus, message: String| ctx.emit(ConnectEvent::Sudo { status, message });
+        run_sudo(&app, &report, &session, req.sudo_method, &src, SamePassword::Ready(password.take()), &query, login).await;
     }
     drop(password);
     Ok(())
@@ -1420,6 +1439,18 @@ fn login_id(c: &CredentialChoice) -> String {
     }
 }
 
+/// How "Become root" ended, for an AI assistant's terminal (D43).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SudoEnd {
+    Root,
+    /// Back at the login user's shell.
+    NotRoot,
+    /// Left to the user (a password or question Cernux does not answer).
+    LeftToUser,
+    /// The terminal closed or Cernux was locked.
+    Interrupted,
+}
+
 /// How "Become root" ended in the hidden phase.
 enum Elevation {
     Elevated,
@@ -1435,16 +1466,18 @@ enum Elevation {
 /// "Become root" (D41, D42): type the chosen command and answer sudo's one-time prompt once,
 /// with the learned entry or, when sudo asks for the login user's own password, the login
 /// password; everything else is left to the user, with a bar to type an entry on their click.
+#[allow(clippy::too_many_arguments)]
 async fn run_sudo(
-    ctx: &Ctx,
+    app: &Arc<AppState>,
+    report: &(dyn Fn(SudoStatus, String) + Send + Sync),
     session: &Arc<super::Session>,
     method: SudoMethod,
     src: &SudoSource,
-    mut same_password: Option<Zeroizing<String>>,
+    mut same_password: SamePassword,
     query: &HostQuery,
     login: SudoLogin,
-) {
-    let emit = |status: SudoStatus, message: &str| ctx.emit(ConnectEvent::Sudo { status, message: message.into() });
+) -> SudoEnd {
+    let emit = |status: SudoStatus, message: &str| report(status, message.to_string());
     let cmd = sudo::label(method);
     let p = sudo::plan(method);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1460,18 +1493,18 @@ async fn run_sudo(
     // While the exchange is hidden, the user's keys are held back (Ctrl+C / Ctrl+D still go
     // through and cancel the automatic answer).
     session.sudo_input_start();
-    let unlocked = || ctx.app.sessions.unlocked();
+    let unlocked = || app.sessions.unlocked();
     if session.send(p.command.as_bytes()).await.is_err() {
         session.set_sudo_watch(None);
         session.sudo_input_end();
         session.release_hold(None, b"", unlocked());
         emit(SudoStatus::Failed, &format!("Could not send {cmd}."));
-        return;
+        return SudoEnd::Interrupted;
     }
     let src_desc = match src {
         SudoSource::SamePassword => "password of the login credential".to_string(),
         SudoSource::ProviderRef { provider_id, title, .. } => {
-            let pname = provider_name(&ctx.app, provider_id).await;
+            let pname = provider_name(app, provider_id).await;
             match title {
                 Some(t) => format!("password from {pname} entry \u{201c}{t}\u{201d}"),
                 None => format!("password from {pname}"),
@@ -1508,12 +1541,11 @@ async fn run_sudo(
                     let (subject, id) = (login.subject.clone(), login.id.clone());
                     match src {
                         SudoSource::SamePassword => {
-                            let _ = ctx.app.mutate(move |s| Ok(s.sudo_config_mut(&subject)?.login_rejected = Some(id))).await;
+                            let _ = app.mutate(move |s| Ok(s.sudo_config_mut(&subject)?.login_rejected = Some(id))).await;
                         }
                         SudoSource::ProviderRef { provider_id, credential_ref, .. } => {
                             let (pid, cref) = (provider_id.clone(), credential_ref.clone());
-                            forgot = ctx
-                                .app
+                            forgot = app
                                 .mutate(move |s| {
                                     let c = s.sudo_config_mut(&subject)?;
                                     let same = matches!(&c.source, SudoSource::ProviderRef { provider_id, credential_ref, .. } if *provider_id == pid && *credential_ref == cref);
@@ -1545,7 +1577,7 @@ async fn run_sudo(
                     match src {
                         // The learned entry is sent whoever sudo asks for: it was learned on
                         // this host's sudo prompt.
-                        SudoSource::ProviderRef { provider_id, credential_ref, .. } => match ctx.app.provider(provider_id).await {
+                        SudoSource::ProviderRef { provider_id, credential_ref, .. } => match app.provider(provider_id).await {
                             Ok(p) => p
                                 .resolve(credential_ref, query)
                                 .await
@@ -1559,10 +1591,11 @@ async fn run_sudo(
                                 SudoStatus::NotConfirmed,
                                 format!("sudo rejected the login password on this host before: {choose}."),
                             )),
-                            // Without a login password (key or agent) the prompt is the user's (D41).
-                            (None, false) => same_password.take().ok_or((
+                            // Without a login password (key or agent; in an assistant's terminal, also
+                            // one the user typed) the prompt is the user's (D41).
+                            (None, false) => same_password.take(app, query, &login.subject).await.ok_or((
                                 SudoStatus::NotConfirmed,
-                                format!("sudo asks for a password and this login has none (key or agent): {choose}."),
+                                format!("sudo asks for a password and Cernux has none for this login (key, agent, or typed by you): {choose}."),
                             )),
                         },
                     }
@@ -1662,6 +1695,7 @@ async fn run_sudo(
             session.set_elevated();
             emit(SudoStatus::Elevated, &format!("root shell opened ({cmd})."));
             // The watch stays: it notices the user leaving the root shell (tab badge).
+            SudoEnd::Root
         }
         Elevation::Ended => {
             let reason = session.held_failure_reason(&p.start_marker, &p.end_marker, &p.tag);
@@ -1681,13 +1715,18 @@ async fn run_sudo(
                     emit(SudoStatus::Failed, &format!("{cmd} ended without a root shell."));
                 }
             }
+            SudoEnd::NotRoot
         }
         Elevation::Handover(status, message, summary, ui) => {
             session.release_hold(None, b"", unlocked());
             session.set_sudo_summary(summary);
             session.set_sudo_ui(ui.clone());
+            if ui.is_some() {
+                app.attention(Some(&session.id));
+            }
             emit(status, &message);
             watch_handover(session.clone(), rx, p.tag, before, cmd, ui);
+            SudoEnd::LeftToUser
         }
         Elevation::Interrupted => {
             session.set_sudo_watch(None);
@@ -1696,8 +1735,79 @@ async fn run_sudo(
                 session.set_sudo_summary(format!("{cmd} interrupted"));
                 emit(SudoStatus::NotConfirmed, &format!("{cmd} interrupted. Nothing else will be sent automatically."));
             }
+            SudoEnd::Interrupted
         }
     }
+}
+
+/// The login password for sudo: in hand (the connection just got it), or fetched again the way
+/// the connection got it (an AI assistant's terminal, D43). Taken once.
+enum SamePassword {
+    Ready(Option<Zeroizing<String>>),
+    Fetch(super::LoginPassword),
+}
+
+impl SamePassword {
+    async fn take(&mut self, app: &Arc<AppState>, query: &HostQuery, subject: &str) -> Option<Zeroizing<String>> {
+        match std::mem::replace(self, SamePassword::Ready(None)) {
+            SamePassword::Ready(p) => p,
+            SamePassword::Fetch(super::LoginPassword::None) => None,
+            SamePassword::Fetch(super::LoginPassword::Saved) => saved_password(app, subject).await,
+            SamePassword::Fetch(super::LoginPassword::Entry(e)) => match app.provider(&e.provider_id).await {
+                Ok(p) => match p.resolve(&e.credential_ref, query).await {
+                    Ok(r) => Some(r.password),
+                    // As at login: the copy saved in Cernux when the manager cannot answer now.
+                    Err(ResolveError::Unavailable { .. }) => saved_password(app, subject).await,
+                    Err(_) => None,
+                },
+                Err(_) => saved_password(app, subject).await,
+            },
+        }
+    }
+}
+
+/// The password saved in Cernux for a manual connection ("p:<id>").
+async fn saved_password(app: &Arc<AppState>, subject: &str) -> Option<Zeroizing<String>> {
+    let id = subject.strip_prefix("p:")?.to_string();
+    app.read(move |s| s.profile_secrets.get(&id).map(|x| Zeroizing::new(x.password.clone()))).await.ok().flatten()
+}
+
+/// "Become root" in an AI assistant's terminal (D43), as "Connect as root" does it in the user's
+/// tab: the host's method and learned entry, and the login password when sudo asks for it,
+/// fetched again the way the connection got it (a password the user typed is not kept: the user
+/// answers in that tab, with the bar Cernux shows). Returns how it ended, the command typed, and
+/// what happened.
+pub(crate) async fn become_root_in(app: &Arc<AppState>, term: &Arc<super::Session>) -> (SudoEnd, &'static str, String) {
+    let meta = term.meta.clone();
+    let subject = meta.subject.clone();
+    let cfg = {
+        let subject = subject.clone();
+        app.read(move |s| s.sudo_config(&subject).ok().cloned()).await.ok().flatten().unwrap_or_default()
+    };
+    // A learned entry of a manager no longer allowed for this host is not used.
+    let src = match cfg.source {
+        SudoSource::ProviderRef { ref provider_id, .. } if !meta.allowed.contains(provider_id) => SudoSource::SamePassword,
+        other => other,
+    };
+    let login = SudoLogin {
+        user: term.summary().user,
+        rejected_before: cfg.login_rejected.as_deref() == Some(meta.login_id.as_str()),
+        id: meta.login_id.clone(),
+        subject,
+    };
+    let query = HostQuery { address: meta.address.clone(), port: meta.port };
+    let last = std::sync::Mutex::new((SudoStatus::Started, String::new()));
+    let report = |status: SudoStatus, message: String| *last.lock().unwrap_or_else(|e| e.into_inner()) = (status, message);
+    let end = run_sudo(app, &report, term, cfg.method, &src, SamePassword::Fetch(meta.login_pw.clone()), &query, login).await;
+    let (_, message) = last.into_inner().unwrap_or_else(|e| e.into_inner());
+    (end, sudo::label(cfg.method), message)
+}
+
+/// The command "Become root" types for a host ("sudo -i", "sudo su -"...), as shown to the user.
+pub(crate) async fn root_command(app: &Arc<AppState>, subject: &str) -> &'static str {
+    let subject = subject.to_string();
+    let method = app.read(move |s| s.sudo_config(&subject).map(|c| c.method).ok()).await.ok().flatten().unwrap_or_default();
+    sudo::label(method)
 }
 
 /// The terminal was left to the user (password or question Cernux does not answer): recognise

@@ -455,7 +455,8 @@ pub struct SudoConfig {
 }
 
 /// What one AI assistant (through Cernux's MCP server) may do in this host's sessions (D43).
-/// Asked again, with these values pre-selected, at the first access to each session.
+/// While it is "Ask me", the first access to each session asks the user (the answer is saved
+/// here); otherwise these settings apply at once (D43).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AiAccess {
@@ -515,6 +516,11 @@ pub struct AiConfig {
     pub access: AiAccess,
     #[serde(default)]
     pub tab: AiTab,
+    /// Its terminal opens as root, with the host's "Become root" method and entry (the
+    /// assistant never sees the password). Otherwise it asks for root with `become_root`,
+    /// always approved by the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub root: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -836,7 +842,8 @@ pub struct Settings {
     /// AI assistants may connect through Cernux's MCP server (D43). Off by default: nothing
     /// listens until it is turned on.
     pub ai_enabled: bool,
-    /// Locking the app withdraws every authorization given to AI assistants (D43).
+    /// Locking the app withdraws every authorization given to AI assistants (D43; off by
+    /// default: while locked they can do nothing anyway).
     pub ai_revoke_on_lock: bool,
 }
 
@@ -850,7 +857,7 @@ impl Default for Settings {
             max_import_mib: 20,
             check_updates: true,
             ai_enabled: false,
-            ai_revoke_on_lock: true,
+            ai_revoke_on_lock: false,
         }
     }
 }

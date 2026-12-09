@@ -60,7 +60,7 @@ config, including the 1Password account/vault and the Passbolt private key file 
 auth material (Bitwarden personal API key; KeePass association id + public identification key),
 live source API tokens (`source_secrets`, DECISIONS D38), registered AI assistants (`ai_clients`:
 name, kind, on/off) and their keys (`ai_secrets`, DECISIONS D43), each host's and manual
-connection's settings per assistant (`ai`), manual
+connection's settings per assistant (`ai`: access, access to the user's tab, terminal opened as root), manual
 profiles (key file *path*, never key content), trusted host keys, settings, interface state
 (recently connected items, collapsed sidebar groups, "separate windows" mode, last and recent SFTP folders
 per host). New fields are optional (`serde(default)`), so the schema version is unchanged.

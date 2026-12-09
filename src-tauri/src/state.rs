@@ -179,6 +179,21 @@ impl AppState {
         self.data_dir.join("runtime")
     }
 
+    /// Something needs the user (an AI assistant's bar, a question of a connection): the window
+    /// showing `session` (its own window in separate-windows mode, else the main window) flashes
+    /// in the taskbar until it gets the focus, unless it already has it.
+    pub fn attention(&self, session: Option<&str>) {
+        let Some(app) = self.app.get() else { return };
+        let label = session
+            .and_then(|sid| self.detached.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, s)| s.as_str() == sid).map(|(l, _)| l.clone()))
+            .unwrap_or_else(|| "main".into());
+        if let Some(w) = app.get_webview_window(&label) {
+            if !w.is_focused().unwrap_or(false) {
+                let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+            }
+        }
+    }
+
     pub fn is_unlocked(&self) -> bool {
         self.unlocked.load(Ordering::SeqCst)
     }
@@ -466,7 +481,7 @@ impl AppState {
                 }
             }
             let d = g.as_ref().map(|u| u.state.settings.disconnect_on_lock).unwrap_or(true);
-            let r = g.as_ref().map(|u| u.state.settings.ai_revoke_on_lock).unwrap_or(true);
+            let r = g.as_ref().map(|u| u.state.settings.ai_revoke_on_lock).unwrap_or(false);
             *g = None; // drops DEK/state key (zeroized)
             (d, r)
         };
