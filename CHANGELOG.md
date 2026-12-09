@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-09
+
 **New**
 * AI assistants on this computer (Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI, Codex
   or any MCP client) can work in your SSH sessions through Cernux: each one runs commands in a tab
