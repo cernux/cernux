@@ -115,12 +115,12 @@ export default function DetachedApp() {
       <div className="reattach-box">
         {drag && (
           <span className={drag === "over" ? "reattach-hint over" : "reattach-hint"}>
-            {drag === "over" ? "Release to put it back in the main window" : "Drag onto the main window"}
+            {drag === "over" ? "Release to re-attach" : "Drag onto the main window"}
           </span>
         )}
         <button
           className="reattach sftp-btn"
-          title="SFTP (files) on this connection"
+          title="SFTP on this connection"
           aria-label="SFTP"
           onClick={() => {
             setErr2(null);

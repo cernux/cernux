@@ -116,10 +116,7 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
 
   return (
     <div className="settings-tab">
-      <p className="muted small">
-        Cernux never copies your vaults: only references to entries are remembered. Master passwords are not stored (except the
-        Bitwarden/Vaultwarden one, only if you enable “Remember the master password”).
-      </p>
+      <p className="muted small">Only entry references are stored; master passwords only if you opt in.</p>
       {props.state.providers.length === 0 && <p>No password manager configured yet.</p>}
       {props.state.providers.map((p) => {
         const s = status[p.id];
@@ -150,7 +147,7 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
                   {p.paired_databases > 0 && (
                     <button
                       onClick={async () => {
-                        if (!(await ask("Forget all pairings with this KeePass instance? (Also remove them inside KeePass.)", { ok: "Forget", danger: true }))) return;
+                        if (!(await ask("Forget all pairings with this KeePass? Also remove them in KeePass.", { ok: "Forget", danger: true }))) return;
                         await api.providerForgetPairing(p.id).catch((e) => props.toast("error", errorMessage(e)));
                         props.reload();
                       }}
@@ -178,7 +175,7 @@ function Providers(props: { state: StateView; reload: () => void; toast: ToastFn
               <button
                 className="danger"
                 onClick={async () => {
-                  if (!(await ask(`Remove ${p.name}? Hosts associated with it will need a new association.`, { ok: "Remove", danger: true }))) return;
+                  if (!(await ask(`Remove ${p.name}? Hosts using its entries will need a new entry.`, { ok: "Remove", danger: true }))) return;
                   await api.providerDelete(p.id).catch((e) => props.toast("error", errorMessage(e)));
                   props.reload();
                 }}
@@ -267,20 +264,17 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
         <>
           <p className="small">
             {kind === "keepassxc"
-              ? "Requirements: KeePassXC running, database unlocked, and Settings → Browser Integration enabled. Pairing shows a KeePassXC dialog where you approve and name Cernux. Recommended: put ssh://<ip> in the entry's URL field."
-              : "Requirements: KeePass 2 running with the KeePassNatMsg plugin and the database unlocked. This integration is experimental and has not yet been validated against a real installation."}
+              ? "Needs KeePassXC unlocked, with Browser Integration on. Tip: set the entry URL to ssh://<ip>."
+              : "Needs KeePass 2 unlocked, with the KeePassNatMsg plugin. Experimental: not yet tested on a real installation."}
           </p>
-          <Field label="Socket / named pipe override (optional)" hint="Leave empty to use the standard locations.">
+          <Field label="Socket / named pipe (optional)">
             <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className="mono" />
           </Field>
         </>
       )}
       {kind === "bitwarden" && (
         <>
-          <p className="small">
-            Uses the official Bitwarden CLI (bw) in an isolated, temporary data folder: your own CLI login is never touched. The personal API key
-            only authenticates; your master password is asked when the vault must be unlocked and is never stored.
-          </p>
+          <p className="small">Uses the bw CLI in a separate data folder: your own bw login is untouched.</p>
           <Field label="Server URL (empty = Bitwarden cloud)">
             <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="https://vault.example.test" />
           </Field>
@@ -293,14 +287,11 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
           <h3>Server certificate (self-hosted)</h3>
           <label className="check">
             <input type="checkbox" checked={systemCa} onChange={(e) => setSystemCa(e.target.checked)} />
-            Trust the certificates installed in the operating system
+            Trust system certificates
           </label>
-          <small className="hint">
-            Linux: uses the system bundle (e.g. /etc/ssl/certs/ca-certificates.crt, after update-ca-certificates). Windows/macOS: needs a
-            bw CLI built on Node.js ≥ 22.19 — if it still fails, select the CA file below.
-          </small>
+          <small className="hint">Windows/macOS: needs bw on Node.js ≥ 22.19, else select a CA file.</small>
           <div className="row">
-            <Field label="CA certificate file (optional)" hint="The CA that signed your Vaultwarden certificate, or the self-signed certificate itself (.crt/.cer/.pem, PEM or DER).">
+            <Field label="CA certificate file (optional)" hint="Your server's CA or self-signed certificate (PEM or DER).">
               <input value={caPath} onChange={(e) => setCaPath(e.target.value)} className="mono" />
             </Field>
             <button
@@ -308,7 +299,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
                 const f = await open({
                   multiple: false,
                   directory: false,
-                  title: "Select CA certificate (PEM)",
+                  title: "Select CA certificate",
                   filters: [{ name: "Certificates", extensions: ["pem", "crt", "cer"] }],
                 });
                 if (typeof f === "string") setCaPath(f);
@@ -321,7 +312,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
           <div className="row">
             <Field
               label="Path to the bw executable (optional)"
-              hint="Leave empty to find it automatically. Windows: bw.exe (or bw.cmd if installed with npm). Not the certificate."
+              hint="Windows: bw.exe, or bw.cmd if installed with npm."
             >
               <input value={cliPath} onChange={(e) => setCliPath(e.target.value)} className="mono" placeholder="auto" />
             </Field>
@@ -338,16 +329,13 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
           <h3>Master password</h3>
           <label className="check">
             <input type="checkbox" checked={rememberMaster} onChange={(e) => setRememberMaster(e.target.checked)} />
-            Remember the Bitwarden/Vaultwarden master password in Cernux (not recommended)
+            Remember master password (not recommended)
           </label>
           {rememberMaster && (
             <p className="warn-text small">
-              Your Bitwarden/Vaultwarden master password will be kept inside Cernux's encrypted data and used to unlock Bitwarden
-              automatically when a credential is needed. Cernux never displays it. Risk: someone who gets a copy of Cernux's
-              data file <b>and</b> knows or guesses Cernux's master password could recover your Bitwarden master password and,
-              with the API key also stored here, sign in to your Bitwarden account from anywhere. Use a strong Cernux master
-              password. It is saved after the next successful unlock{existing?.has_master_password ? " (currently saved)" : ""};
-              unticking deletes it.
+              Stored in the vault to unlock Bitwarden automatically. Anyone with a copy of the vault <b>and</b> your master password
+              could sign in to your Bitwarden account. Saved at the next unlock
+              {existing?.has_master_password ? " (currently saved)" : ""}; unticking deletes it.
             </p>
           )}
         </>
@@ -355,16 +343,14 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
       {kind === "onepassword" && (
         <>
           <p className="small">
-            Uses the official 1Password CLI (op) with the 1Password app: when Cernux needs a password, the 1Password app asks you to approve it
-            (Touch ID, Windows Hello or your 1Password password). Cernux never sees your 1Password password. Turn on 1Password › Settings ›
-            Developer › “Integrate with 1Password CLI”. Tip: put <span className="mono">ssh://&lt;ip&gt;</span> in the item's website field, or the IP in
-            its title.
+            Needs 1Password › Settings › Developer › “Integrate with 1Password CLI”. The app asks for your approval; Cernux never sees your
+            1Password password. Tip: put <span className="mono">ssh://&lt;ip&gt;</span> in the entry's website field.
           </p>
           <div className="row">
-            <Field label="Account (optional)" hint="Sign-in address, email or account ID, if you have several accounts.">
+            <Field label="Account (optional)" hint="Only with several accounts.">
               <input value={account} onChange={(e) => setAccount(e.target.value)} placeholder="my.1password.com" />
             </Field>
-            <Field label="Only this vault (optional)" hint="Empty: search every vault you can see.">
+            <Field label="Vault (optional)" hint="Empty: all vaults.">
               <input value={vault} onChange={(e) => setVault(e.target.value)} placeholder="Servers" />
             </Field>
           </div>
@@ -373,15 +359,13 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
       {kind === "passbolt" && (
         <>
           <p className="small">
-            Uses the official Passbolt CLI (passbolt, from go-passbolt-cli). Cernux asks for your passphrase when it needs Passbolt, keeps it only in
-            memory until it locks, and gives it to the CLI privately; it is never stored. Your private key stays in its file. Accounts with a second
-            factor (MFA) are not supported yet.
+            Uses go-passbolt-cli. The passphrase is kept in memory until Cernux locks, never stored. MFA is not supported yet.
           </p>
           <Field label="Server address">
             <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="https://passbolt.example.com" />
           </Field>
           <div className="row">
-            <Field label="Private key file" hint="The .asc file from your account recovery kit (passbolt_private.asc).">
+            <Field label="Private key file" hint="From your recovery kit, e.g. passbolt_private.asc.">
               <input value={keyPath} onChange={(e) => setKeyPath(e.target.value)} className="mono" />
             </Field>
             <button
@@ -394,7 +378,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
             </button>
           </div>
           <div className="row">
-            <Field label="CA certificate file (optional, Linux)" hint="For a server certificate from your company's own authority. On Windows and macOS, install it in the system instead.">
+            <Field label="CA certificate file (optional, Linux)" hint="Windows/macOS: install the CA in the system instead.">
               <input value={caPath} onChange={(e) => setCaPath(e.target.value)} className="mono" />
             </Field>
           </div>
@@ -402,7 +386,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
       )}
       {(kind === "onepassword" || kind === "passbolt") && (
         <div className="row">
-          <Field label={`Path to the ${kind === "onepassword" ? "op" : "passbolt"} program (optional)`} hint="Leave empty to find it automatically.">
+          <Field label={`Path to the ${kind === "onepassword" ? "op" : "passbolt"} program (optional)`}>
             <input value={cliPath} onChange={(e) => setCliPath(e.target.value)} className="mono" placeholder="auto" />
           </Field>
           <button
@@ -418,7 +402,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
       {scopeChanged && (kind === "bitwarden" || kind === "keepassxc" || kind === "keepass2_natmsg") && (
         <p className="warn-text small">
           {kind === "bitwarden"
-            ? "Changing the server, the certificate settings or the bw executable forgets the stored API key and master password: enter the API key again above."
+            ? "Changing the server, certificates or bw path forgets the saved API key and master password: enter the API key again."
             : "Changing the socket / named pipe forgets the pairing: pair again after saving."}
         </p>
       )}
@@ -451,11 +435,7 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
   };
   return (
     <div className="settings-tab">
-      <p className="muted small">
-        A context is a client or environment. The same address in two contexts is two different machines (trusted server keys and entries
-        are kept apart), and each context chooses which password managers may be searched for its hosts. With one environment, the
-        automatic “Default” context is all you need.
-      </p>
+      <p className="muted small">A context is a client or environment, with its own known hosts and entries.</p>
       {st.contexts.map((c) => {
         const lists = st.inventories.filter((i) => i.context_id === c.id);
         const all = c.allowed_providers === null;
@@ -482,7 +462,7 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
                 <>
                   <button
                     className={all ? "pill-toggle on" : "pill-toggle"}
-                    title="Every password manager, also those added later"
+                    title="All, including those added later"
                     aria-pressed={all}
                     onClick={() => upd(c.id, c.name, all ? st.providers.map((p) => p.id) : null)}
                   >
@@ -499,7 +479,7 @@ function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn 
                       {p.name}
                     </button>
                   ))}
-                  {!all && allowed.length === 0 && <span className="warn-text small">none: credentials only by password or key</span>}
+                  {!all && allowed.length === 0 && <span className="warn-text small">none: password or key only</span>}
                 </>
               )}
             </div>
@@ -680,16 +660,12 @@ function SourceFiles(props: { state: StateView; reload: () => void; toast: Toast
     );
   return (
     <div className="settings-tab">
-      <p className="muted small">
-        Lists stay up to date while Cernux is unlocked: imported files are checked every 15 seconds, Zabbix and Proxmox VE on the schedule
-        you choose. New hosts are added; hosts that disappear are marked (purple dot) for you to review, never deleted on their own.
-        Files and servers are only read, never changed.
-      </p>
+      <p className="muted small">Synced while unlocked, read-only. Hosts that disappear are marked for review, never deleted.</p>
       <div className="actions">
         <button onClick={() => setEditing({ spec: newSpec("zabbix", st), source: null })}>+ Zabbix</button>
         <button onClick={() => setEditing({ spec: newSpec("proxmox", st), source: null })}>+ Proxmox VE</button>
       </div>
-      {withFiles.length === 0 && <p>Nothing synced yet. Add Zabbix or Proxmox VE above, or import files with the Import button or by dropping them on the window.</p>}
+      {withFiles.length === 0 && <p>No sources yet. Add a server above or import files.</p>}
       {withFiles.map((inv) => {
         const missing = st.hosts.filter((h) => h.missing && h.inventory_ids.includes(inv.id));
         return (
@@ -733,7 +709,7 @@ function SourceFiles(props: { state: StateView; reload: () => void; toast: Toast
             ))}
             {missing.length > 0 && (
               <div className="warn-text small">
-                {missing.length} host(s) no longer listed by these sources.{" "}
+                {missing.length} host(s) no longer listed.{" "}
                 <button className="link" onClick={() => (setReview(review === inv.id ? null : inv.id), setChecked(missing.map((h) => h.id)))}>
                   {review === inv.id ? "Hide" : "Review"}
                 </button>
@@ -803,13 +779,13 @@ function Appearance() {
         <Field label="App icon">
           <div
             className="row brand-preview"
-            title="Follows the theme (where the system allows it); installers and shortcuts keep the official icon."
+            title="Follows the theme where supported; shortcuts keep the official icon."
           >
             <CernuxMark size={32} background />
             <CernuxMark size={16} background />
           </div>
         </Field>
-        <Field label="Interface scale (Ctrl + / Ctrl - / Ctrl 0)">
+        <Field label="Interface scale (Ctrl +/-/0)">
           <div className="row">
             <button onClick={() => z(zoom - 0.1)} disabled={zoom <= ZOOM_MIN}>
               −
@@ -865,7 +841,7 @@ function Osc52Pref() {
   const [on, setOn] = useState(getOsc52());
   return (
     <>
-      <label className="check">
+      <label className="check" title="Shift-select (Option on macOS) always uses the terminal's own selection.">
         <input
           type="checkbox"
           checked={on}
@@ -874,12 +850,9 @@ function Osc52Pref() {
             setOn(e.target.checked);
           }}
         />
-        Let programs on the server copy to the clipboard (OSC 52, e.g. tmux, vim, mc)
+        Let servers copy to the clipboard (OSC 52)
       </label>
-      <small className="hint">
-        Only right after you click, select or type in that terminal, and a notice shows each copy. Reading your clipboard is never allowed.
-        When off, the terminal asks each time. Holding Shift (Option on macOS) while selecting always uses the terminal's own selection.
-      </small>
+      <small className="hint">Only right after you use that terminal, with a notice. The clipboard is never read. Off: asks each time.</small>
     </>
   );
 }
@@ -915,7 +888,7 @@ function General(props: { state: StateView; version: string; reload: () => void;
     <div className="settings-tab">
       <Appearance />
       <div className="row">
-        <Field label="Auto-lock after inactivity (minutes)">
+        <Field label="Auto-lock (idle minutes)">
           <input value={s.auto_lock_minutes} onChange={num("auto_lock_minutes")} />
         </Field>
         <Field label="Default SSH port">
@@ -932,16 +905,13 @@ function General(props: { state: StateView; version: string; reload: () => void;
       </div>
       <label className="check">
         <input type="checkbox" checked={s.disconnect_on_lock} onChange={(e) => setS({ ...s, disconnect_on_lock: e.target.checked })} />
-        Disconnect all SSH sessions when the app locks (otherwise they stay open in the background, without any interaction, until unlock)
+        Disconnect all sessions when Cernux locks
       </label>
       <label className="check">
         <input type="checkbox" checked={s.check_updates} onChange={(e) => setS({ ...s, check_updates: e.target.checked })} />
         Check for updates once a day
       </label>
-      <small className="hint">
-        Cernux asks GitHub whether there is a newer version; nothing about you or your servers is sent. Updates are signed, and installing always
-        waits for you.
-      </small>
+      <small className="hint">Contacts GitHub only; nothing about you is sent. Installing waits for you.</small>
       <CheckNow version={props.version} />
       <div className="actions">
         <button
@@ -997,10 +967,8 @@ function AiAssistants(props: { state: StateView; reload: () => void; toast: Toas
   return (
     <div className="settings-tab ai-tab">
       <p className="small">
-        AI assistants on this computer (Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI, Codex or any MCP client) can use your SSH
-        sessions through Cernux: each one runs commands in a tab of its own on the same connection and, only if you allow it, reads or types in
-        your tab. Each assistant is registered here with its own key; each host has settings per assistant (Edit host); each session is
-        authorized by you the first time an assistant uses it. No assistant ever sees your passwords.
+        MCP clients on this computer, e.g. Claude Code, work in terminal tabs of their own and never see your passwords. What each may
+        do: Edit host.
       </p>
       <label className="check">
         <input type="checkbox" checked={settings.ai_enabled} onChange={(e) => saveSettings({ ai_enabled: e.target.checked })} />
@@ -1011,16 +979,16 @@ function AiAssistants(props: { state: StateView; reload: () => void; toast: Toas
           {status.error
             ? `Not listening: ${status.error}`
             : status.listening
-              ? "Listening (only for your user on this computer, and only for the assistants registered below)."
+              ? "Listening: only your user and the registered assistants."
               : "Off: nothing listens."}
         </small>
       )}
       <label className="check">
         <input type="checkbox" checked={settings.ai_revoke_on_lock} onChange={(e) => saveSettings({ ai_revoke_on_lock: e.target.checked })} />
-        Withdraw every authorization given to AI assistants when Cernux locks <span className="muted">(while it is locked they can do nothing anyway)</span>
+        Revoke AI access when Cernux locks
       </label>
       <h3>Registered assistants</h3>
-      {clients.length === 0 && <p className="small muted">None yet: add the assistant you use below, then set it up.</p>}
+      {clients.length === 0 && <p className="small muted">None yet: add one below.</p>}
       {clients.length > 0 && (
         <table className="small ai-clients">
           <tbody>
@@ -1041,21 +1009,15 @@ function AiAssistants(props: { state: StateView; reload: () => void; toast: Toas
         <input aria-label="Its name in Cernux" placeholder={aiKindLabel(kind)} maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
         <button onClick={add}>Add</button>
       </div>
-      <small className="hint">The name is shown in Cernux's bars and on the assistant's terminal tab ("web01 · Claude Code").</small>
+      <small className="hint">Shown on its terminal tabs and approval bars.</small>
       <h3>Your responsibility</h3>
       <ul className="small ai-resp">
+        <li>Read each command before approving: it runs as your user, or as root, and can send data anywhere the server reaches.</li>
+        <li>“Run without asking” allows any command on that host for the whole session.</li>
+        <li>Never let an assistant click Cernux for you: approvals only protect you if you give them.</li>
         <li>
-          Read every command before you approve it: an approved command runs with your account on that server (as root in a root session) and can
-          send data anywhere the server can reach.
-        </li>
-        <li>“Run without asking” lets that assistant run any command on that host for the whole session: keep it for hosts where that is acceptable.</li>
-        <li>
-          Do not let an assistant click Cernux for you (computer use, or commands on this computer): the approvals only protect you if you give them.
-        </li>
-        <li>
-          What an assistant reads goes to its model's provider (or stays on this computer with a local model); the output of servers can try to
-          mislead it. Keep each assistant's key private: a program that has it, running as your user on this computer, can connect as that
-          assistant (it still needs your consent for each session).
+          What an assistant reads goes to its model provider, and server output can mislead it. Keep its key private: a local program with it can
+          connect as that assistant.
         </li>
       </ul>
     </div>
@@ -1094,9 +1056,9 @@ function AiClientRow(props: { c: AiClientView; open: boolean; onToggle: () => vo
             Rename
           </button>
           <button
-            title="The current key stops working: set the assistant up again with the new one"
+            title="Replaces the key: set the assistant up again"
             onClick={async () => {
-              if (!(await ask(`Make a new key for ${c.name}? The current one stops working at once: set ${c.name} up again.`, { ok: "New key" }))) return;
+              if (!(await ask(`Make a new key for ${c.name}? The current one stops working at once.`, { ok: "New key" }))) return;
               api
                 .aiClientNewKey(c.id)
                 .then(() => {
@@ -1111,7 +1073,7 @@ function AiClientRow(props: { c: AiClientView; open: boolean; onToggle: () => vo
           <button
             className="danger"
             onClick={async () => {
-              if (!(await ask(`Remove ${c.name}? Its key stops working and its settings on every host are deleted.`, { ok: "Remove", danger: true }))) return;
+              if (!(await ask(`Remove ${c.name}? Revokes its key and deletes its settings on every host.`, { ok: "Remove", danger: true }))) return;
               api.aiClientRemove(c.id).then(done).catch(fail);
             }}
           >
@@ -1150,12 +1112,12 @@ function AiSetupPanel(props: { c: AiClientView; toast: ToastFn }) {
     if (!path) return;
     api
       .aiBundleSave(c.id, path.endsWith(".mcpb") ? path : path + ".mcpb")
-      .then(() => props.toast("ok", "Saved: open it with Claude Desktop to install it, then delete the file (it contains the key)."))
+      .then(() => props.toast("ok", "Saved. Open it in Claude Desktop, then delete it: it contains the key."))
       .catch((e) => props.toast("error", errorMessage(e)));
   };
   if (!view) return <p className="small muted">Loading…</p>;
-  if (view.no_program) return <p className="small muted">The path of this program could not be found: this assistant cannot be set up from here.</p>;
-  if (!view.setup) return <p className="small warn-text">This assistant has no key (a backup restored without credentials): make a new key, then set it up.</p>;
+  if (view.no_program) return <p className="small muted">Cannot set up from here: Cernux's own path was not found.</p>;
+  if (!view.setup) return <p className="small warn-text">No key, e.g. after a backup without credentials: make a new key.</p>;
   return (
     <div className="ai-setup">
       {view.setup.steps.map((st, i) => (
@@ -1171,12 +1133,11 @@ function AiSetupPanel(props: { c: AiClientView; toast: ToastFn }) {
       ))}
       {view.setup.bundle && (
         <div className="row">
-          <button onClick={saveBundle}>Save the extension (.mcpb)…</button>
+          <button onClick={saveBundle}>Save extension (.mcpb)…</button>
         </div>
       )}
       <small className="hint">
-        This contains {c.name}'s key: keep it private. It points to this copy of Cernux ({view.setup.exe}): set the assistant up again if you
-        move it. Cernux must be open and unlocked for the assistant to use it.
+        Contains {c.name}'s key: keep it private. Uses {view.setup.exe}: set up again if you move it. Works only while Cernux is unlocked.
       </small>
     </div>
   );
@@ -1193,7 +1154,7 @@ function CheckNow(props: { version: string }) {
       .then((u) =>
         setResult({
           ok: true,
-          text: u ? `Cernux ${u.version} is available: see the notice in the main window.` : `You have the latest version (${props.version}).`,
+          text: u ? `Cernux ${u.version} is available: see the main window.` : `You have the latest version (${props.version}).`,
         }),
       )
       .catch((e) => setResult({ ok: false, text: errorMessage(e) }))
@@ -1213,7 +1174,7 @@ function KnownHosts(props: { state: StateView; reload: () => void; toast: ToastF
   const ctxName = (id: string) => (id === "manual" ? "manual" : (props.state.contexts.find((c) => c.id === id)?.name ?? id));
   return (
     <div className="settings-tab">
-      <p className="muted small">Server identities you confirmed. Remove an entry only after verifying a new key independently.</p>
+      <p className="muted small">Forget a key only after verifying the new one independently.</p>
       <table className="small">
         <thead>
           <tr>
@@ -1265,7 +1226,7 @@ function Security(props: { toast: ToastFn }) {
     setBusy(true);
     try {
       await api.vaultChangePassword(cur, n1);
-      props.toast("ok", "Master password changed. Old backups of the vault still open with the old password.");
+      props.toast("ok", "Master password changed. Old backups still use the old one.");
     } catch (e) {
       props.toast("error", errorMessage(e));
     } finally {
@@ -1285,10 +1246,7 @@ function Security(props: { toast: ToastFn }) {
       <button className="primary" disabled={busy || !cur || !n1} onClick={change}>
         {busy ? "Re-encrypting…" : "Change password"}
       </button>
-      <p className="small muted">
-        Encryption protects Cernux's data at rest while it is locked; it does not protect against malware or a compromised system while
-        unlocked. See SECURITY.md.
-      </p>
+      <p className="small muted">Encryption protects data while locked, not against malware while unlocked.</p>
     </div>
   );
 }
@@ -1301,17 +1259,14 @@ function About(props: { version: string }) {
         {BRAND.name} {props.version}
       </h3>
       <p className="small">
-        <b>{BRAND.tagline}</b> {BRAND.name} is an open-source SSH client that matches your hosts with the credentials of the password
-        managers you already use. Its name joins Cernunnos, the antlered figure of Celtic mythology, and Unix.
+        <b>{BRAND.tagline}</b> An open-source SSH client that matches your hosts with entries in the password managers you already use.
       </p>
       <p className="small muted">
-        In the logo, the left antler stands for your host sources and inventories, the right one for your password managers; they meet in
-        the head, the app.
+        The name joins Cernunnos, the antlered Celtic figure, and Unix; the logo's antlers are your host sources and password managers.
       </p>
-      <p className="small">Free and open source, local-first: no telemetry, no online account, no cloud.</p>
+      <p className="small">Local-first: no telemetry, no online account, no cloud.</p>
       <p className="small muted">
-        Your passwords stay in your password managers; {BRAND.name} keeps references to their entries, and only the passwords you choose
-        to save in it (encrypted with your master password).
+        Passwords stay in your password managers; {BRAND.name} stores entry references and only the passwords you save in it, encrypted.
       </p>
       <p className="small">
         Copyright (C) 2026 The Cernux authors. {BRAND.name} is free software: you can redistribute it and/or modify it under the terms of the GNU
@@ -1398,7 +1353,7 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
     if (!file) return;
     if (restore) {
       const ok = await ask(
-        "Replace ALL current data (hosts, lists, connections, password managers, known server keys, settings) with this backup? Open sessions keep running.",
+        "Replace ALL current data with this backup? Open sessions keep running.",
         { ok: "Replace", danger: true },
       );
       if (!ok) return;
@@ -1429,12 +1384,11 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
 
   return (
     <div className="settings-tab">
-      <h3>Export an encrypted backup</h3>
-      <p className="muted small">
-        Everything Cernux knows (hosts, lists, manual connections, password-manager settings, entry references, known server keys,
-        settings), encrypted with a backup password (Argon2id + XChaCha20-Poly1305). Your password managers' vaults are never included.
+      <h3>Export encrypted backup</h3>
+      <p className="muted small" title="Argon2id + XChaCha20-Poly1305">
+        All Cernux data, encrypted with a backup password. Password manager vaults are never included.
       </p>
-      <SecretInput label="Master password (confirm it is you)" value={master} onChange={setMaster} />
+      <SecretInput label="Master password" value={master} onChange={setMaster} />
       <div className="row">
         <SecretInput label="Backup password (min. 12 characters)" value={b1} onChange={setB1} />
         <SecretInput label="Confirm backup password" value={b2} onChange={setB2} />
@@ -1442,19 +1396,17 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
       {b1 && <small className="hint">Strength: {passwordStrength(b1).label}</small>}
       <label className="check">
         <input type="checkbox" checked={withSecrets} onChange={(e) => setWithSecrets(e.target.checked)} /> Include password-manager credentials
-        (Bitwarden API key and remembered master password, KeePassXC pairing keys)
       </label>
       {withSecrets && (
         <p className="warn-text small">
-          Anyone with the file and the backup password could use these credentials. Without them, you only re-enter the API key / pair KeePass
-          again after restoring.
+          Bitwarden API key and saved master password, KeePass pairing keys: anyone with the file and backup password could use them.
         </p>
       )}
       <button className="primary" disabled={busy || !master || !b1 || !b2} onClick={doExport}>
         {busy ? "Encrypting…" : "Export…"}
       </button>
 
-      <h3>Restore a backup</h3>
+      <h3>Restore backup</h3>
       <div className="row">
         <button onClick={choose}>Choose backup file…</button>
         {file && (
@@ -1466,11 +1418,11 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
       {file && (
         <>
           <SecretInput label="Backup password" value={rPw} onChange={setRPw} />
-          <SecretInput label="Master password of this app (confirm it is you)" value={rMaster} onChange={setRMaster} />
+          <SecretInput label="Current master password" value={rMaster} onChange={setRMaster} />
           {summary && (
             <p className="small">
               Backup from {new Date(summary.created_at * 1000).toLocaleString()}: {summary.hosts} hosts, {summary.inventories} lists,{" "}
-              {summary.profiles} manual connections, {summary.providers} password managers, {summary.known_hosts} known server keys
+              {summary.profiles} manual connections, {summary.providers} password managers, {summary.known_hosts} known hosts
               {summary.includes_secrets ? ", with password-manager credentials" : ", without password-manager credentials"}.
             </p>
           )}
@@ -1479,7 +1431,7 @@ function Backup(props: { reload: () => void; toast: ToastFn }) {
               Check
             </button>
             <button className="danger" disabled={busy || !rPw || !rMaster || !summary} onClick={() => check(true)}>
-              Replace current data with this backup
+              Replace current data
             </button>
           </div>
         </>

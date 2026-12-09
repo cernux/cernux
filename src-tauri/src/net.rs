@@ -54,7 +54,7 @@ impl std::fmt::Display for NetError {
         match self {
             NetError::BadUrl(m) => write!(f, "{m}"),
             NetError::Untrusted { changed: true, .. } => {
-                f.write_str("The server's certificate changed since you confirmed it. Check it on the server before trusting the new one.")
+                f.write_str("The server's certificate changed since you confirmed it: verify it before trusting it.")
             }
             NetError::Untrusted { reason, .. } => write!(f, "The server's certificate is not trusted ({reason})."),
             NetError::Connect(m) => write!(f, "Cannot connect: {m}"),
@@ -180,7 +180,7 @@ fn check_url(u: &str) -> Result<url::Url, NetError> {
     match url.scheme() {
         "https" => {}
         "http" if is_loopback_host(host) => {}
-        "http" => return Err(bad("Use https:// (plain http:// is only allowed for a server on this computer).")),
+        "http" => return Err(bad("Use https://, or http:// for localhost only.")),
         _ => return Err(bad("Use an https:// address.")),
     }
     if url.fragment().is_some() || u.len() > 512 {

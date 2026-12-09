@@ -172,7 +172,7 @@ export default function TerminalView(props: {
       if (text === null) return true;
       if (getOsc52()) {
         writeText(text)
-          .then(() => showNote(`Copied ${countChars(text)} characters (requested by the server)`))
+          .then(() => showNote(`Server copied ${countChars(text)} characters to the clipboard`))
           .catch(() => {});
       } else {
         oscPending.current = true;
@@ -448,29 +448,27 @@ export default function TerminalView(props: {
       {oscAsk !== null && props.visible && (
         <div className="osc-ask" role="alertdialog" aria-label="Copy requested by the server">
           <span>
-            The server wants to copy <b>{oscAsk.preview.chars}</b> characters to your clipboard
-            {oscAsk.preview.truncated ? ` (only the first 400 are shown below)` : ""}:
+            The server wants to copy <b>{oscAsk.preview.chars}</b> characters to your clipboard:
           </span>
           <pre className="osc-preview">
             {oscAsk.preview.text}
-            {oscAsk.preview.truncated && <span className="osc-more">… {oscAsk.preview.chars - 400} more characters not shown</span>}
+            {oscAsk.preview.truncated && <span className="osc-more">… {oscAsk.preview.chars - 400} more not shown</span>}
           </pre>
           {oscAsk.preview.hidden > 0 && (
             <span className="warn-text small">
-              Contains {oscAsk.preview.hidden} invisible or direction-changing character{oscAsk.preview.hidden > 1 ? "s" : ""} (shown as ⟨U+…⟩
-              above).
+              Contains {oscAsk.preview.hidden} invisible or direction-changing character{oscAsk.preview.hidden > 1 ? "s" : ""}, shown as ⟨U+…⟩.
             </span>
           )}
           {oscAsk.ignored > 0 && (
             <span className="muted small">
-              {oscAsk.ignored} later copy request{oscAsk.ignored > 1 ? "s were" : " was"} ignored: this one is still the one shown.
+              {oscAsk.ignored} later copy request{oscAsk.ignored > 1 ? "s" : ""} ignored.
             </span>
           )}
           <button className="primary" onClick={() => closeOsc(true)}>
             Copy
           </button>
           <button
-            title="Programs on any server may copy right after you click or type in their terminal (Settings > General)"
+            title="For all servers, still only right after you use their terminal. Change in Settings › General."
             onClick={() => closeOsc(true, true)}
           >
             Always allow
@@ -479,8 +477,7 @@ export default function TerminalView(props: {
             ×
           </button>
           <span className="muted small">
-            Sent by a program on the server (OSC 52, e.g. tmux, vim, mc). Or hold {IS_MAC ? "Option" : "Shift"} while selecting
-            to use this terminal's own selection.
+            From a server program (OSC 52). Hold {IS_MAC ? "Option" : "Shift"} while selecting to copy locally.
           </span>
         </div>
       )}
@@ -502,7 +499,7 @@ export default function TerminalView(props: {
           ) : (
             <>
               <span>
-                Root shell opened with <b>{sudoUi.title}</b>. Use this entry for {sudoUi.command} on this host from now on?
+                Root shell opened with <b>{sudoUi.title}</b>. Always use it for {sudoUi.command} on this host?
               </span>
               <button className="primary" onClick={() => answerSudo(true)}>
                 Use it
@@ -516,7 +513,7 @@ export default function TerminalView(props: {
       {aiUi && props.visible && <AiBar key={aiUi.id} ui={aiUi} sessionId={props.sessionId} />}
       {!aiUi && props.aiWaiting && props.visible && (
         <div className="osc-ask ai-bar ai-notice" role="status">
-          <span>{props.aiWaiting.name} is waiting for your approval in its own tab.</span>
+          <span>{props.aiWaiting.name} is waiting for approval in its own tab.</span>
           <button tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={props.aiWaiting.show}>
             Show it
           </button>
@@ -583,18 +580,18 @@ function PasswordChooser(props: { sessionId: string; onClose: () => void }) {
     e.preventDefault();
   };
   return (
-    <Modal title="Send a password to the terminal prompt" onClose={props.onClose}>
+    <Modal title="Send password to the prompt" onClose={props.onClose}>
       {list &&
         (promptLine ? (
           <p className="small">
             Prompt: <code className="mono">{promptLine}</code>
           </p>
         ) : (
-          <p className="warn-text small">No password prompt is shown in the terminal right now: nothing would be sent.</p>
+          <p className="warn-text small">No password prompt in the terminal: nothing would be sent.</p>
         ))}
       <div className="pw-chooser" tabIndex={0} autoFocus ref={(el) => el?.focus()} onKeyDown={onKey}>
-        {!list && !err && <p className="muted">Looking for entries for this host…</p>}
-        {list && !list.length && <p className="muted">No entry found for this host in the allowed password managers.</p>}
+        {!list && !err && <p className="muted">Looking for entries…</p>}
+        {list && !list.length && <p className="muted">No entry found for this host.</p>}
         {list?.map((c, i) => (
           <div
             key={`${c.provider_id}:${c.credential_ref}`}
@@ -609,9 +606,7 @@ function PasswordChooser(props: { sessionId: string; onClose: () => void }) {
         ))}
       </div>
       {err && <div className="error small">{err}</div>}
-      <p className="muted small">
-        The password is typed only if the last terminal line is a password prompt (e.g. "[sudo] password for…:", "Password:").
-      </p>
+      <p className="muted small">Typed only if the last terminal line is a password prompt.</p>
       <div className="actions">
         <button className="primary" disabled={!list?.length || sending} onClick={() => send(list?.[sel])}>
           {sending ? "Sending…" : "Send password"}

@@ -27,10 +27,10 @@ type Prompt = Extract<
 >;
 
 const STAGES: Record<string, string> = {
-  connecting: "Connecting and verifying the server identity…",
-  fetching_credential: "Fetching the credential from the password manager…",
-  key_passphrase_lookup: "Looking for the key passphrase in your password managers…",
-  key_login: "The server only accepts SSH keys: logging in with your key…",
+  connecting: "Connecting, verifying the host key…",
+  fetching_credential: "Fetching the entry from the password manager…",
+  key_passphrase_lookup: "Looking up the key passphrase…",
+  key_login: "Logging in with your SSH key…",
   authenticating: "Authenticating…",
   opening_shell: "Opening terminal…",
 };
@@ -295,7 +295,7 @@ export default function ConnectFlow(props: {
           // The remembered entry did not work: normal process (search + your choice).
           fastPathRef.current = false;
           fallbackRef.current = true;
-          props.toast("info", `Remembered credential not usable: ${ev.message} Choose again.`);
+          props.toast("info", `Remembered entry failed: ${ev.message} Choose again.`);
           props.reload();
           runSearch();
           break;
@@ -350,7 +350,7 @@ export default function ConnectFlow(props: {
         if (over()) return;
         props.toast(out.state === "READY" ? "ok" : "error", out.message ?? out.state);
       } else if (r.action === "pair") {
-        props.toast("info", `Approve the pairing request in ${r.provider_name} and give it a name.`);
+        props.toast("info", `Approve the pairing request in ${r.provider_name}.`);
         const out = await api.providerAuthenticate(r.provider_id, null);
         if (over()) return;
         props.toast(out.state === "READY" ? "ok" : "error", out.message ?? out.state);
@@ -372,7 +372,7 @@ export default function ConnectFlow(props: {
       {prompt?.type === "keyboard_interactive" && <KiPrompt ev={prompt} respond={respond} />}
       {prompt?.type === "choose_agent_identity" && (
         <Modal title="Choose SSH agent identity" onClose={() => respond({ type: "agent_identity", index: null })}>
-          <p>Only the selected key will be offered to the server.</p>
+          <p>Only the selected key is offered to the server.</p>
           {prompt.identities.map((i, n) => (
             <button key={i.fingerprint} className="list-item" onClick={() => respond({ type: "agent_identity", index: n })}>
               <b>{i.comment || "(no comment)"}</b> <span className="mono">{i.algorithm}</span>
@@ -384,7 +384,7 @@ export default function ConnectFlow(props: {
       )}
       {prompt?.type === "choose_login_key" && (
         <Modal title="This server only accepts SSH keys" onClose={() => respond({ type: "login_key", index: null })}>
-          <p>Choose the key to log in with. It is remembered for this host; the password-manager entry is still used for sudo.</p>
+          <p>Remembered for this host. The entry is still used for sudo.</p>
           {prompt.keys.map((k, n) => (
             <button key={k} className="list-item mono small" onClick={() => respond({ type: "login_key", index: n })}>
               {k}
@@ -395,15 +395,15 @@ export default function ConnectFlow(props: {
       {changed && (
         <Modal title="WARNING: host key changed" onClose={() => setChanged(null)}>
           <p className="error">
-            The identity of {changed.host}:{changed.port} is different from the one stored. This can mean a reinstalled server — or
-            an attack. No credential was sent.
+            The host key of {changed.host}:{changed.port} differs from the stored one: a reinstalled server, or an attack. No credential
+            was sent.
           </p>
           <p>
             Expected: <span className="mono">{changed.expected_fingerprint}</span>
             <br />
             Presented ({changed.algorithm}): <span className="mono">{changed.presented_fingerprint}</span>
           </p>
-          <p>Verify the new fingerprint through an independent channel. Then remove the old key in Settings → Known hosts.</p>
+          <p>Verify the new fingerprint independently, then remove the old key in Settings › Known hosts.</p>
         </Modal>
       )}
     </>
@@ -411,10 +411,10 @@ export default function ConnectFlow(props: {
 
   if (phase === "searching")
     return (
-      <Modal title={`Searching credentials for ${host?.address ?? profile?.address}`} onClose={close}>
+      <Modal title={`Searching entries for ${host?.address ?? profile?.address}`} onClose={close}>
         <p className="muted">
-          Querying {scope === "associated" ? "the password managers where this host is known" : "all allowed password managers"}…
-          Your password manager may ask you to approve access.
+          Querying {scope === "associated" ? "password managers that know this host" : "all allowed password managers"}… Approve access
+          if asked.
         </p>
       </Modal>
     );
@@ -426,15 +426,15 @@ export default function ConnectFlow(props: {
       <Modal title={`${isSftp ? "SFTP to" : "Connect to"} ${subjectLabel}`} onClose={close} wide>
         <p className="muted small">
           {search.scope_used === "associated"
-            ? "Searched only the managers where this host was found before."
+            ? "Searched only where this host was found before."
             : "Searched all managers allowed for this context."}
           {search.missing_associations > 0 &&
-            ` ${search.missing_associations} previously known credential(s) were not returned this time (moved, removed or access denied).`}
+            ` ${search.missing_associations} known ${search.missing_associations === 1 ? "entry" : "entries"} not returned this time.`}
         </p>
         {(!search.complete || notReady.length > 0) && (
-          <p className="warn-text small">Search incomplete: a missing result here does not mean the host is absent from skipped or unavailable managers.</p>
+          <p className="warn-text small">Search incomplete: skipped or unavailable managers were not searched.</p>
         )}
-        {search.results.length === 0 && <p>No password manager is configured or allowed for this context. Use a manual method below.</p>}
+        {search.results.length === 0 && <p>No password manager for this context. Use a method below.</p>}
         {search.results.map((r) => {
           const isSkipped = r.skipped || skipped.includes(r.provider_id);
           return (
@@ -504,11 +504,11 @@ export default function ConnectFlow(props: {
             </div>
           );
         })}
-        {total > 1 && <p className="small muted">Several credentials match: choose one. Nothing is tried automatically.</p>}
+        {total > 1 && <p className="small muted">Several entries match: choose one. None is tried automatically.</p>}
         <div className="row">
           <label className="field grow">
-            <span>Username (optional override)</span>
-            <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="from the credential" />
+            <span>Username</span>
+            <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="from the entry" />
           </label>
         </div>
         {total > 0 && (
@@ -520,7 +520,7 @@ export default function ConnectFlow(props: {
         {!isSftp && (
         <div className="row">
           <label className="check">
-            <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root after login
+            <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root
           </label>
           {asRoot && (
             <SudoMethodSelect method={sudoMethod} onChange={setSudoMethod} />
@@ -559,7 +559,7 @@ export default function ConnectFlow(props: {
           <button onClick={() => ((pickedRef.current = true), startConnect({ type: "ask_password" }))}>Type password</button>
           <button onClick={() => ((pickedRef.current = true), startConnect({ type: "agent", fingerprint: null }))}>SSH agent</button>
           <button
-            title={selected ? "The selected entry gives the username, passphrase and sudo password" : undefined}
+            title={selected ? "Username, passphrase and sudo password from the selected entry" : undefined}
             onClick={async () => {
               const p = await open({ multiple: false, directory: false, title: "Select private key" });
               if (typeof p === "string") {
@@ -623,9 +623,9 @@ function HostKeyPrompt(props: {
 }) {
   const { ev } = props;
   return (
-    <Modal title="Unknown server identity" onClose={() => props.respond({ type: "host_key", accept: false })}>
+    <Modal title="Unknown host key" onClose={() => props.respond({ type: "host_key", accept: false })}>
       <p>
-        First connection to <b>{ev.host}</b> port {ev.port}. Confirm that this fingerprint belongs to the server before trusting it:
+        First connection to <b>{ev.host}</b> port {ev.port}. Trust it only if this fingerprint matches the server's:
       </p>
       <p className="mono fingerprint">
         {ev.algorithm}
@@ -663,7 +663,7 @@ function InputPrompt(props: {
       ) : (
         <SecretInput value={v} onChange={setV} autoFocus onEnter={send} />
       )}
-      <p className="muted small">Used once for this operation; never stored.</p>
+      <p className="muted small">Used once, never stored.</p>
       <div className="actions">
         <button className="primary" onClick={send}>
           OK
@@ -696,7 +696,7 @@ function KiPrompt(props: {
   return (
     <Modal title={ev.name || "Server authentication"} onClose={() => props.respond({ type: "keyboard", answers: null })}>
       {ev.instructions && <p>{ev.instructions}</p>}
-      <p className="muted small">These questions come from the server. Answer them yourself.</p>
+      <p className="muted small">These questions come from the server.</p>
       {ev.prompts.map((p, i) => (
         <div key={i}>
           <SecretInput
@@ -718,7 +718,7 @@ function KiPrompt(props: {
                 checked={vals[i].use_credential}
                 onChange={(e) => setVals((cur) => cur.map((x, j) => (j === i ? { value: "", use_credential: e.target.checked } : x)))}
               />
-              Answer this prompt with the selected credential's password
+              Use the selected entry's password
             </label>
           )}
         </div>

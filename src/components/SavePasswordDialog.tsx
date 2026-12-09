@@ -44,12 +44,12 @@ export default function SavePasswordDialog(props: { offer: SaveOffer; onDone: ()
         {offer.providers.map((p) => (
           <label key={p.id} className="check">
             <input type="radio" name="save-where" checked={where.kind === "manager" && where.id === p.id} onChange={() => setWhere({ kind: "manager", id: p.id })} />
-            In {p.name} <span className="muted small">(a new entry in your password manager)</span>
+            In {p.name} <span className="muted small">· new entry</span>
           </label>
         ))}
         <label className="check">
           <input type="radio" name="save-where" checked={where.kind === "app"} onChange={() => setWhere({ kind: "app" })} />
-          In Cernux <span className="muted small">(encrypted with your master password)</span>
+          In Cernux <span className="muted small">· encrypted with your master password</span>
         </label>
         {offer.providers.length > 0 && (
           <label className="check">
@@ -72,14 +72,14 @@ export default function SavePasswordDialog(props: { offer: SaveOffer; onDone: ()
             ) : (
               <span>{first?.name}</span>
             )}
-            and Cernux <span className="muted small">(Cernux's copy is used when the manager is not available)</span>
+            and Cernux <span className="muted small">· Cernux copy as fallback</span>
           </label>
         )}
       </div>
       {inApp && (
         <p className="warn-text small">
-          Kept inside Cernux's encrypted data. Anyone who gets a copy of that data and knows your Cernux master password could
-          read it. It is never shown again and is left out of backups made without credentials.
+          Anyone with a copy of the vault and your master password can read it. Never shown again; left out of backups without
+          credentials.
         </p>
       )}
       <div className="actions">

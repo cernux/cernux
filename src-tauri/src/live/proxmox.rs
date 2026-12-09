@@ -179,7 +179,7 @@ impl Api {
         let resp = self.http.request("GET", &url, &[("authorization", self.auth.as_str())], None).await?;
         match resp.status {
             200 => {}
-            401 => return Err(LiveError::Auth("Proxmox refused the API token (wrong token ID or secret, or the token expired).".into())),
+            401 => return Err(LiveError::Auth("Proxmox refused the API token: wrong token ID or secret, or expired.".into())),
             403 | 500 | 501 | 595 | 596 => return Ok(None),
             404 => return Err(LiveError::Api(format!("No Proxmox VE API at {} (check the address and port, usually :8006).", self.base))),
             s => return Err(LiveError::Api(format!("Proxmox answered HTTP {s}."))),
@@ -224,20 +224,20 @@ async fn fetch_within(
         return Err(LiveError::Config("Proxmox token ID: user@realm!tokenname.".into()));
     }
     if secret.is_empty() || !secret.chars().all(|c| c.is_ascii_graphic()) || secret.len() > 200 {
-        return Err(LiveError::Config("The Proxmox token secret contains spaces or characters that are not allowed: copy it again from Proxmox.".into()));
+        return Err(LiveError::Config("The Proxmox token secret contains spaces or invalid characters: copy it again.".into()));
     }
     let api = Api { base: base(url), auth: zeroize::Zeroizing::new(format!("PVEAPIToken={token_id}={secret}")), http: net::Client::new(trust.clone()) };
     match tokio::time::timeout(deadline, fetch_guests(api, filter, known)).await {
         Ok(r) => r,
         Err(_) => Err(LiveError::Api(format!(
-            "Proxmox VE did not give the guests' addresses within {} minutes, so nothing was changed. Sync fewer guests with a filter (tags or pool:name), or check the nodes.",
+            "Guest addresses not received within {} minutes: nothing was changed. Use a filter or check the nodes.",
             deadline.as_secs() / 60
         ))),
     }
 }
 
 async fn fetch_guests(api: Api, filter: &[String], known: &BTreeMap<String, String>) -> Result<Fetched, LiveError> {
-    let data = api.get("/cluster/resources?type=vm").await?.ok_or_else(|| LiveError::Auth("The token may not list the guests (give it the PVEAuditor role).".into()))?;
+    let data = api.get("/cluster/resources?type=vm").await?.ok_or_else(|| LiveError::Auth("The token may not list the guests: give it the PVEAuditor role.".into()))?;
     let mut guests = parse_guests(&data, filter)?;
     if guests.len() > super::MAX_HOSTS {
         return Err(LiveError::Api(format!("Proxmox lists {} guests: use a filter (tags or pool).", guests.len())));

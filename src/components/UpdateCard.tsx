@@ -29,12 +29,12 @@ export function closingText(w: OpenWork | null): string {
 }
 
 const HOW: Record<NonNullable<UpdateInfo["install"]>, string> = {
-  nsis: "The installer runs and opens the new version.",
-  msi: "Windows asks for administrator permission (the MSI installs for all users), then the installer runs and opens the new version. If you decline, Cernux stays closed: start it again from the Start menu.",
-  app: "Cernux is replaced and opens again.",
-  appimage: "The AppImage is replaced and opens again.",
-  deb: "Your system asks for the administrator password to install the package.",
-  rpm: "Your system asks for the administrator password to install the package.",
+  nsis: "",
+  msi: "Windows asks for administrator permission. If you decline, Cernux stays closed: start it from the Start menu.",
+  app: "",
+  appimage: "",
+  deb: "Your system asks for the administrator password.",
+  rpm: "Your system asks for the administrator password.",
 };
 
 export default function UpdateCard(props: { toast: (kind: "info" | "error" | "ok", text: string) => void }) {
@@ -78,7 +78,7 @@ export default function UpdateCard(props: { toast: (kind: "info" | "error" | "ok
       return;
     }
     const open = await api.updateOpenWork().catch(() => null);
-    const ok = await ask(`${closingText(open)} installs version ${info.version} and opens again. ${HOW[info.install]}`, {
+    const ok = await ask(`${closingText(open)} installs version ${info.version} and opens again.${HOW[info.install] ? ` ${HOW[info.install]}` : ""}`, {
       title: "Update Cernux",
       ok: "Update and restart",
     });
@@ -127,7 +127,7 @@ export default function UpdateCard(props: { toast: (kind: "info" | "error" | "ok
           <p className="small muted">
             You have {info.current}
             {info.date ? `; ${info.version} was published on ${info.date}` : ""}.
-            {!info.install && " This copy was not installed from a Cernux package: download the new version from the Releases page."}
+            {!info.install && " Not installed from a package: download it from the Releases page."}
           </p>
           <pre className="update-notes">{info.notes || "No release notes."}</pre>
           <div className="actions">

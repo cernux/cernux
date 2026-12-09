@@ -64,12 +64,12 @@ fn not_ready(e: OpErr) -> (ProviderState, String, Option<ProviderAction>) {
     match e {
         OpErr::NotInstalled => (
             ProviderState::NotConfigured,
-            "The 1Password CLI (op) was not found. Install it (developer.1password.com/docs/cli) or set its path in Settings › Password managers › Edit.".into(),
+            "The 1Password CLI (op) was not found: install it from developer.1password.com/docs/cli or set its path.".into(),
             Some(ProviderAction::Configure),
         ),
         OpErr::NeedsSignIn => (
             ProviderState::Locked,
-            "Sign in to 1Password: click Sign in, then approve Cernux in the 1Password app (1Password › Settings › Developer › \u{201c}Integrate with 1Password CLI\u{201d} must be on).".into(),
+            "Click Sign in and approve Cernux in 1Password; \u{201c}Integrate with 1Password CLI\u{201d} must be on.".into(),
             Some(ProviderAction::SignIn),
         ),
         OpErr::Denied => (ProviderState::Denied, "The request was not approved in 1Password.".into(), Some(ProviderAction::SignIn)),

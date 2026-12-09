@@ -96,7 +96,7 @@ pub async fn fetch(src: &LiveSource, token: &str) -> Result<Fetched, LiveError> 
     let s2 = src.clone();
     let trust = tokio::time::timeout(CA_FILE_TIMEOUT, tokio::task::spawn_blocking(move || trust_for(&s2)))
         .await
-        .map_err(|_| LiveError::Config("The CA certificate file could not be read in time (is it on a network share that does not answer?).".into()))?
+        .map_err(|_| LiveError::Config("Timed out reading the CA certificate file: is its network share reachable?".into()))?
         .map_err(|_| LiveError::Api("internal error".into()))??;
     let mut f = match src.kind {
         LiveSourceKind::Zabbix => zabbix::fetch(&src.url, token.trim(), &src.filter, &trust).await?,
@@ -114,7 +114,7 @@ pub async fn fetch(src: &LiveSource, token: &str) -> Result<Fetched, LiveError> 
 pub fn empty_answer(previous: usize, f: &Fetched) -> Option<String> {
     (previous > 0 && f.hosts.is_empty()).then(|| {
         format!(
-            "The server listed no hosts this time (it listed {previous} before), so nothing was changed. Check the token's permissions and the filter; remove the source if the server really has no hosts any more."
+            "The server listed no hosts but listed {previous} before: nothing was changed. Check the token and the filter."
         )
     })
 }

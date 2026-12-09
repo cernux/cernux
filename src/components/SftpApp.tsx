@@ -288,7 +288,7 @@ export default function SftpApp() {
     // The window closes itself through the backend (it has no window permissions).
     const un = getCurrentWebviewWindow().onCloseRequested(async (event) => {
       event.preventDefault();
-      if (busyRef.current && !(await ask("Transfers are running or waiting. Close and stop them?", { ok: "Close", danger: true }))) return;
+      if (busyRef.current && !(await ask("Transfers in progress. Stop them and close?", { ok: "Close", danger: true }))) return;
       await api.windowCloseSelf().catch(() => {});
     });
     return () => {
@@ -365,10 +365,10 @@ export default function SftpApp() {
     const files = clash.filter((e) => !e.is_dir);
     const dirs = clash.filter((e) => e.is_dir);
     const parts: string[] = [];
-    if (files.length) parts.push(`${files.length === 1 ? "This file already exists" : "These files already exist"} in the destination and will be replaced:\n\n${list(files)}`);
+    if (files.length) parts.push(`${files.length === 1 ? "This file already exists" : "These files already exist"} and will be replaced:\n\n${list(files)}`);
     if (dirs.length)
       parts.push(
-        `${dirs.length === 1 ? "This folder already exists" : "These folders already exist"} in the destination. Files with the same name inside will be overwritten; other files in ${dirs.length === 1 ? "it" : "them"} are kept:\n\n${list(dirs)}`,
+        `${dirs.length === 1 ? "This folder already exists" : "These folders already exist"}: same-name files inside are overwritten, other files are kept:\n\n${list(dirs)}`,
       );
     return (await ask(parts.join("\n\n"), { ok: "Replace", danger: true })) ? true : null;
   };
@@ -569,7 +569,7 @@ export default function SftpApp() {
   /** F2 / Ctrl+R: rename the selected item in place. */
   const startRename = (side: Side) => {
     const p = pane(side);
-    if (p.sel.length !== 1) return setHint("Select one file or folder to rename.");
+    if (p.sel.length !== 1) return setHint("Select one item to rename.");
     setRenaming({ side, name: p.sel[0] });
   };
   const finishRename = async (side: Side, from: string, to: string | null) => {
@@ -591,9 +591,9 @@ export default function SftpApp() {
   const remove = async () => {
     const names = remote.sel;
     if (!names.length) return setHint("Select what to delete first.");
-    if (busy) return setHint("Wait for the transfers to finish before deleting.");
+    if (busy) return setHint("Wait for the transfers to finish.");
     const list = names.slice(0, 8).join("\n") + (names.length > 8 ? `\n… and ${names.length - 8} more` : "");
-    if (!(await ask(`Delete from the server? There is no recycle bin there; folders are deleted with everything inside.\n\n${list}`, { ok: "Delete", danger: true }))) return;
+    if (!(await ask(`Delete from the server? This cannot be undone; folders are deleted with their contents.\n\n${list}`, { ok: "Delete", danger: true }))) return;
     try {
       await api.sftpRemove(sftpId, remote.path, names);
       markWorked("remote", remote.path);
@@ -607,11 +607,11 @@ export default function SftpApp() {
   const removeLocal = async (permanent: boolean) => {
     const names = local.sel;
     if (!names.length) return setHint("Select what to delete first.");
-    if (busy) return setHint("Wait for the transfers to finish before deleting.");
+    if (busy) return setHint("Wait for the transfers to finish.");
     const list = names.slice(0, 8).join("\n") + (names.length > 8 ? `\n… and ${names.length - 8} more` : "");
     const ok = await ask(
       permanent
-        ? `Delete permanently from this computer? This cannot be undone; folders are deleted with everything inside.\n\n${list}`
+        ? `Delete permanently from this computer? This cannot be undone; folders are deleted with their contents.\n\n${list}`
         : `Move to the ${BIN}?\n\n${list}`,
       permanent ? { ok: "Delete permanently", danger: true } : { ok: `Move to the ${BIN}` },
     );
@@ -679,7 +679,7 @@ export default function SftpApp() {
   const openRecents = (side: Side, via: "ctrl" | "click", step: number) => {
     const items = recents[side];
     if (!items.length)
-      return setHint("No recent folders yet: they are the folders where you select, copy or change files, or whose path you type.");
+      return setHint("No recent folders yet: work in a folder to add it.");
     setRp((cur) => {
       if (cur && cur.side === side) return { ...cur, via, index: (cur.index + step + items.length) % items.length };
       const first = items.findIndex((x) => x !== pane(side).path);
@@ -701,7 +701,7 @@ export default function SftpApp() {
     setFocus(side);
     if (!(await (side === "local" ? loadLocal(path) : loadRemote(path)))) {
       forgetRecent(side, path);
-      setHint(`${path} could not be opened: removed from the recent folders.`);
+      setHint(`${path} could not be opened; removed from recent folders.`);
     }
   };
 
@@ -945,11 +945,11 @@ export default function SftpApp() {
           <input
             ref={filterRefs[side]}
             className={filterError ? "sftp-filter invalid" : filter ? "sftp-filter active" : "sftp-filter"}
-            placeholder="Filter: text, *cli*, /regex/"
+            placeholder="Filter (*, ?, /regex/)"
             aria-label={side === "local" ? "Filter this computer's files" : "Filter the server's files"}
             title={
               filterError ??
-              "* = any characters, ? = one character, /…/ = regular expression. Typing while this side is selected starts the filter."
+              "* any characters, ? one character, /…/ regex. Typing on a selected side filters it."
             }
             value={filter}
             spellCheck={false}
@@ -994,7 +994,7 @@ export default function SftpApp() {
                   {path === p.path && <span className="muted small"> · shown</span>}
                   <button
                     className="icon sftp-recent-x"
-                    title="Remove from the recent folders (Delete)"
+                    title="Remove from recent folders (Delete)"
                     aria-label={`Remove ${path} from the recent folders`}
                     onMouseDown={(e) => {
                       e.preventDefault();
@@ -1072,7 +1072,7 @@ export default function SftpApp() {
         <div className="sftp-hint">
           <span className={hint ? "" : "muted"}>
             {hint ??
-              "Shift+→ / Shift+← copy to the other side · Ctrl+↓ recent folders · type to filter"}
+              "Shift+→/← copy · Ctrl+↓ recent folders · type to filter"}
           </span>
           {finished >= 2 && (
             <button className="link" onClick={() => setTransfers((ts) => ts.filter((t) => t.state === "running" || t.state === "queued"))}>
@@ -1210,7 +1210,7 @@ function TransferRow(props: { t: Transfer; onX: () => void }) {
         : t.state === "done"
           ? `Done: ${t.files} file(s), ${formatSize(t.done)}${skipped}`
           : t.state === "cancelled"
-            ? `Cancelled after ${t.files} file(s); the file being copied was removed`
+            ? `Cancelled after ${t.files} file(s); partial file removed`
             : `Failed: ${t.error}`;
   return (
     <div className={`sftp-transfer ${t.state}`} data-state={t.state}>

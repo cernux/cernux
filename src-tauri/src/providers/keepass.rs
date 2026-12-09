@@ -696,7 +696,7 @@ impl CredentialProvider for KeePassProvider {
                     candidates: cands,
                     complete: true,
                     message: Some(format!(
-                        "Matched by {}'s URL rules (KeePassXC may also report no entries when access is denied).",
+                        "Matched by {}'s URL rules; denied access also shows as no entries.",
                         self.app_name()
                     )),
                     action: None,

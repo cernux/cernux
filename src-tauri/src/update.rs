@@ -333,7 +333,7 @@ pub async fn update_install(app: AppHandle, w: WebviewWindow, st: State<'_, Arc<
     let ups = app.state::<Updates>();
     let Some(kind) = install_kind() else {
         return Err(AppError::invalid(
-            "This copy of Cernux was not installed from a Cernux package: download the new version from the Releases page.",
+            "Not installed from a Cernux package: download the new version from the Releases page.",
         ));
     };
     if ups.installing.swap(true, Ordering::SeqCst) {
@@ -379,7 +379,7 @@ pub async fn update_install(app: AppHandle, w: WebviewWindow, st: State<'_, Arc<
         leave_failure_note(
             &st,
             &format!(
-                "The installer of Cernux {} could not be started ({why}), so Cernux {} started again. You can download the new version from the Releases page.",
+                "The Cernux {} installer could not start ({why}), so Cernux {} restarted. Get it from the Releases page.",
                 update.version, update.current_version
             ),
         );
@@ -411,7 +411,7 @@ fn first_existing(paths: &[&'static str]) -> Option<&'static Path> {
 /// substitute it) running the system's package tool on the file.
 fn package_command(kind: &str, file: &Path) -> AppResult<(PathBuf, Vec<std::ffi::OsString>)> {
     let pkexec = first_existing(&["/usr/bin/pkexec", "/bin/pkexec"]).ok_or_else(|| {
-        AppError::invalid("pkexec is not installed: install the new version with your package manager (Releases page).")
+        AppError::invalid("pkexec is not installed: install the package from the Releases page yourself.")
     })?;
     let (tool, arg) = match kind {
         "deb" => (first_existing(&["/usr/bin/dpkg", "/bin/dpkg"]), "-i"),
@@ -435,9 +435,9 @@ fn file_name_of(url: &tauri::Url) -> String {
 /// How to install the package by hand.
 fn manual_install(kind: &str, file: &str) -> String {
     if kind == "deb" {
-        format!("To install it yourself, download {file} from the Releases page and run: sudo apt install ./{file}")
+        format!("Or download {file} from the Releases page and run: sudo apt install ./{file}")
     } else {
-        format!("To install it yourself, download {file} from the Releases page and run: sudo dnf install ./{file} (openSUSE: sudo zypper install ./{file})")
+        format!("Or download {file} from the Releases page and run: sudo dnf install ./{file} (openSUSE: sudo zypper install ./{file})")
     }
 }
 
@@ -450,11 +450,11 @@ fn package_failure(kind: &str, code: Option<i32>, file: &str) -> AppError {
         Some(126) => AppError::Cancelled,
         // pkexec: not authorised, or no authentication agent was there to ask for the password.
         Some(127) => AppError::Other(format!(
-            "The system did not authorise the installation: no administrator password could be asked for (no authentication agent is running) or this user may not install software. {manual}"
+            "Installation not authorised: no authentication agent is running, or this user may not install software. {manual}"
         )),
         _ => {
             let (tool, hint) = if kind == "deb" {
-                ("dpkg", " If it reported missing dependencies, sudo apt-get install -f completes the installation.")
+                ("dpkg", " If dependencies were missing, sudo apt-get install -f completes it.")
             } else {
                 ("rpm", "")
             };

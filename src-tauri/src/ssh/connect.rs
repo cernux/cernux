@@ -368,7 +368,7 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
             if s.allowed_providers(context_id.as_deref()).iter().any(|p| p == pid) {
                 Ok(())
             } else {
-                Err(AppError::invalid("This password manager is not allowed for this context (or was removed)."))
+                Err(AppError::invalid("This password manager is not allowed here, or was removed."))
             }
         };
         match &credential {
@@ -523,8 +523,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                 presented_fingerprint: presented,
             });
             return Err((
-                "HOST KEY CHANGED. The connection was blocked before sending any credential. Verify the new key independently; \
-                 only then remove the old key in Settings > Known hosts."
+                "HOST KEY CHANGED: nothing was sent. Verify the new key, then remove the old one in Settings › Known hosts."
                     .into(),
                 None,
             ));
@@ -548,7 +547,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                 Some(x) if x.fingerprint == k.fingerprint => {}
                 Some(_) => {
                     return Err(AppError::invalid(
-                        "Another key was saved for this server while you were confirming this one. Connect again and compare.",
+                        "Another key was saved for this server meanwhile: connect again and compare.",
                     ))
                 }
                 None => s.known_hosts.push(k),
@@ -681,7 +680,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                     let pw = password.as_ref().map(|p| p.as_str().to_string()).unwrap_or_default();
                     handle.authenticate_password(username.clone(), pw).await.map_err(|e| (format!("Authentication error: {e}"), None))?
                 } else if has(&methods, MethodKind::KeyboardInteractive) && !prefer_key {
-                    login_desc = "Keyboard-interactive (server questions answered by you)".into();
+                    login_desc = "Keyboard-interactive, answered by you".into();
                     ki_uses_credential = password.is_some();
                     AuthResult::Failure { remaining_methods: methods.clone(), partial_success: true }
                 } else if has(&methods, MethodKind::PublicKey) {
@@ -797,7 +796,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         let accepted: Vec<String> = methods.iter().map(String::from).collect();
         return Err((
             format!(
-                "The server rejected the {what} for user '{username}'. Methods the server accepts: {}. No other credential was tried automatically.",
+                "The server rejected the {what} for '{username}'. Accepted methods: {}. No other credential was tried.",
                 if accepted.is_empty() { "none listed".to_string() } else { accepted.join(", ") }
             ),
             // The UI may then offer the normal search/choice (never an automatic retry).
@@ -1005,11 +1004,11 @@ fn pkcs8_unsupported_scheme(content: &str) -> Option<String> {
     let has = |p: &[u8]| head.windows(p.len()).any(|w| w == p);
     // OID arcs 1.2.840.113549.1.12.1.x (PKCS#12 PBE) and 1.2.840.113549.1.5.{1..11} (PBES1).
     if has(&[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x0C, 0x01]) {
-        return Some("PKCS#8 key encrypted with a PKCS#12 algorithm (e.g. PBE-SHA1-3DES), which is not supported".into());
+        return Some("PKCS#8 key encrypted with an unsupported PKCS#12 algorithm".into());
     }
     if let Some(p) = head.windows(8).position(|w| w == [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x05]) {
         if head.get(p + 8).is_some_and(|&b| b != 0x0D && b != 0x0C) {
-            return Some("PKCS#8 key encrypted with legacy PBES1, which is not supported".into());
+            return Some("PKCS#8 key encrypted with unsupported legacy PBES1".into());
         }
     }
     None
@@ -1106,7 +1105,7 @@ async fn load_key(
         Err(e) => key_looks_encrypted(&content, &e),
     };
     if !encrypted {
-        return Err(("Unsupported or corrupt private key (OpenSSH, PEM, PKCS#8 and PuTTY formats are supported).".into(), None));
+        return Err(("Unsupported or corrupt private key. Supported: OpenSSH, PEM, PKCS#8, PuTTY.".into(), None));
     }
     // 1) Password managers first.
     ctx.emit(ConnectEvent::Stage { stage: "key_passphrase_lookup".into() });
@@ -1115,20 +1114,20 @@ async fn load_key(
         return Ok((k, Some(r)));
     }
     // 2) Ask the user (local decryption only, so a few retries are safe).
-    let mut label = "Passphrase for the private key (not found in your unlocked password managers)".to_string();
+    let mut label = "Key passphrase: not found in unlocked password managers".to_string();
     for attempt in 1..=3 {
         let pass = ctx.ask_input(InputKind::KeyPassphrase, label.clone()).await.map_err(fail)?;
         match decode_key_blocking(&content, &pass).await {
             Ok(k) => return Ok((k, None)),
             Err(KeyDecodeError::Unsupported(why)) => {
-                return Err((format!("Cannot use this key: {why}. Convert it with: ssh-keygen -p -f <key> (keeps the passphrase, rewrites it in OpenSSH format)."), None))
+                return Err((format!("Cannot use this key: {why}. Convert it to OpenSSH format: ssh-keygen -p -f <key>"), None))
             }
             Err(KeyDecodeError::Wrong) => label = format!("Wrong passphrase - try again ({}/3)", attempt + 1),
         }
     }
     Err((
         format!(
-            "The passphrase was rejected 3 times ({}; tried as UTF-8 and, with accents, Windows code pages). If you are sure it is correct, re-encrypt the key with: ssh-keygen -p -f <key>",
+            "Passphrase rejected 3 times ({}). If it is correct, re-encrypt the key: ssh-keygen -p -f <key>",
             key_description(&content)
         ),
         None,
@@ -1206,8 +1205,7 @@ async fn choose_login_key(ctx: &Ctx) -> Result<LoginKey, Fail> {
     }
     match options.len() {
         0 => Err((
-            "This server only accepts SSH keys, and no key was found (~/.ssh/id_ed25519, id_ecdsa, id_rsa or an SSH agent). \
-             Set the key in the host's Edit dialog."
+            "This server accepts only SSH keys and none was found: set one in the host's Edit dialog."
                 .into(),
             None,
         )),
@@ -1502,7 +1500,7 @@ async fn run_sudo(
         return SudoEnd::Interrupted;
     }
     let src_desc = match src {
-        SudoSource::SamePassword => "password of the login credential".to_string(),
+        SudoSource::SamePassword => "login password".to_string(),
         SudoSource::ProviderRef { provider_id, title, .. } => {
             let pname = provider_name(app, provider_id).await;
             match title {
@@ -1512,7 +1510,7 @@ async fn run_sudo(
         }
     };
     let bar = |for_user: Option<String>| Some(SudoUi::NeedsPassword { command: cmd.to_string(), for_user });
-    let choose = "choose an entry above the terminal or type it";
+    let choose = "choose an entry above or type it";
     emit(SudoStatus::Started, &format!("Becoming root with {cmd}..."));
     let mut deadline = tokio::time::Instant::now() + SUDO_TIMEOUT;
     let mut sent = false;
@@ -1522,7 +1520,7 @@ async fn run_sudo(
         if now >= deadline {
             break Elevation::Handover(
                 SudoStatus::NotConfirmed,
-                format!("{cmd}: no root shell after a minute. Nothing else will be sent automatically."),
+                format!("{cmd}: no root shell after a minute. Nothing more will be sent."),
                 format!("{cmd} requested; root shell not confirmed"),
                 None,
             );
@@ -1595,7 +1593,7 @@ async fn run_sudo(
                             // one the user typed) the prompt is the user's (D41).
                             (None, false) => same_password.take(app, query, &login.subject).await.ok_or((
                                 SudoStatus::NotConfirmed,
-                                format!("sudo asks for a password and Cernux has none for this login (key, agent, or typed by you): {choose}."),
+                                format!("sudo wants a password and Cernux has none: {choose}."),
                             )),
                         },
                     }
@@ -1618,7 +1616,7 @@ async fn run_sudo(
                 let secret = match secret {
                     Ok(_) if !still_waiting => Err((
                         SudoStatus::Cancelled,
-                        "The sudo prompt is no longer waiting (cancelled or timed out): nothing was sent.".to_string(),
+                        "The sudo prompt was cancelled or timed out: nothing was sent.".to_string(),
                     )),
                     other => other,
                 };
@@ -1654,7 +1652,7 @@ async fn run_sudo(
                         break if method == SudoMethod::Su {
                             Elevation::Handover(
                                 SudoStatus::NotConfirmed,
-                                "su - asks for root's password: choose an entry above the terminal or type it.".into(),
+                                "su - asks for root's password: choose an entry above or type it.".into(),
                                 "su -: root's password typed by you".into(),
                                 bar(Some("root".into())),
                             )
@@ -1672,7 +1670,7 @@ async fn run_sudo(
                     Some(sudo::Settled::Shell(_)) => {
                         break Elevation::Handover(
                             SudoStatus::NotConfirmed,
-                            format!("{cmd} was typed, but Cernux cannot confirm a root shell in this terminal (tmux or screen hide its markers)."),
+                            format!("{cmd} was typed, but tmux or screen prevents confirming a root shell."),
                             format!("{cmd} requested; root shell not confirmed (tmux/screen)"),
                             None,
                         )
@@ -1733,7 +1731,7 @@ async fn run_sudo(
             session.release_hold(None, b"", unlocked());
             if !session.is_closed() {
                 session.set_sudo_summary(format!("{cmd} interrupted"));
-                emit(SudoStatus::NotConfirmed, &format!("{cmd} interrupted. Nothing else will be sent automatically."));
+                emit(SudoStatus::NotConfirmed, &format!("{cmd} interrupted. Nothing more will be sent."));
             }
             SudoEnd::Interrupted
         }

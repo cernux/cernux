@@ -10,7 +10,7 @@ type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
 export const LIVE_LABEL: Record<LiveSourceKind, string> = { zabbix: "Zabbix", proxmox: "Proxmox VE" };
 
 const SYNC_CHOICES: [number, string][] = [
-  [0, "Only when I click Sync"],
+  [0, "Manually"],
   [15, "Every 15 minutes"],
   [30, "Every 30 minutes"],
   [60, "Every hour"],
@@ -70,7 +70,7 @@ export function newSpec(kind: LiveSourceKind, st: StateView): LiveSourceSpec {
   };
 }
 
-/** One server in Settings > Sources. */
+/** One server in Settings › Sources. */
 export function LiveSourceRow(props: { inv: Inventory; src: LiveSource; busy: boolean; onSync: () => void; onEdit: () => void; reload: () => void; toast: ToastFn }) {
   const l = props.src;
   const every = SYNC_CHOICES.find(([m]) => m === l.sync_minutes)?.[1].toLowerCase() ?? `every ${l.sync_minutes} min`;
@@ -87,7 +87,7 @@ export function LiveSourceRow(props: { inv: Inventory; src: LiveSource; busy: bo
         <div className="mono small muted" title={l.url}>
           {l.url}
         </div>
-        {!l.has_token && <div className="warn-text small">No API token: edit the source and enter it.</div>}
+        {!l.has_token && <div className="warn-text small">No API token: edit the source.</div>}
         {l.error && <div className="error small">{l.error}</div>}
       </div>
       <button disabled={props.busy} onClick={props.onSync}>
@@ -193,14 +193,14 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
       <h3>{isNew ? `Add ${LIVE_LABEL[spec.kind]}` : `Edit ${props.source?.name ?? LIVE_LABEL[spec.kind]}`}</h3>
       <p className="small muted">
         {zbx
-          ? "Cernux lists the hosts Zabbix monitors, with their name and the address of their main interface, and keeps the list in sync. It only reads; nothing is changed in Zabbix."
-          : "Cernux lists the virtual machines and containers of Proxmox VE, with their name and IP address, and keeps the list in sync. It only reads; nothing is changed in Proxmox."}
+          ? "Syncs the hosts Zabbix monitors (name, main interface address). Read-only."
+          : "Syncs Proxmox VE virtual machines and containers (name, IP address). Read-only."}
       </p>
       <div className="row top">
         <Field label="Name">
           <input value={spec.name} onChange={(e) => set({ name: e.target.value })} />
         </Field>
-        <Field label="Server address" hint={zbx ? "The address of the Zabbix web interface." : "Usually port 8006."}>
+        <Field label="Server address" hint={zbx ? "Zabbix web interface URL." : "Usually port 8006."}>
           <input
             value={spec.url}
             onChange={(e) => set({ url: e.target.value })}
@@ -224,17 +224,16 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
       </div>
       {retype && !token && (
         <p className="warn-text small">
-          The address, token ID or trusted certificate changed: enter the token again. The saved one is only sent to the server it was entered for, and is
-          deleted when you save.
+          Address, token ID or certificate changed: enter the token again. The saved one is not used and is deleted on save.
         </p>
       )}
       <small className="hint">
         {zbx
-          ? "In Zabbix: User settings › API tokens › Create API token (Zabbix 5.4 or later). A user who can read the host groups you want is enough."
-          : "In Proxmox: Datacenter › Permissions › API Tokens › Add. Give it the PVEAuditor role on / (read only). For the addresses of virtual machines, the QEMU guest agent must run in them, and the token needs VM.GuestAgent.Audit (Proxmox VE 9) or VM.Monitor (8)."}
+          ? "Zabbix 5.4+: User settings › API tokens. Read access to the host groups is enough."
+          : "Datacenter › Permissions › API Tokens › Add, role PVEAuditor on /. VM addresses need the QEMU guest agent and VM.GuestAgent.Audit (PVE 9) or VM.Monitor (8)."}
       </small>
       <div className="row top">
-        <Field label={zbx ? "Only these host groups (optional)" : "Only these tags or pools (optional)"} hint={zbx ? "Comma-separated, e.g. Linux servers, Web" : "Comma-separated, e.g. web, prod, pool:infra"}>
+        <Field label={zbx ? "Only these host groups" : "Only these tags or pools"} hint={zbx ? "Comma-separated, e.g. Linux servers" : "Comma-separated, e.g. prod, pool:infra"}>
           <input value={filterText} onChange={(e) => (setFilterText(e.target.value), setTest(null))} />
         </Field>
         <Field label="Keep in sync">
@@ -260,10 +259,10 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
           Browse…
         </button>
       </div>
-      <small className="hint">Only for a certificate from your company's own authority that this computer does not trust yet.</small>
+      <small className="hint">Only for a private CA this computer does not trust.</small>
       {spec.cert_sha256 && (
         <p className="small">
-          Trusted certificate (confirmed by you): <span className="mono">{prettyFingerprint(spec.cert_sha256)}</span>{" "}
+          Trusted certificate: <span className="mono">{prettyFingerprint(spec.cert_sha256)}</span>{" "}
           <button className="link" onClick={() => set({ cert_sha256: null })}>
             Forget
           </button>
@@ -271,18 +270,18 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
       )}
       {isNew && (
         <div className="row top">
-          <Field label="Show the hosts in">
+          <Field label="Show hosts in">
             <select value={spec.inventory_id ?? "__new"} onChange={(e) => set({ inventory_id: e.target.value === "__new" ? null : e.target.value })}>
-              <option value="__new">A new list named “{spec.list_name || spec.name}”</option>
+              <option value="__new">New list “{spec.list_name || spec.name}”</option>
               {st.inventories.map((i) => (
                 <option key={i.id} value={i.id}>
-                  The list “{i.name}”
+                  {i.name}
                 </option>
               ))}
             </select>
           </Field>
           {spec.inventory_id === null && (
-            <Field label="Context" hint="The same IP in two contexts is treated as two different machines.">
+            <Field label="Context" hint="The same IP in two contexts counts as two hosts.">
               <select
                 value={spec.context_id ?? "__new"}
                 onChange={(e) => set({ context_id: e.target.value === "__new" ? null : e.target.value, new_context_name: null })}
@@ -314,19 +313,19 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
         <div className="provider-block">
           <p className={test.cert_changed ? "error small" : "warn-text small"}>
             {test.cert_changed
-              ? "The server's certificate changed since you confirmed it. This can be a renewal, or someone in between. Check it on the server before trusting it."
-              : "This computer does not trust the server's certificate (self-signed, or from your company's own authority)."}
+              ? "Certificate changed since you trusted it: a renewal or an interception. Verify it on the server."
+              : "Untrusted certificate (self-signed or private CA)."}
           </p>
           <p className="small">
-            Its SHA-256 fingerprint is
+            SHA-256 fingerprint:
             <br />
             <span className="mono">{test.fingerprint}</span>
           </p>
           <p className="small muted">
             {zbx
-              ? "Compare it with the certificate of the Zabbix server (ask its administrator, or look at the certificate in your browser)."
-              : "Compare it with Proxmox: select the node › System › Certificates, and look at the fingerprint of pve-ssl.pem (or your own certificate)."}{" "}
-            Only trust it if both are identical.
+              ? "Compare it with the Zabbix server's certificate, e.g. in your browser."
+              : "Compare it in Proxmox: node › System › Certificates › pve-ssl.pem."}{" "}
+            Trust it only if identical.
           </p>
           <div className="actions">
             <button onClick={() => trust(test.fingerprint!)}>They are identical: trust this certificate</button>

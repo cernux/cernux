@@ -758,7 +758,7 @@ impl Session {
         let send = async { self.writer.lock().await.data_bytes(data.to_vec()).await };
         match tokio::time::timeout(SEND_TIMEOUT, send).await {
             Ok(r) => r.map_err(|_| AppError::Other("The SSH channel is closed.".into())),
-            Err(_) => Err(AppError::Other("The server is not reading input (the input was not sent).".into())),
+            Err(_) => Err(AppError::Other("The server is not reading input: nothing was sent.".into())),
         }
     }
 

@@ -6,7 +6,7 @@ import { Field, Modal } from "./ui";
 
 /**
  * Import text files (any extension) or pasted text. Files are imported by path and become
- * synced sources of the inventory (Settings > Sources). Content is parsed by the backend
+ * synced sources of the inventory (Settings › Sources). Content is parsed by the backend
  * as untrusted data: nothing is executed or sent, only IP addresses are kept, and the original
  * files are never modified. Files dropped on the window while this dialog is open are added.
  */
@@ -94,7 +94,7 @@ export default function ImportDialog(props: {
   const done = reports.length > 0 || errors.length > 0;
 
   return (
-    <Modal title="Import hosts from text" onClose={busy ? undefined : props.onClose} wide>
+    <Modal title="Import hosts" onClose={busy ? undefined : props.onClose} wide>
       {!done && (
         <>
           <div className="dropzone" onClick={choose}>
@@ -106,16 +106,16 @@ export default function ImportDialog(props: {
               ))
             ) : (
               <>
-                Drop files on the window or click to choose (TXT, YAML, INI, JSON, CSV, HCL, logs, Bitvise .tlp…)
-                <div className="small">Imported files are kept in sync (Settings → Sources). Zabbix or Proxmox VE? Add them in Settings → Sources.</div>
+                Drop files here or click to choose (any text file or Bitvise .tlp)
+                <div className="small">Files stay in sync. Zabbix, Proxmox VE: Settings › Sources.</div>
               </>
             )}
           </div>
-          <Field label="…or paste text (not synced)">
+          <Field label="Or paste text (not synced)">
             <textarea rows={4} value={pasted} onChange={(e) => setPasted(e.target.value)} spellCheck={false} />
           </Field>
           <div className="row">
-            <Field label="Context / environment" hint="The same IP in two contexts is treated as two different machines.">
+            <Field label="Context" hint="The same IP in two contexts counts as two hosts.">
               <select value={ctxMode} onChange={(e) => (setCtxMode(e.target.value), setInvMode("__new"))}>
                 {st.contexts.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -150,21 +150,17 @@ export default function ImportDialog(props: {
               </Field>
             ) : (
               <label className="check">
-                <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> This file is the new full version
-                (show hosts no longer present)
+                <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> New full version (list hosts not in it)
               </label>
             )}
           </div>
-          <p className="muted small">
-            Nothing is executed and no network request is made. Passwords or keys written in the files are ignored. CIDR ranges are listed
-            but never expanded.
-          </p>
+          <p className="muted small">Only IP addresses are kept; passwords and keys are ignored. Nothing is run or sent.</p>
           <div className="actions">
             <button className="primary" disabled={busy || (!paths.length && !pasted.trim())} onClick={run}>
               {busy ? "Importing…" : "Import"}
             </button>
             {busy ? (
-              <button onClick={() => (cancelled.current = true)}>Stop after current file</button>
+              <button onClick={() => (cancelled.current = true)}>Stop after this file</button>
             ) : (
               <button onClick={props.onClose}>Cancel</button>
             )}
@@ -191,7 +187,7 @@ export default function ImportDialog(props: {
               )}
               {r.missing.length > 0 && (
                 <div className="warn-text">
-                  {r.missing.length} host(s) are no longer in this file: {r.missing.map((m) => m.address).join(", ")}{" "}
+                  {r.missing.length} host(s) no longer in this file: {r.missing.map((m) => m.address).join(", ")}{" "}
                   <button onClick={() => removeMissing(r)}>Remove them</button>
                 </div>
               )}

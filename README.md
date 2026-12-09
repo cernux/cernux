@@ -86,7 +86,7 @@ real Mac yet.
 | Passbolt | Tested against a simulated `passbolt` CLI only; accounts with MFA not supported yet |
 | KeePass 2 + KeePassNatMsg | Experimental, tested against a simulated plugin |
 
-> ⚠️ **Cernux is alpha software (0.2).** It has not been independently audited yet. Please read
+> ⚠️ **Cernux is alpha software.** It has not been independently audited yet. Please read
 > [what it does not do yet](docs/LIMITATIONS.md) before you rely on it.
 
 ## Getting started

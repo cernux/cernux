@@ -212,7 +212,7 @@ export default function MainView() {
       for (const r of reports) {
         if (r.error) toast("error", `${r.file_name}: ${r.error}`);
         else if (r.added || r.missing)
-          toast("info", `${r.inventory_name}: ${r.added} new host(s)${r.missing ? `, ${r.missing} no longer in ${r.file_name} (review in Settings)` : ""}.`);
+          toast("info", `${r.inventory_name}: ${r.added} new host(s)${r.missing ? `, ${r.missing} no longer in ${r.file_name}` : ""}.`);
       }
     });
     // Native file drag & drop (gives real paths, needed to keep files in sync).
@@ -494,7 +494,7 @@ export default function MainView() {
         dragTab.current = { sid: tab.sessionId, grab, x: ev.clientX, away: false };
         setDraggingSid(tab.sessionId);
         const label = ghost?.querySelector(".tab-ghost-text");
-        if (label) label.textContent = `${tabLabel(tab)} — release to open in a new window`;
+        if (label) label.textContent = `${tabLabel(tab)} — release for a new window`;
         // Captured only once dragging (a plain click must still reach the tab), so the drag
         // goes on when the mouse leaves the window.
         try {
@@ -641,19 +641,15 @@ export default function MainView() {
         />
         <UpdateCard toast={toast} />
         <div className="side-actions">
-          <button className="icon-btn" title="Add a manual connection" aria-label={t("main.add")} onClick={() => openDialog("profile", "new")}>
+          <button className="icon-btn" title="Add manual connection" aria-label={t("main.add")} onClick={() => openDialog("profile", "new")}>
             <IconPlus />
           </button>
-          <button className="icon-btn" title="Import hosts from files" aria-label={t("main.import")} onClick={() => openDialog("import")}>
+          <button className="icon-btn" title="Import hosts" aria-label={t("main.import")} onClick={() => openDialog("import")}>
             <IconImport />
           </button>
           <button
             className={windowMode ? "icon-btn on" : "icon-btn"}
-            title={
-              windowMode
-                ? "Separate windows is on: click to go back to tabs"
-                : "Separate windows: every terminal in its own window"
-            }
+            title={windowMode ? "Back to tabs" : "One window per terminal"}
             aria-label="Separate windows"
             aria-pressed={windowMode}
             onClick={toggleWindowMode}
@@ -733,7 +729,7 @@ export default function MainView() {
               {!tab.closed && (
                 <button
                   className="icon"
-                  title="SFTP (files) on this connection"
+                  title="SFTP on this connection"
                   onClick={(e) => {
                     e.stopPropagation();
                     api.sftpFromSession(tab.sessionId).catch((err) => toast("error", errorMessage(err)));
@@ -788,8 +784,8 @@ export default function MainView() {
               </button>
               <hr />
               {menu.host.missing && (
-                <button onClick={() => (setMenu(null), hostAction(() => api.hostsKeep([menu.host!.id])))}>
-                  Keep (no longer in the source file)
+                <button title="No longer in its source" onClick={() => (setMenu(null), hostAction(() => api.hostsKeep([menu.host!.id])))}>
+                  Keep host
                 </button>
               )}
               <button onClick={() => (setMenu(null), hostAction(() => api.hostClearAssociations(menu.host!.id)))}>{t("menu.clear")}</button>
@@ -799,7 +795,7 @@ export default function MainView() {
                 onClick={async () => {
                   const h = menu.host!;
                   setMenu(null);
-                  if (await ask(`Remove ${h.address} from Cernux? (The source file is never modified.)`, { ok: "Remove", danger: true }))
+                  if (await ask(`Remove ${h.address}? The source file is not changed.`, { ok: "Remove", danger: true }))
                     hostAction(() => api.hostRemove(h.id));
                 }}
               >
@@ -883,7 +879,7 @@ export default function MainView() {
                 </tr>
               )}
               <tr>
-                <th>Server identity</th>
+                <th>Host key</th>
                 <td className="mono">{info.summary.host_key}</td>
               </tr>
               <tr>
@@ -899,7 +895,7 @@ export default function MainView() {
               </tr>
             </tbody>
           </table>
-          <p className="muted small">Passwords and keys are never shown or stored; only where they came from.</p>
+          <p className="muted small">Passwords and keys are never shown or stored, only their source.</p>
         </Modal>
       )}
       {saveOffers.length > 0 && flows.length === 0 && (
@@ -993,7 +989,7 @@ const HostRow = memo(function HostRow(props: { h: Host; badge: HostBadge; onClic
       className="host"
       onClick={() => props.onClick(h)}
       onContextMenu={(e) => props.onMenu(e, { host: h })}
-      title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in its source (review in Settings > Sources)" : ""}`}
+      title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in its source (Settings › Sources)" : ""}`}
     >
       <span className={`dot ${props.badge}`} />
       {name ? (

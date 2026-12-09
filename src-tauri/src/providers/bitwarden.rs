@@ -118,7 +118,7 @@ pub fn check_cli_path(p: &str) -> Result<(), String> {
     let ext = extension(p);
     if crate::model::is_certificate_path(p) {
         return Err(format!(
-            "\"{p}\" is a certificate, not the Bitwarden CLI. Put it in \"CA certificate file\" and leave \"Path to bw executable\" empty (or point it to bw.exe)."
+            "\"{p}\" is a certificate: put it in \"CA certificate file\", not \"Path to bw executable\"."
         ));
     }
     let path = std::path::Path::new(p);
@@ -417,7 +417,7 @@ impl BitwardenProvider {
                 inner.stored_master = None;
                 Err((
                     ProviderState::Locked,
-                    "The remembered master password was rejected (changed?). Enter it again.".into(),
+                    "The remembered master password was rejected: enter it again.".into(),
                     Some(ProviderAction::EnterMasterPassword),
                 ))
             }
@@ -607,7 +607,7 @@ impl BitwardenProvider {
     fn check_paths(&self) -> Result<(), String> {
         if let Some(u) = &self.server_url {
             if !valid_server_url(u) {
-                return Err("Invalid server URL: use https://... (plain http:// only for a server on this computer).".into());
+                return Err("Invalid server URL: use https://, or http:// for localhost only.".into());
             }
         }
         if let Some(p) = &self.cli_path {
@@ -625,12 +625,12 @@ impl BitwardenProvider {
             ),
             BwErr::NotInstalled => (
                 ProviderState::NotConfigured,
-                "The Bitwarden CLI (bw) was not found in PATH or the usual install folders. Install it (bitwarden.com/help/cli) or set the path to the bw executable in Settings > Password managers > Edit.".into(),
+                "The Bitwarden CLI (bw) was not found: install it from bitwarden.com/help/cli or set its path.".into(),
                 Some(ProviderAction::Configure),
             ),
             BwErr::Tls => (
                 ProviderState::Error,
-                "The Bitwarden CLI does not trust the server's TLS certificate (self-signed or private CA). In Settings > Password managers > Edit, select the CA certificate file (PEM) or enable \"Trust the operating system's certificates\".".into(),
+                "Untrusted server certificate: set the CA certificate file or trust the system's certificates.".into(),
                 Some(ProviderAction::Configure),
             ),
             BwErr::Timeout => (ProviderState::Offline, "The Bitwarden CLI did not answer in time.".into(), Some(ProviderAction::Retry)),

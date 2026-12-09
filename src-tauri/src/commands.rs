@@ -702,7 +702,7 @@ fn find_live<'a>(s: &'a crate::model::State, id: &str) -> Option<(&'a Inventory,
 
 /// The saved token is only sent to the server, token id and trust settings it was entered for.
 const LIVE_TOKEN_SCOPE_CHANGED: &str =
-    "The address, token ID or trusted certificate changed: enter the API token again (the saved one is only sent to the server it was entered for).";
+    "The address, token ID or certificate changed: enter the API token again.";
 
 /// Try a source without saving it: how many hosts it would list, or why it cannot.
 #[tauri::command]
@@ -761,7 +761,7 @@ pub async fn live_source_save(w: WebviewWindow, st: S<'_>, spec: LiveSourceSpec,
     // API tokens (Zabbix, Proxmox VE) are printable ASCII without spaces: anything else is a
     // copy-paste accident that would only fail later, less clearly.
     if token.as_ref().is_some_and(|t| t.expose().len() > 1024 || !t.expose().chars().all(|c| c.is_ascii_graphic())) {
-        return Err(AppError::invalid("The API token contains spaces or characters that are not allowed: copy it again."));
+        return Err(AppError::invalid("The API token contains spaces or invalid characters: copy it again."));
     }
     st.mutate(move |s| {
         if let Some(id) = &spec.id {
@@ -1465,7 +1465,7 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
                 if let (Some(cid), Some(cs)) = (client_id.or(old_id), client_secret.or(old_sec)) {
                     if !cid.expose().starts_with("user.") {
                         return Err(AppError::invalid(
-                            "Use a *personal* API key (client_id starts with \"user.\"), not an organization key.",
+                            "Use a personal API key: its client_id starts with \"user.\".",
                         ));
                     }
                     s.provider_secrets
@@ -1785,7 +1785,7 @@ pub async fn password_save(w: WebviewWindow, st: S<'_>, token: String, provider_
     st.require_unlocked()?;
     let epoch = st.epoch();
     let Some(offer) = st.take_save(&token) else {
-        return Err(AppError::NotFound("save offer (it expired: save the password from the connection's Edit window)".into()));
+        return Err(AppError::NotFound("save offer (expired: use the connection's Edit window)".into()));
     };
     if never {
         return st
@@ -2830,7 +2830,7 @@ pub struct AiListening {
     error: Option<String>,
 }
 
-/// Settings > AI assistants: whether Cernux listens.
+/// Settings › AI assistants: whether Cernux listens.
 #[tauri::command]
 pub async fn ai_listening(w: WebviewWindow, st: S<'_>) -> AppResult<AiListening> {
     data_window(&w)?;

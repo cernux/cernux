@@ -69,19 +69,19 @@ fn not_ready(e: PbErr) -> (ProviderState, String, Option<ProviderAction>) {
     match e {
         PbErr::NotInstalled => (
             ProviderState::NotConfigured,
-            "The Passbolt CLI (passbolt) was not found. Install it (github.com/passbolt/go-passbolt-cli) or set its path in Settings › Password managers › Edit.".into(),
+            "The Passbolt CLI was not found: install it from github.com/passbolt/go-passbolt-cli or set its path.".into(),
             Some(ProviderAction::Configure),
         ),
         PbErr::NoPassphrase => (ProviderState::Locked, "Enter your Passbolt passphrase.".into(), Some(ProviderAction::EnterMasterPassword)),
         PbErr::BadPassphrase => (ProviderState::AuthRequired, "That passphrase does not open your Passbolt private key.".into(), Some(ProviderAction::EnterMasterPassword)),
         PbErr::Mfa => (
             ProviderState::Error,
-            "This Passbolt account asks for a second factor (MFA), which Cernux does not support yet.".into(),
+            "This Passbolt account requires MFA, which Cernux does not support yet.".into(),
             Some(ProviderAction::Configure),
         ),
         PbErr::Tls => (
             ProviderState::Error,
-            "The Passbolt CLI does not trust the server's certificate. Select the CA certificate in Settings › Password managers › Edit (Linux), or install it in the system.".into(),
+            "Untrusted server certificate: set the CA certificate (Linux) or install it in the system.".into(),
             Some(ProviderAction::Configure),
         ),
         PbErr::Offline => (ProviderState::Offline, "The Passbolt server cannot be reached.".into(), Some(ProviderAction::Retry)),
@@ -181,16 +181,16 @@ impl CredentialProvider for PassboltProvider {
     fn validate_config(&self) -> Result<(), String> {
         match &self.server_url {
             Some(u) if crate::providers::bitwarden::valid_server_url(u) => {}
-            _ => return Err("Passbolt server address: https://... (plain http:// only for a server on this computer).".into()),
+            _ => return Err("Passbolt server address: use https://, or http:// for localhost only.".into()),
         }
-        let key = self.key_path.as_deref().ok_or("Select your Passbolt private key file (the .asc file from your account recovery kit).")?;
+        let key = self.key_path.as_deref().ok_or("Select your Passbolt private key file (.asc, from your recovery kit).")?;
         let meta = std::fs::metadata(key).map_err(|_| format!("The private key file \"{key}\" cannot be read."))?;
         if !meta.is_file() || meta.len() > 1024 * 1024 {
             return Err(format!("\"{key}\" is not a private key file."));
         }
         let text = Zeroizing::new(std::fs::read_to_string(key).unwrap_or_default());
         if !text.contains("BEGIN PGP PRIVATE KEY BLOCK") {
-            return Err(format!("\"{key}\" is not an OpenPGP private key (it should start with -----BEGIN PGP PRIVATE KEY BLOCK-----)."));
+            return Err(format!("\"{key}\" is not an OpenPGP private key."));
         }
         if let Some(p) = &self.cli_path {
             cli::check_cli_path(p, "passbolt")?;

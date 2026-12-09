@@ -14,7 +14,7 @@ export const SUDO_METHODS: { value: SudoMethod; label: string }[] = [
   { value: "sudo_i", label: "sudo -i" },
   { value: "sudo_s", label: "sudo -s" },
   { value: "sudo_su", label: "sudo su -" },
-  { value: "su", label: "su - (you type root's password)" },
+  { value: "su", label: "su - (root's password)" },
 ];
 
 /**
@@ -26,7 +26,7 @@ export function SudoMethodSelect(props: { method: SudoMethod; onChange: (method:
   return (
     <select
       aria-label="How to become root"
-      title="If sudo asks for your password, the login password is typed once; otherwise you type it or choose an entry"
+      title="Login password typed once if sudo asks for it; otherwise type it or choose an entry"
       value={props.method}
       onChange={(e) => props.onChange(e.target.value as SudoMethod)}
     >
@@ -54,15 +54,15 @@ function SudoEditor(props: { value: SudoConfig; onChange: (v: SudoConfig) => voi
       {src.type === "provider_ref" && (
         <div className="row small">
           <span>
-            sudo password: {props.providerName(src.provider_id)} entry <b>{src.title ?? src.credential_ref}</b> (chosen by you for this host)
+            sudo password: {props.providerName(src.provider_id)} entry <b>{src.title ?? src.credential_ref}</b>
           </span>
           <button onClick={() => props.onChange({ ...v, source: { type: "same_password" } })}>Forget</button>
         </div>
       )}
       {v.login_rejected && src.type !== "provider_ref" && (
         <div className="row small">
-          <span className="muted">sudo rejected the login password here: it is no longer typed automatically.</span>
-          <button onClick={() => props.onChange({ ...v, login_rejected: null })}>Try it again</button>
+          <span className="muted">sudo rejected the login password: no longer typed automatically.</span>
+          <button onClick={() => props.onChange({ ...v, login_rejected: null })}>Try again</button>
         </div>
       )}
     </>
@@ -78,7 +78,7 @@ function LoginKeyField(props: { value: LoginKey | null; onChange: (v: LoginKey |
     <div className="provider-block">
       <b className="small">SSH key for key-only servers</b>
       <div className="small">
-        {!v && "Automatic: your default key (~/.ssh/id_ed25519, id_ecdsa, id_rsa) or SSH agent key; asked once if there are several."}
+        {!v && "Automatic: default key (~/.ssh/id_ed25519…) or SSH agent key."}
         {v?.type === "file" && (
           <>
             Key file <span className="mono">{v.path}</span>
@@ -113,7 +113,7 @@ function LoginKeyField(props: { value: LoginKey | null; onChange: (v: LoginKey |
         </button>
         {v && (
           <button className="link" onClick={() => props.onChange(null)}>
-            Automatic (forget)
+            Use automatic
           </button>
         )}
       </div>
@@ -168,7 +168,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
         <Field label="SSH port">
           <input value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} />
         </Field>
-        <Field label="Default username (optional)">
+        <Field label="Default username">
           <input value={username} onChange={(e) => setUsername(e.target.value)} />
         </Field>
       </div>
@@ -185,7 +185,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
       <AiSettingsEditor clients={props.state.ai_clients} value={ai} onChange={setAi} />
       {h.entry_title && (
         <p className="small muted">
-          Shown as “{h.entry_title}” (title of the password-manager entry last used). A label above takes precedence.
+          Shown as “{h.entry_title}”, from the last-used entry; a label overrides it.
         </p>
       )}
       <h3>Where credentials were found</h3>
@@ -260,7 +260,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       try {
         await api.profileSetPassword(id, newPw);
       } catch (e) {
-        return props.toast("error", `The connection was saved, but not its password: ${errorMessage(e)}`);
+        return props.toast("error", `Connection saved, but not its password: ${errorMessage(e)}`);
       }
     }
     setNewPw("");
@@ -307,7 +307,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
             <input value={newList} onChange={(e) => setNewList(e.target.value)} placeholder="e.g. Client B" />
           </Field>
         )}
-        <Field label="Context (password-manager scope)" hint={listInv ? "Taken from the list." : undefined}>
+        <Field label="Context" hint={listInv ? "Taken from the list." : undefined}>
           <select value={listInv ? listInv.context_id : contextId} disabled={!!listInv} onChange={(e) => setContextId(e.target.value)}>
             <option value="">None (all managers)</option>
             {st.contexts.map((c) => (
@@ -320,7 +320,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       </div>
       <div className="row">
         <Field label="Host / IP">
-          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="ssh.example.test or 192.0.2.10" />
+          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="ssh.example.test" />
         </Field>
         <Field label="Port">
           <input value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} />
@@ -337,7 +337,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         <p className={serverChanged ? "warn-text small" : "muted small"}>Changing the address, port or user forgets the saved password.</p>
       )}
       {p && hasPw && !usesSavedPassword(auth.type) && (
-        <p className="warn-text small">The saved password is forgotten when you save: this way of logging in does not use it.</p>
+        <p className="warn-text small">Saving forgets the saved password: this method does not use it.</p>
       )}
       <Field label="Authentication">
         <select
@@ -361,18 +361,17 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
             );
           }}
         >
-          <option value="search">Find it in my password managers when connecting (recommended)</option>
-          <option value="provider_ref">A specific password-manager entry</option>
-          <option value="ask_password">Ask for the password when connecting (never stored)</option>
+          <option value="search">Search password managers (recommended)</option>
+          <option value="provider_ref">Specific entry</option>
+          <option value="ask_password">Ask each time (never stored)</option>
           <option value="saved_password">Password saved in Cernux</option>
-          <option value="key_file">Private key file (only its path is stored)</option>
+          <option value="key_file">Private key file (only path stored)</option>
           <option value="agent">SSH agent</option>
         </select>
       </Field>
       {auth.type === "search" && (
-        <p className="muted small">
-          The entry you choose when connecting is remembered (only a reference, never the password). Right-click → "Search all allowed
-          managers" to change it.
+        <p className="muted small" title='To change it: right-click → "Search all allowed managers"'>
+          The chosen entry is remembered as a reference, never the password.
         </p>
       )}
       {auth.type === "key_file" && (
@@ -390,8 +389,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       )}
       {auth.type === "key_file" && (
         <p className="muted small">
-          If the key is encrypted, its passphrase is first looked up in the password managers allowed for the context (entries for{" "}
-          {address || "this host"}) and tried locally; you are only asked if none works.
+          Encrypted key: passphrase from entries for {address || "this host"}, tried locally; otherwise asked.
           {auth.passphrase_ref && (
             <>
               {" "}
@@ -406,11 +404,11 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       {(auth.type === "saved_password" || auth.type === "key_file" || auth.type === "agent") && (
         <div className="provider-block saved-pw">
           <b className="small">
-            {auth.type === "saved_password" ? "Password saved in Cernux" : "Password asked after the key (servers that require key + password)"}
+            {auth.type === "saved_password" ? "Password saved in Cernux" : "Password after the key (key + password servers)"}
           </b>
           {(auth.type === "key_file" || auth.type === "agent") && auth.entry && (
             <p className="small">
-              From {st.providers.find((x) => x.id === auth.entry!.provider_id)?.name ?? "a removed password manager"} (entry saved earlier).{" "}
+              Saved entry from {st.providers.find((x) => x.id === auth.entry!.provider_id)?.name ?? "a removed password manager"}.{" "}
               <button className="link" onClick={() => setAuth({ ...auth, entry: null })}>
                 Forget
               </button>
@@ -418,7 +416,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
           )}
           {hasPw && !newPw ? (
             <p className="small">
-              A password is saved for this connection.{" "}
+              A password is saved.{" "}
               <button
                 className="link"
                 onClick={async () => {
@@ -430,31 +428,30 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
                   }
                 }}
               >
-                Forget it
+                Forget
               </button>
             </p>
           ) : (
             <SecretInput
-              label={auth.type === "saved_password" ? "Password (encrypted in Cernux's data)" : "Password (optional; otherwise asked when needed)"}
+              label={auth.type === "saved_password" ? "Password (encrypted in the vault)" : "Password (optional)"}
               value={newPw}
               onChange={setNewPw}
             />
           )}
           <small className="hint">
-            Anyone with a copy of Cernux's data and your master password could read it; left out of backups made without credentials.
-            After you type a password when connecting, Cernux also offers to save it in your password manager.
+            Anyone with a copy of the vault and your master password can read it. Left out of backups without credentials.
           </small>
         </div>
       )}
       {auth.type === "agent" && (
         <div>
-          <button onClick={loadAgent}>List agent identities</button>
+          <button onClick={loadAgent}>List agent keys</button>
           {identities && (
             <select
               value={auth.fingerprint ?? ""}
               onChange={(e) => setAuth({ type: "agent", fingerprint: e.target.value || null })}
             >
-              <option value="">Ask me when connecting</option>
+              <option value="">Ask when connecting</option>
               {identities.map((i) => (
                 <option key={i.fingerprint} value={i.fingerprint}>
                   {i.comment || i.algorithm} — {i.fingerprint}
@@ -492,7 +489,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
             </div>
           ))}
           {found && found.some((r) => r.state !== "READY") && (
-            <p className="muted small">Unlock or pair managers from Settings → Password managers, then search again.</p>
+            <p className="muted small">Unlock or pair them in Settings › Password managers, then search again.</p>
           )}
         </div>
       )}

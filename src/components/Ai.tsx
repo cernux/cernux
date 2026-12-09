@@ -98,7 +98,7 @@ export function AiTabButtons(props: { status?: AiTabStatus; sessionId: string; o
       </span>
       <button
         className={cls + " ai-stop"}
-        title={`Stop ${who}: refuse what is asked now and press Ctrl+C in what runs`}
+        title={`Stop ${who}: deny pending requests, send Ctrl+C`}
         aria-label={`Stop ${who}`}
         onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => run(e, () => api.aiStop(props.sessionId))}
@@ -107,7 +107,7 @@ export function AiTabButtons(props: { status?: AiTabStatus; sessionId: string; o
       </button>
       <button
         className={cls + " ai-revoke"}
-        title={`Revoke the access of ${who} to this session (asked again next time)`}
+        title={`Revoke access for ${who}`}
         aria-label={`Revoke the access of ${who}`}
         onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => run(e, () => api.aiRevoke(props.sessionId))}
@@ -212,10 +212,10 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
       <div className={"osc-ask ai-bar" + (ready ? "" : " arming")} role="alertdialog" aria-label="An AI assistant asks for access" onMouseDown={keepFocus}>
         <span className="ai-head">
           <b>{ui.ai}</b>
-          {ui.client && <span className="muted"> ({ui.client})</span>} asks to use <b>{ui.title}</b> ({ui.account}) until this session ends.
+          {ui.client && <span className="muted"> ({ui.client})</span>} asks to use <b>{ui.title}</b> ({ui.account}) for this session.
         </span>
         <span className="ai-row">
-          <span className="muted">Commands in its own “{ui.ai}” tab:</span>
+          <span className="muted">Commands in its own tab:</span>
           <BarButton on={access === "approve"} onClick={() => setAccess("approve")}>
             I approve each one
           </BarButton>
@@ -240,11 +240,11 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
             Deny
           </BarButton>
           <BarButton onClick={() => answer(true)}>Allow</BarButton>
-          <BarButton danger onClick={() => answer(false, true)} title={`${ui.ai} will not see this host any more (Edit host to change it)`}>
+          <BarButton danger onClick={() => answer(false, true)} title={`Hide this host from ${ui.ai}; undo in Edit host`}>
             Never for this host
           </BarButton>
         </span>
-        <span className="muted small">Your choice is saved in this host's settings for {ui.ai} (not asked again; Revoke asks again in this session).</span>
+        <span className="muted small">Saved for this host.</span>
         {err && <span className="error small">{err}</span>}
       </div>
     );
@@ -255,7 +255,7 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
         <span className="ai-head">
           <b>{ui.ai}</b> wants its own tab on <b>{ui.account}</b> to become <span className="tab-root ai-root">root</span> with <code>{ui.text}</code>
         </span>
-        <span className="muted small">Cernux types the password, as in “Connect as root”: {ui.ai} never sees it. Its next commands run as root.</span>
+        <span className="muted small">Cernux types the password; {ui.ai} never sees it.</span>
         {ui.reason && (
           <span className="ai-reason">
             <span className="muted">Its reason (not verified):</span> {ui.reason}
@@ -285,12 +285,11 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
       <CommandBox text={ui.text} onSeenAll={() => setSeenAll(true)} />
       {unusual > 0 && (
         <span className="small warn-text">
-          {unusual === 1 ? "1 character" : `${unusual} characters`} outside plain ASCII, highlighted: check them (letters of other alphabets can look
-          identical).
+          {unusual === 1 ? "1 non-ASCII character" : `${unusual} non-ASCII characters`} highlighted: check for look-alike letters.
         </span>
       )}
-      {!seenAll && <span className="small warn-text">Scroll to the end of the command: Run waits until you have seen all of it.</span>}
-      {ui.place === "user_tab" && <span className="muted small">Typed with a mark for your shell history (“: name; …”), then Enter.</span>}
+      {!seenAll && <span className="small warn-text">Scroll to the end to enable {ui.keys ? "Send" : "Run"}.</span>}
+      {ui.place === "user_tab" && <span className="muted small">Prefixed with “: name;” for your shell history, then Enter.</span>}
       {ui.reason && (
         <span className="ai-reason">
           <span className="muted">Its reason (not verified):</span> {ui.reason}
@@ -307,7 +306,7 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
         </BarButton>
         <BarButton
           disabled={!seenAll}
-          title={seenAll ? undefined : "Scroll to the end of the command first"}
+          title={seenAll ? undefined : "Scroll to the end first"}
           onClick={() => seenAll && act(() => api.aiApprove(props.sessionId, ui.id, true))}
         >
           {ui.keys ? "Send" : "Run"}
@@ -323,7 +322,7 @@ const DEFAULT: AiConfig = { access: "ask", tab: "none" };
 /** Host / manual connection settings: one row per registered assistant. */
 export function AiSettingsEditor(props: { clients: AiClientView[]; value: Record<string, AiConfig>; onChange: (v: Record<string, AiConfig>) => void }) {
   if (!props.clients.length) {
-    return <p className="small muted">AI assistants: none registered (Settings › AI assistants).</p>;
+    return <p className="small muted">AI assistants: none registered in Settings.</p>;
   }
   const set = (id: string, c: AiConfig) => {
     const next = { ...props.value };
@@ -334,9 +333,7 @@ export function AiSettingsEditor(props: { clients: AiClientView[]; value: Record
   };
   return (
     <div className="ai-settings">
-      <span className="small">
-        AI assistants <span className="muted">(“Ask me”: you are asked the first time it uses a session, and your answer is saved here)</span>
-      </span>
+      <span className="small">AI assistants</span>
       <table className="small">
         <tbody>
           {props.clients.map((c) => {
@@ -349,10 +346,10 @@ export function AiSettingsEditor(props: { clients: AiClientView[]; value: Record
                 </td>
                 <td>
                   <select aria-label={`What ${c.name} may do`} value={v.access} onChange={(e) => set(c.id, { ...v, access: e.target.value as AiAccess })}>
-                    <option value="ask">Ask me (not decided yet)</option>
+                    <option value="ask">Ask me</option>
                     <option value="approve">Allowed: I approve each command</option>
-                    <option value="free">Allowed: commands run without asking</option>
-                    <option value="forbidden">Forbidden (hidden from it)</option>
+                    <option value="free">Allowed: run without asking</option>
+                    <option value="forbidden">Forbidden: hidden from it</option>
                   </select>
                 </td>
                 <td>
@@ -366,7 +363,7 @@ export function AiSettingsEditor(props: { clients: AiClientView[]; value: Record
                 </td>
                 <td>
                   {v.access !== "forbidden" && (
-                    <label className="check" title="With this host's “Become root” method; the assistant never sees the password. Otherwise it asks, and you approve it each time.">
+                    <label className="check" title="Uses Become root; the assistant never sees the password. Otherwise it asks each time.">
                       <input type="checkbox" aria-label={`${c.name}'s terminal opens as root`} checked={!!v.root} onChange={(e) => set(c.id, { ...v, root: e.target.checked })} />
                       Its tab opens as root
                     </label>

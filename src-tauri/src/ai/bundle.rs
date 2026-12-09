@@ -69,24 +69,24 @@ pub fn setup(c: &AiClient, key: &str) -> Option<Setup> {
                 "claude mcp add --transport stdio --scope user --env {KEY_ENV}={key} {name} -- {} mcp",
                 shell_path(&exe)
             ))),
-            step("Then start a new Claude Code session: it lists the \"cernux\" tools (/mcp shows them).", None),
+            step("Then start a new Claude Code session; /mcp lists the \"cernux\" tools.", None),
         ],
         AiKind::ClaudeDesktop => {
             bundle = true;
             vec![
-                step("Either save the extension below and open it with Claude Desktop (Settings > Extensions), or add this to Claude Desktop's configuration file (Settings > Developer > Edit Config: claude_desktop_config.json, inside its \"mcpServers\" if it already has one), then restart Claude Desktop:", Some(servers)),
+                step("Save the extension below and open it in Claude Desktop, or merge this into claude_desktop_config.json (Settings › Developer › Edit Config) and restart Claude Desktop:", Some(servers)),
             ]
         }
         AiKind::Cursor => vec![step(
-            "Add this to ~/.cursor/mcp.json (inside its \"mcpServers\" if it already has one), then check Cursor's Settings > MCP:",
+            "Merge this into ~/.cursor/mcp.json, then check Cursor's Settings › MCP:",
             Some(servers),
         )],
         AiKind::VsCode => vec![step(
-            "In VS Code, run \"MCP: Open User Configuration\" and add this to mcp.json (inside its \"servers\" if it already has one):",
+            "In VS Code, run \"MCP: Open User Configuration\" and merge this into mcp.json:",
             Some(pretty(json!({"servers": {name: {"type": "stdio", "command": exe, "args": ["mcp"], "env": {KEY_ENV: key}}}}))),
         )],
         AiKind::GeminiCli => vec![step(
-            "Add this to ~/.gemini/settings.json (inside its \"mcpServers\" if it already has one), then restart Gemini CLI (/mcp lists the tools):",
+            "Merge this into ~/.gemini/settings.json, then restart Gemini CLI:",
             Some(servers),
         )],
         AiKind::Codex => {
@@ -129,7 +129,7 @@ pub fn manifest(server_file: &str, key: &str) -> serde_json::Value {
         "display_name": "Cernux",
         "version": env!("CARGO_PKG_VERSION"),
         "description": "Use the SSH sessions open in Cernux: each session authorized by you in Cernux, commands approved there.",
-        "long_description": "Claude reaches only the SSH sessions open in the Cernux app on this computer, after you authorize each one in Cernux. Commands run in a separate terminal tab named after this assistant, approved one by one unless you allow a host to run them freely; reading or typing in your own tab are separate options (typing is always approved). Requires Cernux running and unlocked, with Settings > AI assistants > \"Allow AI assistants to connect\" on. This bundle contains this assistant's key and a copy of the Cernux program: keep it private, and save it again after updating Cernux.",
+        "long_description": "Claude uses the SSH sessions open in Cernux on this computer, as you allow per host in Cernux. Commands run in a separate terminal tab named after this assistant, each approved unless the host allows them freely; reading or typing in your tab are separate options (typing is always approved); becoming root is always approved. Requires Cernux running and unlocked, with Settings › AI assistants › \"Allow AI assistants to connect\" on. This bundle contains this assistant's key and a copy of the Cernux program: keep it private, and save it again after updating Cernux.",
         "author": {"name": "The Cernux authors", "url": "https://github.com/cernux/cernux"},
         "homepage": "https://github.com/cernux/cernux",
         "license": "GPL-3.0-or-later",

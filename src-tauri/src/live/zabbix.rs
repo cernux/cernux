@@ -124,7 +124,7 @@ pub fn valid_token(token: &str) -> bool {
 
 pub async fn fetch(base: &str, token: &str, groups: &[String], trust: &Trust) -> Result<Fetched, LiveError> {
     if !valid_token(token) {
-        return Err(LiveError::Config("The Zabbix API token contains spaces or characters that are not allowed: copy it again from Zabbix (only letters and digits).".into()));
+        return Err(LiveError::Config("The Zabbix API token must contain only letters and digits: copy it again.".into()));
     }
     let mut c = Client { url: endpoint(base), token, header_auth: true, http: net::Client::new(trust.clone()), id: 0 };
     let version = c.call("apiinfo.version", json!([]), false).await?;
