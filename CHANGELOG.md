@@ -84,6 +84,10 @@
   Bitwarden CLI where its connector does (npm's bw.cmd included).
 * A terminal size the server did not get is sent again; a channel the server refuses says why
   (for example its MaxSessions limit).
+* serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659: among them a stack overflow when parsing
+  deeply nested JSON, which Zabbix, Proxmox VE or an assistant's client could send) and p521
+  0.14.1 (RUSTSEC-2026-0662, signing APIs Cernux does not use); serde 1.0.230 and ecdsa 0.17.1
+  (the previous versions were yanked).
 
 ## 0.2.4 — 2026-12-07
 
