@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-10
+
 **Changed** (after trying 0.3.0, which was a local test build)
 * AI assistants: once a host's settings for an assistant are decided, its sessions and new
   conversations use them without asking again (the bar only appears while the host is "Ask me",
