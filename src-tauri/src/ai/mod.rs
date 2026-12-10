@@ -3,8 +3,8 @@
 //! * `cernux mcp` (this same executable, started by an AI assistant such as Claude Code, Cursor
 //!   or Codex) speaks MCP on stdio and forwards tool calls to the running app over a local
 //!   endpoint only this user can open (endpoint.rs): a Unix socket in the private data folder, or
-//!   a named pipe restricted to this Windows user. Nothing listens until "Allow AI assistants to
-//!   connect" is turned on.
+//!   a named pipe restricted to this Windows user. Nothing listens until an assistant is
+//!   registered (and while one is On).
 //! * Each assistant is registered in Cernux (Settings): it gets a name and a random key, given to
 //!   it in its setup (environment variable `CERNUX_AI_KEY`). A connection without the key of an
 //!   enabled registration is refused; the bars and tabs show the registered name, never the name
@@ -420,7 +420,7 @@ impl AiHub {
         self.enabled.load(Ordering::SeqCst)
     }
 
-    /// Start or stop listening (setting "Allow AI assistants to connect").
+    /// Start or stop listening (while an assistant is registered and On, `State::ai_wanted`).
     pub fn apply_settings(&self, enabled: bool) {
         let was = self.enabled.swap(enabled, Ordering::SeqCst);
         if enabled && !was {

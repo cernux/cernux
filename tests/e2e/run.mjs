@@ -111,7 +111,9 @@ const chord = (mods, key) =>
     ],
   });
 const CTRL = "", SHIFT = "", ENTER = "", ESC = "";
-const termText = () => js(`return [...document.querySelectorAll(".xterm-rows")].map(r => r.textContent).join("\\n")`);
+// The lines on screen of every terminal, whatever draws them (WebGL or the DOM renderer).
+const termText = () =>
+  js(`return [...document.querySelectorAll(".term-host")].map(h => h.cernuxLines ? h.cernuxLines().join("\\n") : [...h.querySelectorAll(".xterm-rows")].map(r => r.textContent).join("\\n")).join("\\n")`);
 
 /** Synthetic pointer drag (the app uses pointer events for tabs): from element center to (x, y). */
 const pointerDrag = (el, toX, toY) =>
@@ -350,7 +352,7 @@ try {
       js(`const h=[...document.querySelectorAll(".term-host")].find(x=>x.style.display!=="none");
         const sb=h.querySelector(".xterm-scrollable-element > .scrollbar.vertical"), sl=sb && sb.querySelector(".slider");
         const r=(e)=>{ if(!e) return null; const b=e.getBoundingClientRect(); return [Math.round(b.x),Math.round(b.y),Math.round(b.width),Math.round(b.height)]; };
-        return { host: r(h), bar: r(sb), slider: r(sl), cls: sb && sb.className, opacity: sb && getComputedStyle(sb).opacity, sliderBg: sl && getComputedStyle(sl).backgroundColor, barBg: sb && getComputedStyle(sb).backgroundColor, first: h.querySelector(".xterm-rows > div")?.textContent };`);
+        return { host: r(h), bar: r(sb), slider: r(sl), cls: sb && sb.className, opacity: sb && getComputedStyle(sb).opacity, sliderBg: sl && getComputedStyle(sl).backgroundColor, barBg: sb && getComputedStyle(sb).backgroundColor, first: h.cernuxLines ? h.cernuxLines()[0] : h.querySelector(".xterm-rows > div")?.textContent, renderer: h.dataset.renderer };`);
     const p0 = await probe();
     console.log("     scrollbar:", JSON.stringify(p0));
     // Mouse wheel up over the terminal.
@@ -428,6 +430,57 @@ try {
 
   await step("Recent section lists the connection", async () => {
     await waitFor(() => byText(".sidebar .group", "Recent"), "Recent group");
+  });
+
+  await step("search: user@host:port + Enter connects; ↓ Enter from the search; tab menu: Become root; Enter connects a dropped tab again", async () => {
+    const n = (await find(".tabs .tab")).length;
+    const login = async (how) => {
+      const pw = await waitFor(async () => (await find('.modal input[type="password"]'))[0], `password prompt (${how})`);
+      await type(pw, "alice-pass-123" + ENTER);
+      // Logged in: the dialog is gone and the tab is there (the other terminal already shows "alice@").
+      await waitFor(async () => (await find(".modal")).length === 0 && (await find(".tabs .tab")).length === n + 1, `connected (${how})`);
+      await waitFor(async () => (await termText()).includes("alice@"), `shell (${how})`);
+    };
+    const closeActive = async (how) => {
+      await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
+      await waitFor(async () => (await find(".tabs .tab")).length === n, `tab closed (${how})`);
+    };
+    const search = { [ELEM]: (await find(".sidebar .search"))[0] };
+    await setField(search, "alice@127.0.0.1:2222");
+    await login("quick connect");
+    await waitFor(async () => (await find(".tabs .tab")).length === n + 1, "tab opened by quick connect");
+    assert.equal(await js(`return document.querySelector(".sidebar .search").value`), "", "search cleared");
+    // The server ends the session: Enter in the ended terminal connects again, in the same tab.
+    const sid = await js(`return document.querySelector(".tabs .tab.active")?.dataset.sid`);
+    await click((await find(".xterm-helper-textarea"))[0]).catch(() => {});
+    await keys("exit" + ENTER);
+    await waitFor(async () => (await termText()).includes("Press Enter to connect again"), "ended terminal offers to connect again");
+    await keys(ENTER);
+    await login("connect again");
+    await waitFor(async () => (await js(`return document.querySelector(".tabs .tab.active")?.dataset.sid`)) !== sid, "new session");
+    assert.equal((await find(".tabs .tab")).length, n + 1, "in the same tab");
+    // Tab menu (right click): Become root, the host's way. The password typed at login is not
+    // kept: sudo's prompt is left to the user (the bar says so), who types it in the terminal.
+    await js(`const t=document.querySelector(".tabs .tab.active"); const r=t.getBoundingClientRect(); t.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:r.left+10,clientY:r.top+10}));`);
+    await clickText(".context-menu button", "Become root");
+    await waitFor(async () => (await find(".sudo-bar")).length > 0, "sudo password bar", 20000);
+    // The terminal takes the focus by itself (the menu is gone): type straight away.
+    assert.ok(await js(`return !!document.activeElement?.closest(".term-host")`), "terminal focused for the sudo password");
+    await keys("alice-pass-123" + ENTER);
+    await waitFor(async () => (await find(".tabs .tab.active .tab-root")).length === 1, "root badge after Become root", 20000);
+    await closeActive("become root");
+    // A plain word filters; ↓ goes to the first row, Enter connects it.
+    await js("arguments[0].focus(); arguments[0].select();", search);
+    await type(search[ELEM], "test-srv");
+    await keys("\uE015");
+    assert.ok(await js(`return document.activeElement?.classList.contains("host") && document.activeElement.textContent.includes("test-srv")`), "row focused");
+    await keys(ENTER);
+    await login("keyboard");
+    await closeActive("keyboard");
+    // Esc in the search clears it.
+    await js("arguments[0].focus();", search);
+    await keys("\uE00C");
+    await waitFor(async () => (await js(`return document.querySelector(".sidebar .search").value`)) === "", "search cleared by Esc");
   });
 
   await step("Ctrl+Shift+F searches the terminal (match found and highlighted; the clipboard is left alone)", async () => {
@@ -606,10 +659,10 @@ try {
       // Remove the big list again.
       await openSettings();
       await inDialog("Settings", async () => {
-        await clickText(`${DLG} button`, "Contexts");
-        await click(await waitFor(async () => (await find('button[aria-label="Delete inventory Big list"]'))[0], "delete Big list"));
+        await clickText(`${DLG} .settings-tabs button`, "Lists");
+        await click(await waitFor(async () => (await find('button[aria-label="Delete list Big list"]'))[0], "delete Big list"));
         await clickText(".modal button", "Delete");
-        await waitFor(async () => (await find('button[aria-label="Delete inventory Big list"]')).length === 0, "Big list deleted", 30000);
+        await waitFor(async () => (await find('button[aria-label="Delete list Big list"]')).length === 0, "Big list deleted", 30000);
         // ...and the context the import created, if any.
         await js(`const b=[...document.querySelectorAll(".provider-block")].find(x=>x.querySelector(".ctx-name")?.textContent==="Perf"); b && [...b.querySelectorAll("button")].find(x=>x.textContent.trim()==="Delete").click();`);
         await waitFor(async () => !(await js(`return [...document.querySelectorAll(".ctx-name")].some(x=>x.textContent==="Perf")`)), "Perf context deleted");
@@ -887,7 +940,7 @@ try {
   });
 
   await step("terminal font size setting applies to open terminals", async () => {
-    const size = () => js(`const t=[...document.querySelectorAll(".term-host")].find(x=>x.style.display!=="none"); return t ? getComputedStyle(t.querySelector(".xterm-rows")).fontSize : ""`);
+    const size = () => js(`const t=[...document.querySelectorAll(".term-host")].find(x=>x.style.display!=="none"); return !t ? "" : t.cernuxFont ? t.cernuxFont()[0] : getComputedStyle(t.querySelector(".xterm-rows")).fontSize`);
     const before = await size();
     await openSettings();
     await inDialog("Settings", async () => {
@@ -906,7 +959,7 @@ try {
 
   await step("terminal fonts: each bundled font loads and applies to open terminals", async () => {
     const fam = () =>
-      js(`const t=[...document.querySelectorAll(".term-host")].find(x=>x.style.display!=="none"); return t ? getComputedStyle(t.querySelector(".xterm-rows")).fontFamily.replace(/"/g, "") : ""`);
+      js(`const t=[...document.querySelectorAll(".term-host")].find(x=>x.style.display!=="none"); return !t ? "" : (t.cernuxFont ? t.cernuxFont()[1] : getComputedStyle(t.querySelector(".xterm-rows")).fontFamily).replace(/"/g, "")`);
     // Box drawing, blocks and accents on screen, for the screenshots.
     const screen = await js(`return [...document.querySelectorAll(".term-host")].find(x=>x.style.display!=="none").querySelector(".xterm-screen")`);
     await click(screen[ELEM]);
@@ -941,11 +994,13 @@ try {
   await step("Settings > Backup: export needs master + backup passwords", async () => {
     await openSettings();
     await inDialog("Settings", async () => {
-      await clickText(`${DLG} button`, "Backup");
+      await clickText(`${DLG} .settings-tabs button`, "Security");
       const exportBtn = await waitFor(() => byText(`${DLG} button`, "Export"), "Export button");
       const disabled = () => js("return arguments[0].disabled", { [ELEM]: exportBtn });
       assert.equal(await disabled(), true);
-      const pws = await find(`${DLG} input[type="password"]`);
+      // The Backup section (the master password one comes first in this tab).
+      const pws = await find(`${DLG} .settings-section:last-of-type input[type="password"]`);
+      assert.equal(pws.length, 3, "backup password fields");
       await type(pws[0], MASTER);
       await type(pws[1], "backup password 123");
       await type(pws[2], "backup password 123");
@@ -985,7 +1040,7 @@ try {
     try {
       await openSettings();
       await inDialog("Settings", async () => {
-        await clickText(`${DLG} .settings-tabs button`, "Sources");
+        await clickText(`${DLG} .settings-tabs button`, "Lists");
         await clickText(`${DLG} button`, "+ Proxmox VE");
         await type(await inputByLabel("Server address"), "https://127.0.0.1:18006");
         await type(await inputByLabel("Token ID"), "cernux@pve!e2e");
@@ -1012,7 +1067,7 @@ try {
   await step("rename a context", async () => {
     await openSettings();
     await inDialog("Settings", async () => {
-    await clickText(`${DLG} button`, "Contexts");
+    await clickText(`${DLG} .settings-tabs button`, "Lists");
     await clickText(`${DLG} button`, "New context");
     const first = await waitFor(async () => (await find(".modal-backdrop:last-child input"))[0], "new context dialog");
     await type(first, "Client A" + ENTER);
@@ -1029,7 +1084,7 @@ try {
     await windowGone("Settings");
   });
 
-  await step("rename an inventory by clicking its pill", async () => {
+  await step("rename a list by clicking its pill", async () => {
     await click((await find('.side-actions button[aria-label="Add"]'))[0]);
     await inDialog("New manual connection", async () => {
     await type(await inputByLabel("Name"), "list-srv");
@@ -1046,7 +1101,7 @@ try {
     await waitFor(() => byText(".sidebar .group-head", "List A"), "new list in the sidebar");
     await openSettings();
     await inDialog("Settings", async () => {
-    await clickText(`${DLG} button`, "Contexts");
+    await clickText(`${DLG} .settings-tabs button`, "Lists");
     await clickText(".chip-name", "List A");
     // The name is selected when the editor opens: typing replaces it. (WebDriver's "clear"
     // would also blur the field, which cancels an empty name.)
@@ -1200,7 +1255,7 @@ try {
           theme,
         );
         await sleep(300);
-        for (const tab of ["Password managers", "Contexts", "Sources", "General", "AI assistants", "Known hosts", "Backup", "Security", "About"]) {
+        for (const tab of ["Password managers", "Lists", "General", "AI assistants", "Security", "About"]) {
           await clickText(".settings-tabs button", tab);
           await sleep(250);
           await shot(`theme-${theme}-${tab.split(" ")[0].toLowerCase()}`);
@@ -1332,22 +1387,21 @@ try {
     });
 
   await step("AI assistants (D43): registered in Settings, settings per host, consent and approval bars, wrong key refused", async () => {
-    // 1. Settings > AI assistants: switch on, register one assistant, read its key from the setup.
+    // 1. Settings > AI assistants: register one assistant (Cernux then listens), read its key from the setup.
     let key;
     await openSettings();
     await inDialog("Settings", async () => {
       await clickText(`${DLG} .settings-tabs button`, "AI assistants");
-      await waitFor(() => byText(`${DLG} .hint`, "Off: nothing listens."), "off by default");
-      await click((await waitFor(() => js(`return [...document.querySelectorAll("label.check")].find((l) => l.textContent.includes("Allow AI assistants to connect"))?.querySelector("input")`), "switch"))[ELEM]);
-      await waitFor(() => byText(`${DLG} .hint`, "Listening"), "listening");
+      await waitFor(() => byText(`${DLG} .hint`, "Off: nothing listens"), "off by default");
       await js(
         `Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], "other"); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`,
         (await waitFor(() => js(`return document.querySelector('select[aria-label="Which assistant"]')`), "kind")),
       );
       await type((await find(`${DLG} input[aria-label="Its name in Cernux"]`))[0], "E2E Agent");
       await clickText(`${DLG} button`, "Add");
-      const env = await waitFor(() => byText(`${DLG} .ai-snippet`, "CERNUX_AI_KEY="), "setup with the key");
-      key = (await text(env)).trim().replace(/^CERNUX_AI_KEY=/, "");
+      await waitFor(() => byText(`${DLG} .hint`, "Listening"), "listening once one is registered");
+      const env = await waitFor(() => byText(`${DLG} .ai-snippet`, "CERNUX_AI_KEY"), "setup with the key");
+      key = JSON.parse(await text(env)).mcpServers.cernux.env.CERNUX_AI_KEY;
       assert.match(key, /^[0-9a-f]{64}$/);
       assert.ok(await byText(`${DLG} .ai-clients`, "E2E Agent"), "listed");
       if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/ai-settings.png`]);
@@ -1552,8 +1606,15 @@ try {
       await toggle();
       await waitFor(async () => (await handles()).length === 1 + n, `${n} terminal window(s)`);
       const known = await handles();
-      await clickText(".sidebar .host", "test-srv");
-      await type(await waitFor(async () => (await find('.modal input[type="password"]'))[0], "password prompt"), "alice-pass-123" + ENTER);
+      // The main window is still being narrowed and moved: a click that missed is repeated (a
+      // second click on a connection already starting is ignored by the app).
+      let pw = null;
+      for (let i = 0; i < 3 && !pw; i++) {
+        await clickText(".sidebar .host", "test-srv");
+        pw = await waitFor(async () => (await find('.modal input[type="password"]'))[0], "password prompt", 4000).catch(() => null);
+      }
+      assert.ok(pw, "password prompt");
+      await type(pw, "alice-pass-123" + ENTER);
       const mine = await waitFor(async () => (await handles()).find((h) => !known.includes(h)), "my terminal window");
       const inMine = async (fn) => {
         await wd("POST", s("/window"), { handle: mine });
@@ -1604,9 +1665,8 @@ try {
         await waitFor(() => byText(".modal", "Remove E2E Agent?"), "confirmation");
         await clickText(".modal button", "Remove");
         await waitFor(() => byText(`${DLG} p`, "None yet"), "removed");
-        // Off again for the next steps.
-        await click((await js(`return [...document.querySelectorAll("label.check")].find((l) => l.textContent.includes("Allow AI assistants to connect")).querySelector("input")`))[ELEM]);
-        await waitFor(() => byText(`${DLG} .hint`, "Off: nothing listens."), "off");
+        // None left: nothing listens.
+        await waitFor(() => byText(`${DLG} .hint`, "Off: nothing listens"), "off");
         await escClose();
       });
       await windowGone("Settings");

@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
+import { parseQuickTarget } from "../logic";
 import { AiSettingsEditor } from "./Ai";
 import type { AgentIdentityView, AiConfig, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig, SudoMethod } from "../types";
 import { Field, Modal, StateBadge, SecretInput } from "./ui";
@@ -207,18 +208,20 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
   );
 }
 
-export function ProfileEditor(props: { profile: Profile | null; state: StateView; onClose: () => void; toast: ToastFn }) {
+export function ProfileEditor(props: { profile: Profile | null; state: StateView; onClose: () => void; toast: ToastFn; prefill?: string }) {
   const p = props.profile;
   const st = props.state;
+  // Quick connect: `user@host:port` typed in the main window's search (new connection only).
+  const quick = !p && props.prefill ? parseQuickTarget(props.prefill) : null;
   const [name, setName] = useState(p?.name ?? "");
   const [contextId, setContextId] = useState<string>(p?.context_id ?? "");
   // Sidebar list: "" = Manual connections, "__new" = new list, otherwise an inventory id.
   const [listId, setListId] = useState<string>(p?.list_id && st.inventories.some((i) => i.id === p.list_id) ? p.list_id : "");
   const [newList, setNewList] = useState("");
   const listInv = st.inventories.find((i) => i.id === listId);
-  const [address, setAddress] = useState(p?.address ?? "");
-  const [port, setPort] = useState(String(p?.port ?? st.settings.default_port));
-  const [username, setUsername] = useState(p?.username ?? "");
+  const [address, setAddress] = useState(p?.address ?? quick?.address ?? "");
+  const [port, setPort] = useState(String(p?.port ?? quick?.port ?? st.settings.default_port));
+  const [username, setUsername] = useState(p?.username ?? quick?.username ?? "");
   const [auth, setAuth] = useState<ProfileAuth>(p?.auth ?? { type: "search" });
   const [sudo, setSudo] = useState<SudoConfig>(p?.sudo ?? { enabled: false, source: { type: "same_password" }, method: "sudo_i" });
   const [loginKey, setLoginKey] = useState<LoginKey | null>(p?.login_key ?? null);

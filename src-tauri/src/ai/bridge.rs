@@ -20,7 +20,7 @@ use super::{defs, endpoint};
 
 const MAX_LINE: usize = 1024 * 1024;
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const NOT_RUNNING: &str = "Cernux is not running, or AI assistants are turned off in it. Ask the user to open Cernux, unlock it and turn on Settings › AI assistants > \"Allow AI assistants to connect\".";
+const NOT_RUNNING: &str = "Cernux is not running, or no assistant is On in it. Ask the user to open Cernux, unlock it and check this assistant is On in Settings › AI assistants.";
 /// The assistant's registration key (from its setup instructions in Cernux).
 pub const KEY_ENV: &str = "CERNUX_AI_KEY";
 
@@ -307,11 +307,10 @@ mod tests {
         b.handle(list).await;
         let v = next(&rx).await;
         assert_eq!(v["result"]["isError"], true);
-        assert!(text(&v).contains("Allow AI assistants to connect"), "{v}");
+        assert!(text(&v).contains("is On in Settings › AI assistants"), "{v}");
 
         // On (saved, so it stays on after an unlock): forwarded to the app, as the registered
         // assistant.
-        st.mutate(|s| Ok(s.settings.ai_enabled = true)).await.unwrap();
         st.ai.apply_settings(true);
         tokio::time::sleep(Duration::from_millis(200)).await;
         b.handle(list).await;

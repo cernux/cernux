@@ -88,6 +88,8 @@ pub struct PendingSave {
 }
 
 const SAVE_OFFER_TTL: Duration = Duration::from_secs(300);
+/// Longest the inactivity lock waits for SFTP transfers still running.
+const TRANSFER_GRACE: Duration = Duration::from_secs(8 * 3600);
 
 #[derive(serde::Serialize, Clone)]
 pub struct LockedEvent {
@@ -349,7 +351,7 @@ impl AppState {
             map.insert(p.id.clone(), providers::build(p, u.state.provider_secrets.get(&p.id), &rt));
         }
         *self.providers.write().await = map;
-        let ai = u.state.settings.ai_enabled;
+        let ai = u.state.ai_wanted();
         *self.vault.lock().await = Some(u);
         self.unlocked.store(true, Ordering::SeqCst);
         self.touch();
@@ -449,7 +451,7 @@ impl AppState {
             }
             self.dirty.store(false, Ordering::SeqCst);
             self.auto_lock_minutes.store(u.state.settings.auto_lock_minutes, Ordering::SeqCst);
-            self.ai.apply_settings(u.state.settings.ai_enabled);
+            self.ai.apply_settings(u.state.ai_wanted());
             u.state.providers.iter().map(|p| p.id.clone()).collect()
         };
         // Rebuild every password-manager connector (old ones are locked first).
@@ -555,6 +557,7 @@ impl AppState {
             let tick = Duration::from_secs(10);
             let mut last_wall = SystemTime::now();
             let mut last_mono = Instant::now();
+            let mut last_moved = crate::sftp::bytes_moved();
             loop {
                 tokio::time::sleep(tick).await;
                 let wall = SystemTime::now();
@@ -573,7 +576,12 @@ impl AppState {
                 }
                 let idle = me.last_activity.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
                 let limit = Duration::from_secs(60 * me.auto_lock_minutes.load(Ordering::SeqCst).max(1) as u64);
-                if idle > limit {
+                // SFTP transfers still moving data finish first (it locks once they end); a
+                // stalled one does not count, and none for longer than TRANSFER_GRACE.
+                let moved = crate::sftp::bytes_moved();
+                let transferring = moved != last_moved && me.sftp.transfer_count() > 0;
+                last_moved = moved;
+                if idle > limit && (!transferring || idle > limit + TRANSFER_GRACE) {
                     me.lock("inactivity").await;
                 }
             }

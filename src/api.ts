@@ -158,6 +158,8 @@ export const api = {
     key_path?: string | null;
   }) => invoke<string>("provider_save", { input }),
   providerDelete: (id: string) => invoke<void>("provider_delete", { id }),
+  /** Password managers found on this computer (KeePassXC running, bw/op/passbolt installed). */
+  providersDetect: () => invoke<ProviderKind[]>("providers_detect"),
   providerForgetPairing: (id: string) => invoke<void>("provider_forget_pairing", { id }),
   providerStatus: (id: string) =>
     invoke<{ state: ProviderState; message: string | null; action: ProviderAction | null }>("provider_status", { id }),
@@ -212,6 +214,8 @@ export const api = {
   sessionAck: (sessionId: string, bytes: number) => invoke<void>("session_ack", { sessionId, bytes }),
   sessionResize: (sessionId: string, cols: number, rows: number) => invoke<void>("session_resize", { sessionId, cols, rows }),
   sessionClose: (sessionId: string) => invoke<void>("session_close", { sessionId }),
+  /** "Become root" in an open tab; resolves with what happened when it ends. */
+  sessionBecomeRoot: (sessionId: string) => invoke<string>("session_become_root", { sessionId }),
   sessionList: () => invoke<SessionInfo[]>("session_list"),
 
   /** `background`: the terminal's "#rrggbb" background, shown while the new window loads. */

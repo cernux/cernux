@@ -8,8 +8,8 @@ each assistant may do, you authorize each session the first time an assistant us
 can stop it or take the access back with a click. No assistant ever sees your passwords, connects
 anywhere by itself, or sees a host you forbid it.
 
-It is off until you switch it on: nothing listens before that, and an assistant you have not
-registered is refused.
+It is off until you register an assistant: nothing listens before that (nor while none is On),
+and an assistant you have not registered is refused.
 
 **Tested with:** the automated tests drive the whole path (an assistant's side of the protocol →
 the `cernux mcp` bridge → Cernux → a real OpenSSH server), with two registered assistants, and a
@@ -19,17 +19,17 @@ page).
 
 ## Setting it up
 
-1. **Switch it on.** *Settings › AI assistants › Allow AI assistants to connect.* The line below
-   says whether Cernux is listening (only for your user on this computer).
-2. **Register the assistant.** In the same tab choose which one (Claude Code, Cursor…), give it a
-   name (shown in Cernux's bars and on its terminal's tab, "web01 · Claude Code") and *Add*.
-   Cernux makes a key for it.
-3. **Tell the assistant about Cernux** (once): *Set up…* shows exactly what to do for that
+1. **Register the assistant.** *Settings › AI assistants*: choose which one (Claude Code,
+   Cursor…), give it a name (shown in Cernux's bars and on its terminal's tab, "web01 · Claude
+   Code") and *Add*. Cernux makes a key for it, and listens (only for your user on this computer)
+   while at least one registered assistant is On; the line at the top says so.
+2. **Tell the assistant about Cernux** (once): *Set up…* shows exactly what to do for that
    assistant, with its key, and *Copy* buttons. For example:
-   * **Claude Code:** run, once, in a terminal:
+   * **Claude Code:** run, once, in a terminal (the line starts with a space: most shells then
+     keep it, and the key, out of their history):
 
      ```
-     claude mcp add --transport stdio --scope user --env CERNUX_AI_KEY=<key> cernux -- "/path/to/cernux" mcp
+      claude mcp add --transport stdio --scope user --env CERNUX_AI_KEY=<key> cernux -- "/path/to/cernux" mcp
      ```
    * **Claude Desktop:** *Save the extension (.mcpb)…* and open the file with Claude Desktop
      (*Settings › Extensions*), or add the configuration shown to `claude_desktop_config.json`
@@ -56,7 +56,7 @@ page).
    `CERNUX_AI_KEY` (an environment variable, not an argument: other users cannot see it in the
    process list). They point to this copy of Cernux: set the assistant up again if you move it
    (an AppImage: its current place).
-4. **Choose per host** (optional): *Edit host* (or the manual connection) › *AI assistants* has a
+3. **Choose per host** (optional): *Edit host* (or the manual connection) › *AI assistants* has a
    row per registered assistant:
    * **Ask me** (default): you choose the first time that assistant uses a session of the host.
    * **Allowed: I approve each command.**

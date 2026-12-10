@@ -1,0 +1,306 @@
+//! Manual connections (profiles).
+
+#[allow(unused_imports)]
+use super::*;
+
+#[derive(Deserialize)]
+pub struct ProfileInput {
+    pub(super) id: Option<String>,
+    pub(super) name: String,
+    pub(super) context_id: Option<String>,
+    pub(super) address: String,
+    pub(super) port: u16,
+    pub(super) username: String,
+    pub(super) auth: ProfileAuth,
+    pub(super) sudo: SudoConfig,
+    /// Absent = keep the stored value; null = forget.
+    #[serde(default, deserialize_with = "double_option")]
+    pub(super) login_key: Option<Option<LoginKey>>,
+    /// Sidebar list (inventory id); None = "Manual connections".
+    #[serde(default)]
+    pub(super) list_id: Option<String>,
+    /// Create a new list with this name and put the connection in it.
+    #[serde(default)]
+    pub(super) new_list_name: Option<String>,
+    /// Each AI assistant's settings (D43); absent = keep the stored value.
+    #[serde(default)]
+    pub(super) ai: Option<BTreeMap<String, AiConfig>>,
+}
+
+#[tauri::command]
+pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> AppResult<String> {
+    data_window(&w)?;
+    let forbidden = forbidden_ais(input.ai.as_ref());
+    let name = clean_name(&input.name, "name")?;
+    let address = normalize_address(&input.address)?;
+    let username = input.username.trim().to_string();
+    // The username may come from the password-manager entry.
+    let from_entry = matches!(input.auth, ProfileAuth::Search | ProfileAuth::ProviderRef { .. });
+    if !(username.is_empty() && from_entry) {
+        validate_username(&username)?;
+    }
+    if input.port == 0 {
+        return Err(AppError::invalid("Invalid port."));
+    }
+    let mut input = input;
+    let new_list_name = opt_name(input.new_list_name.take(), "list name")?;
+    let login_key = match input.login_key.take() {
+        Some(k) => Some(clean_login_key(k)?),
+        None => None,
+    };
+    if let ProfileAuth::KeyFile { path, .. } = &mut input.auth {
+        *path = clean_path(path).unwrap_or_default();
+        if path.is_empty() || path.chars().any(|c| c.is_control()) {
+            return Err(AppError::invalid("Select a private key file."));
+        }
+    }
+    let id = st.mutate(|s| {
+        if let Some(c) = &input.context_id {
+            if s.context(c).is_none() {
+                return Err(AppError::NotFound("context".into()));
+            }
+        }
+        let auth_refs = input.auth.provider_refs().into_iter().map(|r| &r.provider_id);
+        for pid in [
+            match &input.auth {
+                ProfileAuth::ProviderRef { provider_id, .. } => Some(provider_id),
+                _ => None,
+            },
+            match &input.sudo.source {
+                SudoSource::ProviderRef { provider_id, .. } => Some(provider_id),
+                _ => None,
+            },
+        ]
+        .into_iter()
+        .flatten()
+        .chain(auth_refs)
+        {
+            if s.provider(pid).is_none() {
+                return Err(AppError::invalid("Unknown password manager."));
+            }
+        }
+        // List: an existing inventory (the connection takes its context) or a new list.
+        let mut context_id = input.context_id.clone();
+        let list_id = if let Some(n) = &new_list_name {
+            let ctx = match &context_id {
+                Some(c) => c.clone(),
+                None => match s.contexts.iter().find(|c| c.name == "Default") {
+                    Some(c) => c.id.clone(),
+                    None => {
+                        let id = new_id();
+                        s.contexts.push(Context { id: id.clone(), name: "Default".into(), allowed_providers: None });
+                        id
+                    }
+                },
+            };
+            let id = match s.inventories.iter().find(|i| i.context_id == ctx && &i.name == n) {
+                Some(i) => i.id.clone(),
+                None => {
+                    let id = new_id();
+                    let now = now_secs();
+                    s.inventories.push(Inventory {
+                        id: id.clone(),
+                        context_id: ctx.clone(),
+                        name: n.clone(),
+                        sources: vec![],
+                        created_at: now,
+                        updated_at: now,
+                        source_files: vec![],
+                        kept: vec![],
+                        live_sources: vec![],
+                    });
+                    id
+                }
+            };
+            context_id = Some(ctx);
+            Some(id)
+        } else if let Some(l) = &input.list_id {
+            let inv = s.inventories.iter().find(|i| &i.id == l).ok_or_else(|| AppError::NotFound("list".into()))?;
+            context_id = Some(inv.context_id.clone());
+            Some(l.clone())
+        } else {
+            None
+        };
+        let p = Profile {
+            list_id,
+            id: input.id.clone().unwrap_or_else(new_id),
+            name,
+            context_id,
+            address,
+            port: input.port,
+            username,
+            auth: input.auth.clone(),
+            sudo: clean_sudo(s, input.sudo.clone())?,
+            login_key: match &login_key {
+                Some(k) => k.clone(),
+                None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).and_then(|x| x.login_key.clone()),
+            },
+            has_saved_password: false,
+            save_offer_declined: input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).is_some_and(|x| x.save_offer_declined),
+            ai: match input.ai.clone() {
+                Some(m) => clean_ai_map(s, m),
+                None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).map(|x| x.ai.clone()).unwrap_or_default(),
+            },
+        };
+        let id = p.id.clone();
+        // A saved password belongs to one server account and to an auth that uses it: another
+        // address/port/user, or an auth that never sends it, forgets it (it would otherwise be
+        // sent to the new server).
+        if let Some(x) = s.profiles.iter().find(|x| x.id == id) {
+            if !p.auth.uses_saved_password() || !x.same_account(&p) {
+                s.profile_secrets.remove(&id);
+            }
+        }
+        match s.profiles.iter_mut().find(|x| x.id == id) {
+            Some(x) => *x = p,
+            None if input.id.is_some() => return Err(AppError::NotFound("connection".into())),
+            None => s.profiles.push(p),
+        }
+        Ok(id)
+    })
+    .await?;
+    st.ai.forbid_on(&st, &format!("p:{id}"), &forbidden);
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn profile_duplicate(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<String> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        let mut p = s.profile(&id)?.clone();
+        p.id = new_id();
+        p.name = format!("{} (copy)", p.name).chars().take(120).collect();
+        let nid = p.id.clone();
+        s.profiles.push(p);
+        Ok(nid)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn profile_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.mutate(|s| {
+        s.profiles.retain(|p| p.id != id);
+        s.profile_secrets.remove(&id);
+        Ok(())
+    })
+    .await
+}
+
+/// Save (or forget, with None) the password of a manual connection in Cernux (D34).
+#[tauri::command]
+pub async fn profile_set_password(w: WebviewWindow, st: S<'_>, id: String, password: Option<String>) -> AppResult<()> {
+    data_window(&w)?;
+    let password = Sensitive::new(password.unwrap_or_default());
+    if password.expose().len() > 4096 {
+        return Err(AppError::invalid("Password too long."));
+    }
+    st.mutate(|s| {
+        let p = s.profile(&id)?;
+        if password.is_empty() {
+            s.profile_secrets.remove(&id);
+        } else if !p.auth.uses_saved_password() {
+            return Err(AppError::invalid("This connection does not use a saved password."));
+        } else {
+            s.profile_secrets.insert(id.clone(), ProfileSecret { password: password.expose().to_string() });
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The user's answer to "save the password you typed?" (D34): in a password manager (an entry
+/// is created and the connection uses it), in Cernux, both, or `never` (not asked again for
+/// this connection). Without any target the typed password is just forgotten.
+#[tauri::command]
+pub async fn password_save(w: WebviewWindow, st: S<'_>, token: String, provider_id: Option<String>, app: bool, never: bool) -> AppResult<()> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let epoch = st.epoch();
+    let Some(offer) = st.take_save(&token) else {
+        return Err(AppError::NotFound("save offer (expired: use the connection's Edit window)".into()));
+    };
+    if never {
+        return st
+            .mutate(|s| {
+                s.profiles.iter_mut().find(|p| p.id == offer.profile_id).ok_or_else(|| AppError::NotFound("connection".into()))?.save_offer_declined = true;
+                Ok(())
+            })
+            .await;
+    }
+    const CHANGED: &str = "The connection was changed meanwhile: save the password from its Edit window.";
+    // Never attach the password to another server account (the connection may have been edited,
+    // or moved to another context, during the offer).
+    let same = move |p: &crate::model::Profile, o: &crate::state::PendingSave| {
+        p.context_id == o.context_id && p.address == o.address && p.port == o.port && (p.username.is_empty() || p.username == o.username)
+    };
+    let mut new_ref: Option<String> = None;
+    if let Some(pid) = &provider_id {
+        let (allowed, unchanged) = st
+            .read(|s| match s.profile(&offer.profile_id) {
+                Ok(p) => (s.allowed_providers(p.context_id.as_deref()).contains(pid), same(p, &offer)),
+                Err(_) => (false, false),
+            })
+            .await?;
+        if !unchanged {
+            return Err(AppError::invalid(CHANGED));
+        }
+        if !allowed {
+            return Err(AppError::invalid("This password manager is not allowed for this connection."));
+        }
+        let p = st.provider(pid).await?;
+        let login = crate::providers::NewLogin {
+            title: &offer.title,
+            address: &offer.address,
+            port: offer.port,
+            username: &offer.username,
+            password: offer.password.as_str(),
+        };
+        match p.save_login(&login).await {
+            Ok(r) => new_ref = Some(r),
+            Err(e) => {
+                st.restore_save(&token, offer, epoch);
+                return Err(AppError::Other(e));
+            }
+        }
+    }
+    st.mutate(move |s| {
+        let id = offer.profile_id.clone();
+        let p = s.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("connection".into()))?;
+        if !same(p, &offer) {
+            return Err(AppError::invalid(CHANGED));
+        }
+        if let (Some(pid), Some(r)) = (&provider_id, &new_ref) {
+            let cref = CredentialRef { provider_id: pid.clone(), credential_ref: r.clone() };
+            match &mut p.auth {
+                ProfileAuth::KeyFile { entry, .. } | ProfileAuth::Agent { entry, .. } => *entry = Some(cref),
+                other => *other = ProfileAuth::ProviderRef { provider_id: pid.clone(), credential_ref: r.clone() },
+            }
+        } else if app && matches!(p.auth, ProfileAuth::AskPassword | ProfileAuth::Search) {
+            p.auth = ProfileAuth::SavedPassword;
+        }
+        if app {
+            s.profile_secrets.insert(id, ProfileSecret { password: offer.password.as_str().to_string() });
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn known_host_remove(w: WebviewWindow, st: S<'_>, scope: String, host: String, port: u16) -> AppResult<()> {
+    data_window(&w)?;
+    st.mutate(|s| {
+        s.known_hosts.retain(|k| !(k.scope == scope && k.host == host && k.port == port));
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn agent_identities(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<connect::AgentIdentityView>> {
+    data_window(&w)?;
+    st.require_unlocked()?;
+    connect::agent_identities().await.map(|v| v.into_iter().map(|(_, v)| v).collect()).map_err(AppError::Other)
+}

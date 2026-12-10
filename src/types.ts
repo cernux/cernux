@@ -373,6 +373,7 @@ export type ConnectEvent =
   | { type: "host_key_unknown"; request_id: string; host: string; port: number; algorithm: string; fingerprint: string }
   | {
       type: "host_key_changed";
+      scope: string;
       host: string;
       port: number;
       algorithm: string;

@@ -56,6 +56,8 @@ type Props = {
   visible: boolean;
   onClosed?: (reason: string) => void;
   onLocked?: () => void;
+  /** The tab can connect again: Enter in the ended terminal (stable callback). */
+  onReconnect?: (sessionId: string) => void;
   /** This window switches tabs with Ctrl+PageUp/PageDown right now (keys not sent to the server). */
   tabKeys?: () => boolean;
   /** Input could not be sent (shown as an error; a note in the terminal otherwise). */
@@ -73,6 +75,7 @@ const same = (a: Props, b: Props) =>
   a.visible === b.visible &&
   a.tabKeys === b.tabKeys &&
   a.onError === b.onError &&
+  a.onReconnect === b.onReconnect &&
   a.aiWaiting?.name === b.aiWaiting?.name &&
   a.aiWaiting?.sessionId === b.aiWaiting?.sessionId;
 
@@ -311,6 +314,10 @@ function TerminalView(props: Props) {
     let sending: Promise<void> | null = null;
     const sendFailed = (e: unknown) => reportError(`Not sent to the server: ${errorMessage(e)}`);
     const send = (d: string) => {
+      if (ended && !disposed && d === "\r" && cbs.current.onReconnect) {
+        cbs.current.onReconnect(sid);
+        return;
+      }
       if (disposed || ended || replaying) return;
       const parts = splitInput(d);
       if (parts.length === 1 && !sending) {
@@ -412,7 +419,7 @@ function TerminalView(props: Props) {
             setAiUi(null);
             // Taken by another window (detached / re-attached): not a disconnect.
             if (ev.reason === MOVED) break;
-            term.write(`\r\n\x1b[2m[${ev.reason}]\x1b[0m\r\n`);
+            term.write(`\r\n\x1b[2m[${ev.reason}]${cbs.current.onReconnect ? " Press Enter to connect again." : ""}\x1b[0m\r\n`);
             cbs.current.onClosed?.(ev.reason);
             break;
           case "locked":
@@ -421,6 +428,10 @@ function TerminalView(props: Props) {
           case "sudo":
             setSudoUi(ev.ui);
             setSudoErr(null);
+            // The password is typed here: take the focus if nothing has it (e.g. the tab menu
+            // that started it is gone); never from a field the user is typing in.
+            if (ev.ui && host.current?.style.display !== "none" && (!document.activeElement || document.activeElement === document.body))
+              term.focus();
             break;
           case "ai":
             setAiUi(ev.ui);

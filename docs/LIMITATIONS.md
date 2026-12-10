@@ -55,8 +55,8 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
 * `bw` keeps its tokens and an encrypted copy of the vault in Cernux's private folder while Cernux
   is unlocked. After a crash they stay there until the next start, when they are deleted.
 * Cernux locks after inactivity, measured by your keys and clicks in its windows. Background work
-  (syncing sources, terminal output, an SFTP transfer) does not keep it unlocked, so a long
-  transfer with nobody at the keyboard is stopped by the inactivity lock.
+  (syncing sources, terminal output) does not keep it unlocked. SFTP transfers that still move data
+  are let finish first, for at most 8 hours (Cernux stays unlocked meanwhile); then it locks.
 * Detecting that the computer went to sleep relies on the system clock (reliable on Linux and
   macOS, best effort on Windows). Cernux does not follow the system's screen lock yet.
 * The installers are **not code-signed yet**: Windows SmartScreen and macOS Gatekeeper warn the

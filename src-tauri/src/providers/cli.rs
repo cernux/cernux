@@ -76,6 +76,15 @@ pub fn executables(names: &[&str], configured: Option<&str>) -> Vec<String> {
     v
 }
 
+/// One of `names` is installed: on the PATH or in the usual folders `executables` looks in.
+/// Looks at files only (nothing is run).
+pub fn installed(names: &[&str]) -> bool {
+    let on_path = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| names.iter().any(|n| d.join(n).is_file())))
+        .unwrap_or(false);
+    on_path || executables(names, None).iter().any(|p| Path::new(p).is_absolute() && Path::new(p).is_file())
+}
+
 /// The configured path must be the tool, not something else picked by mistake.
 pub fn check_cli_path(p: &str, tool: &str) -> Result<(), String> {
     if p.chars().any(|c| c.is_control()) || p.len() > 1024 {

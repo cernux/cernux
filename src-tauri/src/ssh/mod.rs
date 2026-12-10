@@ -474,7 +474,7 @@ pub struct Session {
 
 impl Session {
     fn on_output(&self, data: &[u8], unlocked: bool) {
-        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sh = self.sh();
         Self::receive(&mut sh, data, unlocked);
     }
 
@@ -558,7 +558,7 @@ impl Session {
     /// end of the scrollback at once, in place of what it shows (the output in between is skipped
     /// on screen; it stays in the scrollback).
     pub fn ack(&self, n: u32) {
-        Self::acked(&mut self.shared.lock().unwrap_or_else(|e| e.into_inner()), n);
+        Self::acked(&mut self.sh(), n);
     }
 
     fn acked(sh: &mut Shared, n: u32) {
@@ -574,32 +574,32 @@ impl Session {
 
     /// Start holding user input back for a sudo flow (see `Shared::sudo_input`).
     pub fn sudo_input_start(&self) {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo_input = Some(SudoInput::default());
+        self.sh().sudo_input = Some(SudoInput::default());
     }
 
     /// End of the sudo flow; returns whether the user cancelled with Ctrl+C / Ctrl+D meanwhile.
     pub fn sudo_input_end(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo_input.take().is_some_and(|g| g.aborted)
+        self.sh().sudo_input.take().is_some_and(|g| g.aborted)
     }
 
     /// The user cancelled the sudo flow (Ctrl+C / Ctrl+D) while it was waiting.
     pub fn sudo_aborted(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo_input.is_some_and(|g| g.aborted)
+        self.sh().sudo_input.is_some_and(|g| g.aborted)
     }
 
     /// The last line of the retained (hidden) output still shows `marker`: the sudo prompt is
     /// still waiting for an answer (not cancelled, timed out or replaced by a shell prompt).
     pub fn prompt_pending(&self, marker: &[u8]) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).prompt_pending(marker)
+        self.sh().prompt_pending(marker)
     }
 
     /// Decide what to do with user input (sudo flow gate).
     pub fn filter_input(&self, data: &[u8]) -> InputGate {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).filter_input(data)
+        self.sh().filter_input(data)
     }
 
     fn mark_closed(&self, reason: String) {
-        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sh = self.sh();
         if let Some(held) = sh.hold.take() {
             Self::display(&mut sh, &held, true);
         }
@@ -616,7 +616,7 @@ impl Session {
 
     /// Start retaining output (not displayed, not in scrollback).
     pub fn start_hold(&self) {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).hold = Some(Vec::new());
+        self.sh().hold = Some(Vec::new());
     }
 
     /// Stop retaining output. With `cut`, the exchange from the line where our command was
@@ -624,7 +624,7 @@ impl Session {
     /// replaced by `prefix` (see `cut_exchange`); otherwise all the retained output is shown
     /// unchanged.
     pub fn release_hold(&self, cut: Option<&[u8]>, prefix: &[u8], unlocked: bool) {
-        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sh = self.sh();
         let Some(held) = sh.hold.take() else { return };
         let shown = match cut {
             Some(tag) => cut_exchange(&held, tag, prefix),
@@ -635,7 +635,7 @@ impl Session {
 
     /// Stop retaining output and show `f(retained)` instead.
     pub fn release_hold_map(&self, f: impl FnOnce(Vec<u8>) -> Vec<u8>, unlocked: bool) {
-        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sh = self.sh();
         let Some(held) = sh.hold.take() else { return };
         let shown = f(held);
         Self::display(&mut sh, &shown, unlocked);
@@ -643,19 +643,19 @@ impl Session {
 
     /// The output held back contains `needle` (no copy of it).
     pub fn held_contains(&self, needle: &[u8]) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).hold.as_deref().is_some_and(|h| memchr::memmem::find(h, needle).is_some())
+        self.sh().hold.as_deref().is_some_and(|h| memchr::memmem::find(h, needle).is_some())
     }
 
     /// A root shell started by "Become root" runs (without cloning the summary).
     pub fn elevated(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.elevated
+        self.sh().summary.elevated
     }
 
     /// What an AI assistant's command follower needs, read at once: output from `from` (at most
     /// `max` bytes, see `output_since`), the time since the last output and the last line.
     pub fn snapshot(&self, from: u64, max: usize) -> Snapshot {
         let (bytes, start, end, quiet, tail) = {
-            let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let sh = self.sh();
             let (bytes, start, end) = sh.output_since(from, max);
             (bytes, start, end, sh.last_output.elapsed(), copy_from(&sh.scrollback, sh.scrollback.len().saturating_sub(4096)))
         };
@@ -664,49 +664,49 @@ impl Session {
 
     /// Position after the last byte added to the scrollback.
     pub fn total(&self) -> u64 {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).total
+        self.sh().total
     }
 
     /// Output added to the scrollback from position `from` (at most the last `max` bytes), the
     /// position it starts at, and the end position. Older output may have left the scrollback:
     /// the returned start is then later than `from`.
     pub fn output_since(&self, from: u64, max: usize) -> (Vec<u8>, u64, u64) {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).output_since(from, max)
+        self.sh().output_since(from, max)
     }
 
     /// Time since the last output.
     pub fn quiet_for(&self) -> std::time::Duration {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).last_output.elapsed()
+        self.sh().last_output.elapsed()
     }
 
     /// A full-screen program (alternate screen) is shown.
     pub fn alt_screen(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).alt_screen
+        self.sh().alt_screen
     }
 
     /// A "Become root" flow is running (output hidden or keys held back).
     pub fn sudo_busy(&self) -> bool {
-        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let sh = self.sh();
         sh.hold.is_some() || sh.sudo_input.is_some()
     }
 
     /// Hold the user's keys back while an AI assistant types (Ctrl+C goes through and ends it).
     pub fn set_input_hold(&self, on: bool) {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).input_hold = on;
+        self.sh().input_hold = on;
     }
 
     pub fn input_held(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).input_hold
+        self.sh().input_hold
     }
 
     /// The user typed on the command line since the last Enter / Ctrl+C / Ctrl+U.
     pub fn line_dirty(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).line_dirty
+        self.sh().line_dirty
     }
 
     /// Show, change or remove an AI assistant's bar (sent to the attached view).
     pub fn set_ai_ui(&self, ui: Option<crate::ai::AiUi>) {
-        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sh = self.sh();
         if sh.ai_ui == ui {
             return;
         }
@@ -717,7 +717,7 @@ impl Session {
     }
 
     pub fn ai_ui(&self) -> Option<crate::ai::AiUi> {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).ai_ui.clone()
+        self.sh().ai_ui.clone()
     }
 
     /// Wait until the shell is ready: no output for `quiet` and an unfinished last line (its
@@ -725,7 +725,7 @@ impl Session {
     pub async fn wait_prompt(&self, quiet: std::time::Duration, max: std::time::Duration) {
         let start = std::time::Instant::now();
         loop {
-            let last = self.shared.lock().unwrap_or_else(|e| e.into_inner()).last_output;
+            let last = self.sh().last_output;
             if (last.elapsed() >= quiet && self.last_line().is_some()) || start.elapsed() >= max {
                 return;
             }
@@ -734,16 +734,16 @@ impl Session {
     }
 
     pub fn set_sudo_summary(&self, text: String) {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.sudo = Some(text);
+        self.sh().summary.sudo = Some(text);
     }
 
     pub fn set_elevated(&self) {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.elevated = true;
+        self.sh().summary.elevated = true;
     }
 
     /// Output is being retained (elevation exchange hidden).
     pub fn holding(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).hold.is_some()
+        self.sh().hold.is_some()
     }
 
     /// The retained output went quiet for `quiet`: what it shows (None while output flows).
@@ -751,7 +751,7 @@ impl Session {
     /// the whole line; the echo itself may be broken by line wraps); without markers (tmux,
     /// screen), once the echo shows the end of our command.
     pub fn held_settled(&self, quiet: std::time::Duration, tag: &str) -> Option<sudo::Settled> {
-        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let sh = self.sh();
         let held = sh.hold.as_ref()?;
         if sh.last_output.elapsed() < quiet {
             return None;
@@ -762,7 +762,7 @@ impl Session {
 
     /// Like `held_settled`, for displayed output that arrived after `since`.
     pub fn visible_settled(&self, quiet: std::time::Duration, since: std::time::Instant, tag: &str) -> Option<sudo::Settled> {
-        let last = self.shared.lock().unwrap_or_else(|e| e.into_inner()).last_output;
+        let last = self.sh().last_output;
         if last <= since || last.elapsed() < quiet {
             return None;
         }
@@ -771,19 +771,19 @@ impl Session {
 
     /// The user whose password sudo's one-time prompt asks for (`%p`), from the retained output.
     pub fn held_prompt_user(&self, marker: &[u8]) -> Option<String> {
-        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let sh = self.sh();
         sudo::prompt_user(sh.hold.as_deref()?, marker)
     }
 
     /// The start marker of the running elevation arrived (see `SudoWatch::start_seen`).
     pub fn sudo_start_seen(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo.as_ref().is_some_and(|w| w.start_seen)
+        self.sh().sudo.as_ref().is_some_and(|w| w.start_seen)
     }
 
     /// The one-time sudo prompt of the running elevation is the last line shown in the terminal
     /// (the user may answer it, e.g. with Ctrl+Shift+P).
     pub fn sudo_prompt_shown(&self) -> bool {
-        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let sh = self.sh();
         let Some(marker) = sh.sudo.as_ref().and_then(|w| w.prompt_marker.as_deref()) else { return false };
         if sh.hold.is_some() {
             return false;
@@ -795,7 +795,7 @@ impl Session {
 
     /// Show, change or remove the "Become root" bar (sent to the attached view).
     pub fn set_sudo_ui(&self, ui: Option<SudoUi>) {
-        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sh = self.sh();
         if sh.sudo_ui == ui {
             return;
         }
@@ -806,20 +806,20 @@ impl Session {
     }
 
     pub fn sudo_ui(&self) -> Option<SudoUi> {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo_ui.clone()
+        self.sh().sudo_ui.clone()
     }
 
     pub fn set_sudo_typed(&self, t: Option<TypedEntry>) {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo_typed = t;
+        self.sh().sudo_typed = t;
     }
 
     pub fn take_sudo_typed(&self) -> Option<TypedEntry> {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo_typed.take()
+        self.sh().sudo_typed.take()
     }
 
     /// Why the elevation command ended (last line of the retained output before the marker).
     pub fn held_failure_reason(&self, start_marker: &[u8], end_marker: &[u8], tag: &str) -> Option<String> {
-        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let sh = self.sh();
         sudo::failure_reason(sh.hold.as_deref()?, start_marker, end_marker, tag)
     }
 
@@ -830,7 +830,7 @@ impl Session {
 
     /// Last bytes of the terminal output (for the password-prompt safety check).
     pub fn tail(&self, n: usize) -> Vec<u8> {
-        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let sh = self.sh();
         copy_from(&sh.scrollback, sh.scrollback.len().saturating_sub(n))
     }
 
@@ -849,17 +849,22 @@ impl Session {
             .map_err(|e| AppError::Other(format!("Could not open a channel on this connection: {}", channel_error(&e))))
     }
 
+    /// The session's shared state (a panic while it was held does not make it unusable).
+    fn sh(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn summary(&self) -> ConnSummary {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.clone()
+        self.sh().summary.clone()
     }
 
     /// "Become root" still follows this terminal (also while the user answers sudo's prompt).
     pub fn sudo_watching(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo.is_some()
+        self.sh().sudo.is_some()
     }
 
     pub fn set_sudo_watch(&self, w: Option<SudoWatch>) {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).sudo = w;
+        self.sh().sudo = w;
     }
 
     pub async fn send(&self, data: &[u8]) -> AppResult<()> {
@@ -874,11 +879,11 @@ impl Session {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).closed.is_some()
+        self.sh().closed.is_some()
     }
 
     fn info(&self) -> SessionInfo {
-        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let sh = self.sh();
         SessionInfo {
             id: self.id.clone(),
             title: self.title.clone(),
@@ -1024,7 +1029,7 @@ impl SessionManager {
     /// ordering with live output is preserved.
     pub fn attach(&self, id: &str, ch: Channel<TermEvent>, window: String) -> AppResult<()> {
         let s = self.get(id)?;
-        let mut sh = s.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sh = s.sh();
         if let Some((old, _)) = sh.attached.take() {
             let _ = old.send(TermEvent::Closed { reason: "Moved to another window.".into() });
         }
@@ -1055,7 +1060,7 @@ impl SessionManager {
 
     pub fn detach_window(&self, window: &str) {
         for s in self.map().values() {
-            let mut sh = s.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sh = s.sh();
             if sh.attached.as_ref().is_some_and(|(_, w)| w == window) {
                 sh.attached = None;
                 sh.unacked = 0;
@@ -1083,19 +1088,19 @@ impl SessionManager {
         }
     }
 
-    pub async fn close(&self, id: &str) -> AppResult<()> {
-        // Its AI assistants' terminals end with the connection.
+    /// Close a session; its AI assistants' terminals end with the connection. Returns their ids.
+    pub async fn close(&self, id: &str) -> AppResult<Vec<String>> {
         let children: Vec<String> = self.children_of(id).iter().map(|c| c.id.clone()).collect();
         let s = self.map().remove(id);
         if let Some(s) = s {
             s.disconnect().await;
         }
-        for c in children {
-            if let Some(c) = self.map().remove(&c) {
+        for c in &children {
+            if let Some(c) = self.map().remove(c) {
                 c.mark_closed("Connection closed.".into());
             }
         }
-        Ok(())
+        Ok(children)
     }
 
     /// On lock: detach every view (no output reaches any window while locked) and
@@ -1111,7 +1116,7 @@ impl SessionManager {
     pub fn detach_views(&self) -> Vec<Arc<Session>> {
         let all: Vec<Arc<Session>> = self.map().values().cloned().collect();
         for s in &all {
-            let mut sh = s.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sh = s.sh();
             if let Some((ch, _)) = sh.attached.take() {
                 let _ = ch.send(TermEvent::Locked);
             }

@@ -64,9 +64,11 @@ pub fn setup(c: &AiClient, key: &str) -> Option<Setup> {
     let servers = pretty(json!({"mcpServers": {name: server}}));
     let mut bundle = false;
     let steps = match c.kind {
+        // The leading space keeps the line (and its key) out of the history of most shells
+        // (bash with ignorespace/ignoreboth, zsh with histignorespace).
         AiKind::ClaudeCode => vec![
-            step("Run this once in a terminal (for every project of this user):", Some(format!(
-                "claude mcp add --transport stdio --scope user --env {KEY_ENV}={key} {name} -- {} mcp",
+            step("Run this once in a terminal (for every project of this user); it starts with a space, which keeps the key out of most shells' history:", Some(format!(
+                " claude mcp add --transport stdio --scope user --env {KEY_ENV}={key} {name} -- {} mcp",
                 shell_path(&exe)
             ))),
             step("Then start a new Claude Code session; /mcp lists the \"cernux\" tools.", None),
@@ -96,13 +98,10 @@ pub fn setup(c: &AiClient, key: &str) -> Option<Setup> {
                 Some(format!("[mcp_servers.{name}]\ncommand = {}\nargs = [\"mcp\"]\nenv = {{ {KEY_ENV} = {} }}", q(&exe), q(key))),
             )]
         }
-        AiKind::Other => vec![
-            step("Add Cernux as a local (stdio) MCP server: run this program with the argument \"mcp\" and this environment variable.", None),
-            step("Program:", Some(exe.clone())),
-            step("Argument:", Some("mcp".into())),
-            step("Environment variable:", Some(format!("{KEY_ENV}={key}"))),
-            step("In the common JSON format:", Some(servers)),
-        ],
+        AiKind::Other => vec![step(
+            &format!("Add Cernux as a local (stdio) MCP server: this program, with the argument \"mcp\" and its key in the environment variable {KEY_ENV}. In the common JSON format:"),
+            Some(servers),
+        )],
     };
     Some(Setup { exe, steps, bundle })
 }
@@ -129,7 +128,7 @@ pub fn manifest(server_file: &str, key: &str) -> serde_json::Value {
         "display_name": "Cernux",
         "version": env!("CARGO_PKG_VERSION"),
         "description": "Use the SSH sessions open in Cernux: each session authorized by you in Cernux, commands approved there.",
-        "long_description": "Claude uses the SSH sessions open in Cernux on this computer, as you allow per host in Cernux. Commands run in a separate terminal tab named after this assistant, each approved unless the host allows them freely; reading or typing in your tab are separate options (typing is always approved); becoming root is always approved. Requires Cernux running and unlocked, with Settings › AI assistants › \"Allow AI assistants to connect\" on. This bundle contains this assistant's key and a copy of the Cernux program: keep it private, and save it again after updating Cernux.",
+        "long_description": "Claude uses the SSH sessions open in Cernux on this computer, as you allow per host in Cernux. Commands run in a separate terminal tab named after this assistant, each approved unless the host allows them freely; reading or typing in your tab are separate options (typing is always approved); becoming root is always approved. Requires Cernux running and unlocked, with this assistant On in Settings › AI assistants. This bundle contains this assistant's key and a copy of the Cernux program: keep it private, and save it again after updating Cernux.",
         "author": {"name": "The Cernux authors", "url": "https://github.com/cernux/cernux"},
         "homepage": "https://github.com/cernux/cernux",
         "license": "GPL-3.0-or-later",
@@ -277,8 +276,8 @@ mod tests {
         let c = |kind| AiClient { id: "a".into(), name: "x".into(), kind, enabled: true };
         let code = |kind| setup(&c(kind), &key).unwrap().steps.iter().filter_map(|s| s.code.clone()).collect::<Vec<_>>().join("\n");
         let cc = code(AiKind::ClaudeCode);
-        assert!(cc.starts_with(&format!("claude mcp add --transport stdio --scope user --env CERNUX_AI_KEY={key} cernux -- ")) && cc.ends_with(" mcp"), "{cc}");
-        for kind in [AiKind::ClaudeDesktop, AiKind::Cursor, AiKind::GeminiCli] {
+        assert!(cc.starts_with(&format!(" claude mcp add --transport stdio --scope user --env CERNUX_AI_KEY={key} cernux -- ")) && cc.ends_with(" mcp"), "{cc}");
+        for kind in [AiKind::ClaudeDesktop, AiKind::Cursor, AiKind::GeminiCli, AiKind::Other] {
             let j: serde_json::Value = serde_json::from_str(&code(kind)).unwrap();
             assert_eq!(j["mcpServers"]["cernux"]["args"][0], "mcp");
             assert_eq!(j["mcpServers"]["cernux"]["env"]["CERNUX_AI_KEY"], key);
@@ -287,7 +286,6 @@ mod tests {
         assert_eq!(j["servers"]["cernux"]["type"], "stdio");
         let t = code(AiKind::Codex);
         assert!(t.starts_with("[mcp_servers.cernux]\ncommand = \"") && t.contains(&format!("env = {{ CERNUX_AI_KEY = \"{key}\" }}")), "{t}");
-        assert!(code(AiKind::Other).contains(&format!("CERNUX_AI_KEY={key}")));
         assert!(setup(&c(AiKind::ClaudeDesktop), &key).unwrap().bundle);
     }
 }

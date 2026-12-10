@@ -1,0 +1,224 @@
+//! IPC commands (spec §9: strict allowlist, parameter validation, lock checks).
+//!
+//! * No generic shell/file/JS execution command exists.
+//! * Every command except vault bootstrap requires the unlocked state.
+//! * Only the main window and the app's dialog windows (`dlg-*`: Settings, Import, editors;
+//!   local UI only) may manage data; detached terminal windows (label `term-*`) may only use
+//!   terminal commands for the session they display, SFTP windows only their SFTP session.
+//! * Responses never contain secrets: provider auth material is reduced to booleans.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tauri::ipc::{Channel, InvokeBody, Request};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+
+use crate::discovery::{self, Special};
+use crate::error::{AppError, AppResult};
+use crate::model::*;
+use crate::providers::{AuthInput, Candidate, ProviderAction, ProviderState};
+use crate::secret::Sensitive;
+use crate::ssh::connect::{self, ConnectEvent, ConnectRequest, ConnectResponse, Ctx};
+use crate::ssh::{SessionInfo, TermEvent};
+use crate::state::AppState;
+
+type S<'a> = State<'a, Arc<AppState>>;
+
+const MAIN: &str = "main";
+/// Label prefix of the app's dialog windows.
+pub(crate) const DLG: &str = "dlg-";
+
+fn main_only(w: &WebviewWindow) -> AppResult<()> {
+    if w.label() == MAIN {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// Windows that manage app data: the main window and the app's own dialog windows (label
+/// `dlg-*`: Settings, Import, editors). Those show local UI only, never remote content, unlike
+/// terminal and SFTP windows, which stay restricted to their own session.
+fn data_window(w: &WebviewWindow) -> AppResult<()> {
+    if w.label() == MAIN || w.label().starts_with(DLG) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// Main window, or the detached window that owns this session.
+fn session_window_ok(st: &AppState, w: &WebviewWindow, session_id: &str) -> AppResult<()> {
+    if w.label() == MAIN {
+        return Ok(());
+    }
+    let map = st.detached.lock().unwrap_or_else(|e| e.into_inner());
+    if map.get(w.label()).is_some_and(|s| s == session_id) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+fn clean_name(s: &str, what: &str) -> AppResult<String> {
+    let t = s.trim();
+    if t.is_empty() || t.chars().count() > 120 || t.chars().any(|c| c.is_control()) {
+        return Err(AppError::invalid(format!("Invalid {what}.")));
+    }
+    Ok(t.to_string())
+}
+
+fn opt_name(s: Option<String>, what: &str) -> AppResult<Option<String>> {
+    match s.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()) {
+        Some(x) => clean_name(&x, what).map(Some),
+        None => Ok(None),
+    }
+}
+
+// One file per group of commands; they share the helpers above.
+mod unlock;
+mod view;
+mod contexts;
+mod live;
+mod hosts;
+mod search;
+mod managers;
+mod profiles;
+mod sessions;
+mod windows;
+mod separate;
+mod dialogs;
+mod send_password;
+mod assistants;
+mod files;
+
+pub use unlock::*;
+pub use view::*;
+pub use contexts::*;
+pub use live::*;
+pub use hosts::*;
+pub use search::*;
+pub use managers::*;
+pub use profiles::*;
+pub use sessions::*;
+pub use windows::*;
+pub use separate::*;
+pub use dialogs::*;
+pub use send_password::*;
+pub use assistants::*;
+pub use files::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn import_by_path_then_sync_adds_new_and_flags_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let app = AppState::new(d.path().join("data"));
+        app.create("source sync test master pw".into()).await.unwrap();
+        let file = d.path().join("hosts.ini");
+        std::fs::write(&file, "web1 10.20.0.1\nweb2 10.20.0.2\n").unwrap();
+        let meta = ImportMeta {
+            file_name: String::new(),
+            inventory_id: None,
+            context_id: None,
+            new_context_name: None,
+            inventory_name: None,
+            replace: false,
+        };
+        let path = file.to_string_lossy().to_string();
+        let limit = 1024 * 1024;
+        let r = crate::sources::read_file(&path, limit).unwrap();
+        let ex = crate::sources::extract_bytes("hosts.ini", &r.bytes).unwrap();
+        let rep = apply_import(&app, meta, "hosts.ini".into(), ex, Some((path.clone(), r.mtime, r.size))).await.unwrap();
+        assert_eq!(rep.added, 2);
+        let (inv, src) = app.read(|s| (s.inventories[0].id.clone(), s.inventories[0].source_files[0].id.clone())).await.unwrap();
+        // File changes: 10.20.0.2 removed, 10.20.0.3 added.
+        std::fs::write(&file, "web1 10.20.0.1\nweb3 10.20.0.3\n").unwrap();
+        let sync = crate::sources::sync_source(&app, &inv, &src).await.unwrap();
+        assert_eq!((sync.added, sync.missing, sync.ip_count), (1, 1, 2));
+        let missing: Vec<String> = app.read(|s| s.hosts.iter().filter(|h| h.missing).map(|h| h.address.clone()).collect()).await.unwrap();
+        assert_eq!(missing, vec!["10.20.0.2".to_string()], "removed host is flagged, not deleted");
+        // File deleted: error recorded, hosts untouched.
+        std::fs::remove_file(&file).unwrap();
+        let sync = crate::sources::sync_source(&app, &inv, &src).await.unwrap();
+        assert_eq!(sync.error.as_deref(), Some("file not found"));
+        assert_eq!(app.read(|s| s.hosts.len()).await.unwrap(), 3);
+    }
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(percent_decode("%7B%22a%22%3A1%7D").unwrap(), "{\"a\":1}");
+        assert_eq!(percent_decode("caf%C3%A9").unwrap(), "café");
+        assert!(percent_decode("%zz").is_none());
+    }
+
+    #[test]
+    fn detach_hosts_removes_orphans_only() {
+        let mut s = crate::model::State::new_default();
+        let mk = |id: &str, invs: &[&str]| Host {
+            id: id.into(),
+            context_id: "c".into(),
+            address: format!("10.0.0.{}", id.len()),
+            port: 22,
+            hostname: None,
+            label: None,
+            username: None,
+            inventory_ids: invs.iter().map(|x| x.to_string()).collect(),
+            associations: vec![],
+            preferred_reference: None,
+            sudo: SudoConfig::default(),
+            login_key: None,
+            entry_title: None,
+            missing: false,
+            ai: Default::default(),
+        };
+        s.hosts.push(mk("a", &["i1"]));
+        s.hosts.push(mk("bb", &["i1", "i2"]));
+        detach_hosts(&mut s, "i1", None);
+        assert_eq!(s.hosts.len(), 1);
+        assert_eq!(s.hosts[0].inventory_ids, vec!["i2".to_string()]);
+    }
+
+    #[test]
+    fn tokens_of_deleted_live_sources_are_pruned() {
+        let mut s = crate::model::State::new_default();
+        let spec = LiveSourceSpec {
+            id: None,
+            inventory_id: None,
+            context_id: None,
+            new_context_name: None,
+            list_name: None,
+            kind: LiveSourceKind::Zabbix,
+            name: "Zabbix".into(),
+            url: "https://zbx.example.test".into(),
+            token_id: None,
+            filter: vec![],
+            ca_cert_path: None,
+            cert_sha256: None,
+            sync_minutes: 30,
+        };
+        let live = live_from_spec(&spec, None);
+        let id = live.id.clone();
+        s.inventories.push(Inventory {
+            id: "i".into(),
+            context_id: "c".into(),
+            name: "inv".into(),
+            sources: vec![],
+            created_at: 0,
+            updated_at: 0,
+            source_files: vec![],
+            kept: vec![],
+            live_sources: vec![live],
+        });
+        s.source_secrets.insert(id.clone(), Sensitive::new("t".into()));
+        s.source_secrets.insert("left-behind".into(), Sensitive::new("old".into()));
+        prune_source_secrets(&mut s);
+        assert_eq!(s.source_secrets.keys().collect::<Vec<_>>(), vec![&id], "only the token of a source that still exists");
+        s.inventories.clear();
+        prune_source_secrets(&mut s);
+        assert!(s.source_secrets.is_empty());
+    }
+}

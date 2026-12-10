@@ -1,0 +1,357 @@
+//! SFTP.
+
+#[allow(unused_imports)]
+use super::*;
+
+pub(super) fn sftp_window_ok(st: &AppState, w: &WebviewWindow, sftp_id: &str) -> AppResult<()> {
+    if w.label() == MAIN {
+        return Ok(());
+    }
+    let map = st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner());
+    if map.get(w.label()).is_some_and(|s| s == sftp_id) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+pub(super) fn open_sftp_window(app: &AppHandle, st: &AppState, sftp_id: &str, title: &str) -> AppResult<()> {
+    let label = format!("sftp-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).insert(label.clone(), sftp_id.to_string());
+    let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
+    // Where this host's SFTP window was last time (else the last SFTP window).
+    let subject = st.sftp.get(sftp_id).map(|c| c.subject.clone()).unwrap_or_default();
+    let mut keys = vec!["sftp".to_string()];
+    if !subject.is_empty() && subject.len() <= 80 {
+        keys.insert(0, format!("sftp:{subject}"));
+    }
+    let mut b = tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(format!("SFTP - {title}"))
+        .inner_size(1100.0, 680.0)
+        .min_inner_size(640.0, 360.0);
+    if let Some(g) = st.winstate.get(&keys) {
+        b = crate::winstate::apply_to_builder(app, b, &g, 28.0 * st.winstate.open_with_key(&keys[0]).min(8) as f64);
+    }
+    st.winstate.register(&label, keys);
+    b.build()
+        .map_err(|_| {
+            st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+            AppError::Other("Could not open the SFTP window.".into())
+        })
+        .and_then(|win| {
+            if st.is_unlocked() {
+                crate::brand::decorate(app, &win);
+                Ok(())
+            } else {
+                let _ = win.destroy();
+                Err(AppError::Locked)
+            }
+        })
+}
+
+/// SFTP on an open terminal session's connection (no new authentication).
+#[tauri::command]
+pub async fn sftp_from_session(app: AppHandle, w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<()> {
+    // The main window, or the detached terminal window of that session (its SFTP button).
+    st.require_unlocked()?;
+    session_window_ok(&st, &w, &session_id)?;
+    let epoch = st.epoch();
+    let s = st.sessions.get(&session_id)?;
+    let ch = s.open_channel().await?;
+    let c = st.sftp.register(s.title.clone(), s.meta.subject.clone(), ch, None).await?;
+    if !st.is_unlocked() || st.epoch() != epoch {
+        // Locked while opening: do not leave an SFTP session behind.
+        st.sftp.close(&c.id).await;
+        return Err(AppError::Locked);
+    }
+    open_sftp_window(&app, &st, &c.id, &c.title)
+}
+
+/// Window for an SFTP connection opened by the connection flow (purpose "sftp").
+#[tauri::command]
+pub async fn sftp_open_window(app: AppHandle, w: WebviewWindow, st: S<'_>, sftp_id: String) -> AppResult<()> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let c = st.sftp.get(&sftp_id)?;
+    open_sftp_window(&app, &st, &c.id, &c.title)
+}
+
+#[derive(Serialize)]
+pub struct SftpWindowInfo {
+    pub(super) sftp_id: String,
+    pub(super) title: String,
+    pub(super) remote_home: String,
+    pub(super) local_home: String,
+    /// Folders shown last time for this host (None: start at home).
+    pub(super) remote_start: Option<String>,
+    pub(super) local_start: Option<String>,
+    /// Recent folders for this host, most recent first.
+    pub(super) recent_remote: Vec<String>,
+    pub(super) recent_local: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn sftp_window_info(w: WebviewWindow, st: S<'_>) -> AppResult<SftpWindowInfo> {
+    st.require_unlocked()?;
+    let id = st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).get(w.label()).cloned().ok_or(AppError::Forbidden)?;
+    let c = st.sftp.get(&id)?;
+    let saved = if c.subject.is_empty() { None } else { st.read(|s| s.sftp_paths.get(&c.subject).cloned()).await? };
+    let saved = saved.unwrap_or_default();
+    Ok(SftpWindowInfo {
+        sftp_id: id,
+        title: c.title.clone(),
+        remote_home: c.home.clone(),
+        local_home: crate::sftp::local_home(),
+        remote_start: saved.remote,
+        local_start: saved.local,
+        recent_remote: saved.recent_remote,
+        recent_local: saved.recent_local,
+    })
+}
+
+pub(super) fn clean_sftp_path(p: Option<String>) -> AppResult<Option<String>> {
+    match p {
+        Some(p) if p.len() > 4096 || p.chars().any(|c| c.is_control()) => Err(AppError::invalid("Invalid path.")),
+        Some(p) if p.is_empty() => Ok(None),
+        other => Ok(other),
+    }
+}
+
+/// The SFTP window shows new folders: remember them for this host (encrypted vault). Only the
+/// window of that SFTP session; folders of hosts that no longer exist are dropped.
+#[tauri::command]
+pub async fn sftp_save_paths(w: WebviewWindow, st: S<'_>, sftp_id: String, local: Option<String>, remote: Option<String>) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let (local, remote) = (clean_sftp_path(local)?, clean_sftp_path(remote)?);
+    let subject = st.sftp.get(&sftp_id)?.subject.clone();
+    if subject.is_empty() {
+        return Ok(());
+    }
+    st.mutate_quiet(move |s| {
+        let exists = |k: &str| match k.strip_prefix("p:") {
+            Some(p) => s.profiles.iter().any(|x| x.id == p),
+            None => s.hosts.iter().any(|h| h.id == k),
+        };
+        if !exists(&subject) {
+            return Ok(());
+        }
+        let keep: Vec<String> = s.sftp_paths.keys().filter(|k| exists(k)).cloned().collect();
+        s.sftp_paths.retain(|k, _| keep.contains(k));
+        let e = s.sftp_paths.entry(subject).or_default();
+        if local.is_some() {
+            e.local = local;
+        }
+        if remote.is_some() {
+            e.remote = remote;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Add a folder to (or remove it from) this host's recent folders of one side ("local" or
+/// "remote"), for the SFTP window of that session only. Returns the updated list.
+#[tauri::command]
+pub async fn sftp_recent(w: WebviewWindow, st: S<'_>, sftp_id: String, side: String, path: String, remove: bool) -> AppResult<Vec<String>> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let Some(path) = clean_sftp_path(Some(path))? else { return Err(AppError::invalid("Invalid path.")) };
+    if side != "local" && side != "remote" {
+        return Err(AppError::invalid("Invalid side."));
+    }
+    let subject = st.sftp.get(&sftp_id)?.subject.clone();
+    if subject.is_empty() {
+        return Ok(vec![]);
+    }
+    st.mutate_quiet(move |s| {
+        let known = match subject.strip_prefix("p:") {
+            Some(p) => s.profiles.iter().any(|x| x.id == p),
+            None => s.hosts.iter().any(|h| h.id == subject),
+        };
+        if !known {
+            return Ok(vec![]);
+        }
+        let e = s.sftp_paths.entry(subject).or_default();
+        let list = if side == "local" { &mut e.recent_local } else { &mut e.recent_remote };
+        list.retain(|p| p != &path);
+        if !remove {
+            list.insert(0, path);
+            list.truncate(crate::model::MAX_SFTP_RECENT);
+        }
+        Ok(list.clone())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sftp_list_remote(w: WebviewWindow, st: S<'_>, sftp_id: String, path: String) -> AppResult<crate::sftp::Listing> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    crate::sftp::list_remote(&*st.sftp.get(&sftp_id)?, &path).await
+}
+
+/// Local folder listing: only for SFTP windows (the main window never needs it).
+#[tauri::command]
+pub async fn sftp_list_local(w: WebviewWindow, st: S<'_>, path: String) -> AppResult<crate::sftp::Listing> {
+    st.require_unlocked()?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    crate::sftp::list_local(&path)
+}
+
+#[tauri::command]
+pub async fn sftp_mkdir(w: WebviewWindow, st: S<'_>, sftp_id: String, dir: String, name: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    if !crate::sftp::safe_name(&name) {
+        return Err(AppError::invalid("Invalid folder name."));
+    }
+    let c = st.sftp.get(&sftp_id)?;
+    let p = crate::sftp::remote_join(&dir, &name);
+    c.sftp.create_dir(p.as_str()).await.map_err(|e| AppError::Other(format!("{p}: {e}")))
+}
+
+#[tauri::command]
+pub async fn sftp_rename(w: WebviewWindow, st: S<'_>, sftp_id: String, dir: String, from: String, to: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    if !crate::sftp::safe_name(&from) || !crate::sftp::safe_name(&to) {
+        return Err(AppError::invalid("Invalid name."));
+    }
+    let c = st.sftp.get(&sftp_id)?;
+    let (a, b) = (crate::sftp::remote_join(&dir, &from), crate::sftp::remote_join(&dir, &to));
+    c.sftp.rename(a.as_str(), b.as_str()).await.map_err(|e| AppError::Other(format!("{a}: {e}")))
+}
+
+#[tauri::command]
+pub async fn sftp_remove(w: WebviewWindow, st: S<'_>, sftp_id: String, dir: String, names: Vec<String>) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let c = st.sftp.get(&sftp_id)?;
+    for n in names.iter().filter(|n| crate::sftp::safe_name(n)) {
+        crate::sftp::remove_remote(&c, &crate::sftp::remote_join(&dir, n)).await?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sftp_upload(
+    w: WebviewWindow,
+    st: S<'_>,
+    sftp_id: String,
+    locals: Vec<String>,
+    remote_dir: String,
+    overwrite: bool,
+    transfer_id: String,
+    on_event: Channel<crate::sftp::TransferEvent>,
+) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let c = st.sftp.get(&sftp_id)?;
+    let cancel = st.sftp.start_transfer(&sftp_id, &transfer_id)?;
+    let r = crate::sftp::upload(&c, locals, &remote_dir, overwrite, &on_event, &cancel).await;
+    st.sftp.end_transfer(&transfer_id);
+    r
+}
+
+#[tauri::command]
+pub async fn sftp_download(
+    w: WebviewWindow,
+    st: S<'_>,
+    sftp_id: String,
+    remote_dir: String,
+    names: Vec<String>,
+    local_dir: String,
+    overwrite: bool,
+    transfer_id: String,
+    on_event: Channel<crate::sftp::TransferEvent>,
+) -> AppResult<()> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    let c = st.sftp.get(&sftp_id)?;
+    let remotes = names.iter().filter(|n| crate::sftp::safe_name(n)).map(|n| crate::sftp::remote_join(&remote_dir, n)).collect();
+    let cancel = st.sftp.start_transfer(&sftp_id, &transfer_id)?;
+    let r = crate::sftp::download(&c, remotes, &local_dir, overwrite, &on_event, &cancel).await;
+    st.sftp.end_transfer(&transfer_id);
+    r
+}
+
+/// Delete files of a local folder from the SFTP window (only SFTP windows): Delete = to the
+/// Recycle Bin / Trash, Shift+Delete = permanently. The window asks first.
+#[tauri::command]
+pub async fn sftp_delete_local(w: WebviewWindow, st: S<'_>, dir: String, names: Vec<String>, permanent: bool) -> AppResult<()> {
+    st.require_unlocked()?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    crate::sftp::delete_local(&dir, &names, permanent).await
+}
+
+/// New folder in a local folder from the SFTP window (only SFTP windows).
+#[tauri::command]
+pub async fn sftp_mkdir_local(w: WebviewWindow, st: S<'_>, dir: String, name: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    if !crate::sftp::safe_local_name(&name) {
+        return Err(AppError::invalid("Invalid folder name."));
+    }
+    let base = std::path::PathBuf::from(crate::model::clean_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
+    let p = base.join(&name);
+    std::fs::create_dir(&p).map_err(|e| AppError::Other(format!("{}: {e}", p.display())))
+}
+
+/// Rename a file/folder of a local folder from the SFTP window (only SFTP windows). Never
+/// replaces an existing item.
+#[tauri::command]
+pub async fn sftp_rename_local(w: WebviewWindow, st: S<'_>, dir: String, from: String, to: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    if !crate::sftp::safe_name(&from) || !crate::sftp::safe_local_name(&to) {
+        return Err(AppError::invalid("Invalid name."));
+    }
+    let base = std::path::PathBuf::from(crate::model::clean_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
+    let (a, b) = (base.join(&from), base.join(&to));
+    // Never replaces another item (also not between a check and the rename); a case-only rename
+    // of the same file is allowed.
+    match crate::sftp::rename_no_replace(&a, &b) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(AppError::invalid(format!("{to} already exists."))),
+        Err(e) => Err(AppError::Other(format!("{}: {e}", a.display()))),
+    }
+}
+
+/// Stop a running transfer of this SFTP window (the file being copied is deleted).
+#[tauri::command]
+pub async fn sftp_cancel(w: WebviewWindow, st: S<'_>, sftp_id: String, transfer_id: String) -> AppResult<bool> {
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    Ok(st.sftp.cancel_transfer(&sftp_id, &transfer_id))
+}
+
+/// Window destroyed (user closed a detached window): give the session back to main.
+pub fn on_window_destroyed(app: &AppHandle, label: &str) {
+    let st = app.state::<Arc<AppState>>();
+    if label.starts_with(DLG) {
+        st.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+        return;
+    }
+    // SFTP window closed: close its SFTP session (and dedicated connection).
+    let sftp_id = st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+    if let Some(id) = sftp_id {
+        let st2 = st.inner().clone();
+        tauri::async_runtime::spawn(async move { st2.sftp.close(&id).await });
+        return;
+    }
+    st.sessions.detach_window(label);
+    let sid = st.detached.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+    if let Some(sid) = sid {
+        if st.is_unlocked() {
+            let _ = app.emit_to(MAIN, "session-reattach", ReattachEvent { session_id: sid, x: None });
+        }
+    }
+}

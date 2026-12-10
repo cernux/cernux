@@ -155,6 +155,12 @@ pub fn url_variants(address: &str, port: u16) -> Vec<String> {
     v
 }
 
+/// KeePassXC (browser integration on) seems to run for this user: one of its usual socket or
+/// pipe paths exists. Nothing is opened.
+pub fn running() -> bool {
+    endpoints(ProviderKind::Keepassxc, &None).iter().any(|p| std::path::Path::new(p).exists())
+}
+
 /// Candidate socket/pipe locations, most specific first.
 fn endpoints(flavor: ProviderKind, override_path: &Option<String>) -> Vec<String> {
     if let Some(p) = override_path.as_ref().filter(|p| !p.trim().is_empty()) {

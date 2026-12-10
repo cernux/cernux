@@ -46,6 +46,50 @@ export function hostBadge(h: Host, connected: boolean): HostBadge {
   return "never";
 }
 
+export interface QuickTarget {
+  username: string;
+  address: string;
+  /** null: the default port. */
+  port: number | null;
+}
+
+/**
+ * `[ssh://][user@]host[:port]` typed in the sidebar search (quick connect), or null. IPv6 with a
+ * port in brackets (`[fe80::1]:2222`). A plain word (no dot, colon, user or port) is a search.
+ */
+export function parseQuickTarget(text: string): QuickTarget | null {
+  let s = text.trim();
+  if (!s || /\s/.test(s)) return null;
+  s = s.replace(/^ssh:\/\//i, "").replace(/\/$/, "");
+  let username = "";
+  const at = s.lastIndexOf("@");
+  if (at >= 0) {
+    username = s.slice(0, at);
+    s = s.slice(at + 1);
+    // As the backend accepts it (validate_username).
+    // eslint-disable-next-line no-control-regex
+    if (!username || username.length > 128 || username.startsWith("-") || /[\x00-\x1f\x7f]/.test(username)) return null;
+  }
+  let address = s;
+  let port: number | null = null;
+  const v6 = /^\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?$/.exec(s);
+  if (v6) {
+    address = v6[1];
+    port = v6[2] ? Number(v6[2]) : null;
+  } else if ((s.match(/:/g) ?? []).length === 1) {
+    const [a, p] = s.split(":");
+    if (!/^\d{1,5}$/.test(p)) return null;
+    address = a;
+    port = Number(p);
+  } else if (s.includes(":") && !/^[0-9A-Fa-f:.]+$/.test(s)) return null;
+  if (port !== null && (port < 1 || port > 65535)) return null;
+  const isV6 = address.includes(":");
+  if (isV6 ? !/^[0-9A-Fa-f:.]{2,45}$/.test(address) : !/^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\.?$/.test(address))
+    return null;
+  if (!username && port === null && !isV6 && !address.includes(".")) return null;
+  return { username, address: address.replace(/\.$/, ""), port };
+}
+
 /** Filter hosts by IP, hostname, label, username or inventory name (case-insensitive). */
 export function filterHosts(hosts: Host[], inventories: Inventory[], q: string): Host[] {
   const s = q.trim().toLowerCase();

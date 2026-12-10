@@ -120,7 +120,8 @@ pub struct AgentIdentityView {
 pub enum ConnectEvent {
     Stage { stage: String },
     HostKeyUnknown { request_id: String, host: String, port: u16, algorithm: String, fingerprint: String },
-    HostKeyChanged { host: String, port: u16, algorithm: String, expected_fingerprint: String, presented_fingerprint: String },
+    /// `scope`: where the saved key belongs (to replace it, D30).
+    HostKeyChanged { scope: String, host: String, port: u16, algorithm: String, expected_fingerprint: String, presented_fingerprint: String },
     InputRequired { request_id: String, kind: InputKind, label: String },
     KeyboardInteractive { request_id: String, name: String, instructions: String, prompts: Vec<KiPrompt>, can_use_credential: bool },
     ChooseAgentIdentity { request_id: String, identities: Vec<AgentIdentityView> },
@@ -497,151 +498,14 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     ctx.alive().map_err(fail)?;
 
     // ---- 1. TCP + key exchange + host key verification
-    ctx.emit(ConnectEvent::Stage { stage: "connecting".into() });
-    let stream = tokio::time::timeout(TCP_TIMEOUT, tokio::net::TcpStream::connect((plan.address.as_str(), plan.port)))
-        .await
-        .map_err(|_| ("Connection timed out.".to_string(), None))?
-        .map_err(|e| (format!("Could not connect: {}", e.kind()), None))?;
-    let _ = stream.set_nodelay(true);
-    let config = Arc::new(client::Config {
-        keepalive_interval: (plan.keepalive > 0).then(|| Duration::from_secs(plan.keepalive as u64)),
-        keepalive_max: 3,
-        inactivity_timeout: None,
-        preferred: host_key_preference(plan.known.as_ref()),
-        ..Default::default()
-    });
-    let outcome = Arc::new(std::sync::Mutex::new(HostKeyOutcome::Pending));
-    let handler = ClientHandler {
-        ctx: ctx.clone(),
-        scope: plan.scope.clone(),
-        host: plan.address.clone(),
-        port: plan.port,
-        known: plan.known.clone(),
-        outcome: outcome.clone(),
-    };
-    let conn = client::connect_stream(config, stream, handler).await;
-    let hk = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let mut handle = match (conn, hk) {
-        (_, HostKeyOutcome::Changed { algorithm, expected, presented }) => {
-            ctx.emit(ConnectEvent::HostKeyChanged {
-                host: plan.address.clone(),
-                port: plan.port,
-                algorithm,
-                expected_fingerprint: expected,
-                presented_fingerprint: presented,
-            });
-            return Err((
-                "HOST KEY CHANGED: nothing was sent. Verify the new key, then remove the old one in Settings › Known hosts."
-                    .into(),
-                None,
-            ));
-        }
-        (_, HostKeyOutcome::Rejected) => return Err(("Host key not trusted. Connection aborted.".into(), None)),
-        (Ok(h), HostKeyOutcome::Trusted | HostKeyOutcome::Accepted(_)) => h,
-        (Err(e), _) => return Err((format!("SSH handshake failed: {e}"), None)),
-        (Ok(_), HostKeyOutcome::Pending) => return Err(("Host key was not verified.".into(), None)),
-    };
-    let accepted = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let host_key_desc = match (&accepted, &plan.known) {
-        (HostKeyOutcome::Accepted(k), _) => format!("{} {} (confirmed by you now)", k.algorithm, k.fingerprint),
-        (_, Some(k)) => format!("{} {} (trusted since {})", k.algorithm, k.fingerprint, fmt_date(k.added_at)),
-        _ => "verified".into(),
-    };
-    if let HostKeyOutcome::Accepted(k) = accepted {
-        app.mutate(|s| {
-            // Another connection to the same new host may have saved a key meanwhile: a
-            // different one is a conflict (never silently replaced as a "first connection").
-            match s.known_host(&k.scope, &k.host, k.port) {
-                Some(x) if x.fingerprint == k.fingerprint => {}
-                Some(_) => {
-                    return Err(AppError::invalid(
-                        "Another key was saved for this server meanwhile: connect again and compare.",
-                    ))
-                }
-                None => s.known_hosts.push(k),
-            }
-            Ok(())
-        })
-        .await
-        .map_err(fail)?;
-    }
+    let (mut handle, host_key_desc) = open_verified(ctx, &plan).await?;
     ctx.alive().map_err(fail)?;
 
     // ---- 2. Obtain the credential now (never cached between connections)
-    let mut username = plan.username.clone();
-    let mut password: Option<Zeroizing<String>> = None;
-    // For the connection summary (display only).
-    let mut cred_from: Option<String> = None;
     let query = HostQuery { address: plan.address.clone(), port: plan.port };
-    let with_entry = match &plan.credential {
-        CredentialChoice::KeyFile { entry: Some(e), .. } | CredentialChoice::Agent { entry: Some(e), .. } => Some(e.clone()),
-        _ => None,
-    };
-    if let Some(e) = &with_entry {
-        // Entry chosen together with the key: username + sudo password (not required).
-        if let Ok(p) = app.provider(&e.provider_id).await {
-            if let Ok(r) = p.resolve(&e.credential_ref, &query).await {
-                if username.is_none() {
-                    username = r.username.clone();
-                }
-                let pname = provider_name(&app, &e.provider_id).await;
-                cred_from = Some(match &r.title {
-                    Some(t) => format!("{pname} entry \u{201c}{t}\u{201d}"),
-                    None => format!("{pname} entry"),
-                });
-                password = Some(r.password);
-            }
-        }
-    }
+    let Credential { username, mut password, cred_from } = obtain_credential(ctx, &plan, &query).await?;
     // The user typed the password in this connection (it may then be offered for saving).
     let mut typed = false;
-    if matches!(plan.credential, CredentialChoice::SavedPassword) {
-        if let Some(pw) = &plan.saved_password {
-            password = Some(pw.clone());
-            cred_from = Some("Cernux (saved password)".into());
-        }
-    }
-    if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
-        ctx.emit(ConnectEvent::Stage { stage: "fetching_credential".into() });
-        let p = app.provider(provider_id).await.map_err(|e| (e.to_string(), Some("unavailable".into())))?;
-        let resolved = p.resolve(credential_ref, &query).await;
-        // Saved in both places and the manager cannot answer now: use the copy saved in Cernux.
-        let resolved = match (resolved, &plan.saved_password) {
-            (Err(ResolveError::Unavailable { .. }), Some(pw)) => {
-                password = Some(pw.clone());
-                let pname = provider_name(&app, provider_id).await;
-                cred_from = Some(format!("Cernux (saved password; {pname} not available)"));
-                None
-            }
-            (r, _) => Some(r),
-        };
-        if let Some(resolved) = resolved {
-        match resolved {
-            Ok(r) => {
-                if username.is_none() {
-                    username = r.username.clone();
-                }
-                let pname = provider_name(&app, provider_id).await;
-                cred_from = Some(match &r.title {
-                    Some(t) => format!("{pname} entry \u{201c}{t}\u{201d}"),
-                    None => format!("{pname} entry"),
-                });
-                password = Some(r.password);
-            }
-            Err(e) => {
-                let st = match e {
-                    ResolveError::Gone => Some(AssociationStatus::Stale),
-                    ResolveError::NotMatching => Some(AssociationStatus::NotMatching),
-                    _ => None,
-                };
-                if let Some(st) = st {
-                    mark_association(&app, &plan.host_id, provider_id, credential_ref, st).await;
-                }
-                return Err(resolve_error(e));
-            }
-        }
-        }
-    }
     let username = match username {
         Some(u) => u,
         None => {
@@ -945,6 +809,167 @@ const MAX_BCRYPT_ROUNDS: u32 = 10_000;
 
 /// `decode_key` on the blocking pool (bcrypt/PBKDF2 take up to seconds per attempt and must not
 /// stall the async workers). The copies are wiped.
+/// Phase 1 of a connection: TCP, key exchange and the server's key checked (a key you confirm
+/// now is saved). Returns the connection and how its key was verified (for the summary).
+async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<ClientHandler>, String), Fail> {
+    let app = ctx.app.clone();
+    ctx.emit(ConnectEvent::Stage { stage: "connecting".into() });
+    let stream = tokio::time::timeout(TCP_TIMEOUT, tokio::net::TcpStream::connect((plan.address.as_str(), plan.port)))
+        .await
+        .map_err(|_| ("Connection timed out.".to_string(), None))?
+        .map_err(|e| (format!("Could not connect: {}", e.kind()), None))?;
+    let _ = stream.set_nodelay(true);
+    let config = Arc::new(client::Config {
+        keepalive_interval: (plan.keepalive > 0).then(|| Duration::from_secs(plan.keepalive as u64)),
+        keepalive_max: 3,
+        inactivity_timeout: None,
+        preferred: host_key_preference(plan.known.as_ref()),
+        ..Default::default()
+    });
+    let outcome = Arc::new(std::sync::Mutex::new(HostKeyOutcome::Pending));
+    let handler = ClientHandler {
+        ctx: ctx.clone(),
+        scope: plan.scope.clone(),
+        host: plan.address.clone(),
+        port: plan.port,
+        known: plan.known.clone(),
+        outcome: outcome.clone(),
+    };
+    let conn = client::connect_stream(config, stream, handler).await;
+    let hk = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let handle = match (conn, hk) {
+        (_, HostKeyOutcome::Changed { algorithm, expected, presented }) => {
+            ctx.emit(ConnectEvent::HostKeyChanged {
+                scope: plan.scope.clone(),
+                host: plan.address.clone(),
+                port: plan.port,
+                algorithm,
+                expected_fingerprint: expected,
+                presented_fingerprint: presented,
+            });
+            return Err((
+                "HOST KEY CHANGED: nothing was sent. Verify the new key before replacing the saved one."
+                    .into(),
+                None,
+            ));
+        }
+        (_, HostKeyOutcome::Rejected) => return Err(("Host key not trusted. Connection aborted.".into(), None)),
+        (Ok(h), HostKeyOutcome::Trusted | HostKeyOutcome::Accepted(_)) => h,
+        (Err(e), _) => return Err((format!("SSH handshake failed: {e}"), None)),
+        (Ok(_), HostKeyOutcome::Pending) => return Err(("Host key was not verified.".into(), None)),
+    };
+    let accepted = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let host_key_desc = match (&accepted, &plan.known) {
+        (HostKeyOutcome::Accepted(k), _) => format!("{} {} (confirmed by you now)", k.algorithm, k.fingerprint),
+        (_, Some(k)) => format!("{} {} (trusted since {})", k.algorithm, k.fingerprint, fmt_date(k.added_at)),
+        _ => "verified".into(),
+    };
+    if let HostKeyOutcome::Accepted(k) = accepted {
+        app.mutate(|s| {
+            // Another connection to the same new host may have saved a key meanwhile: a
+            // different one is a conflict (never silently replaced as a "first connection").
+            match s.known_host(&k.scope, &k.host, k.port) {
+                Some(x) if x.fingerprint == k.fingerprint => {}
+                Some(_) => {
+                    return Err(AppError::invalid(
+                        "Another key was saved for this server meanwhile: connect again and compare.",
+                    ))
+                }
+                None => s.known_hosts.push(k),
+            }
+            Ok(())
+        })
+        .await
+        .map_err(fail)?;
+    }
+    Ok((handle, host_key_desc))
+}
+
+/// What phase 2 found (never cached between connections).
+struct Credential {
+    username: Option<String>,
+    password: Option<Zeroizing<String>>,
+    /// Where the password comes from, for the connection summary (display only).
+    cred_from: Option<String>,
+}
+
+/// Phase 2 of a connection: the password (and user name) from the chosen entry, or the one saved
+/// in Cernux; nothing is asked here.
+async fn obtain_credential(ctx: &Arc<Ctx>, plan: &Plan, query: &HostQuery) -> Result<Credential, Fail> {
+    let app = ctx.app.clone();
+    let mut username = plan.username.clone();
+    let mut password: Option<Zeroizing<String>> = None;
+    // For the connection summary (display only).
+    let mut cred_from: Option<String> = None;
+    let with_entry = match &plan.credential {
+        CredentialChoice::KeyFile { entry: Some(e), .. } | CredentialChoice::Agent { entry: Some(e), .. } => Some(e.clone()),
+        _ => None,
+    };
+    if let Some(e) = &with_entry {
+        // Entry chosen together with the key: username + sudo password (not required).
+        if let Ok(p) = app.provider(&e.provider_id).await {
+            if let Ok(r) = p.resolve(&e.credential_ref, query).await {
+                if username.is_none() {
+                    username = r.username.clone();
+                }
+                let pname = provider_name(&app, &e.provider_id).await;
+                cred_from = Some(match &r.title {
+                    Some(t) => format!("{pname} entry \u{201c}{t}\u{201d}"),
+                    None => format!("{pname} entry"),
+                });
+                password = Some(r.password);
+            }
+        }
+    }
+    if matches!(plan.credential, CredentialChoice::SavedPassword) {
+        if let Some(pw) = &plan.saved_password {
+            password = Some(pw.clone());
+            cred_from = Some("Cernux (saved password)".into());
+        }
+    }
+    if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
+        ctx.emit(ConnectEvent::Stage { stage: "fetching_credential".into() });
+        let p = app.provider(provider_id).await.map_err(|e| (e.to_string(), Some("unavailable".into())))?;
+        let resolved = p.resolve(credential_ref, query).await;
+        // Saved in both places and the manager cannot answer now: use the copy saved in Cernux.
+        let resolved = match (resolved, &plan.saved_password) {
+            (Err(ResolveError::Unavailable { .. }), Some(pw)) => {
+                password = Some(pw.clone());
+                let pname = provider_name(&app, provider_id).await;
+                cred_from = Some(format!("Cernux (saved password; {pname} not available)"));
+                None
+            }
+            (r, _) => Some(r),
+        };
+        match resolved {
+            None => {}
+            Some(Ok(r)) => {
+                if username.is_none() {
+                    username = r.username.clone();
+                }
+                let pname = provider_name(&app, provider_id).await;
+                cred_from = Some(match &r.title {
+                    Some(t) => format!("{pname} entry \u{201c}{t}\u{201d}"),
+                    None => format!("{pname} entry"),
+                });
+                password = Some(r.password);
+            }
+            Some(Err(e)) => {
+                let st = match e {
+                    ResolveError::Gone => Some(AssociationStatus::Stale),
+                    ResolveError::NotMatching => Some(AssociationStatus::NotMatching),
+                    _ => None,
+                };
+                if let Some(st) = st {
+                    mark_association(&app, &plan.host_id, provider_id, credential_ref, st).await;
+                }
+                return Err(resolve_error(e));
+            }
+        }
+    }
+    Ok(Credential { username, password, cred_from })
+}
+
 async fn decode_key_blocking(content: &str, pass: &str) -> Result<russh::keys::PrivateKey, KeyDecodeError> {
     let (c, p) = (Zeroizing::new(content.to_string()), Zeroizing::new(pass.to_string()));
     tokio::task::spawn_blocking(move || decode_key(&c, &p))

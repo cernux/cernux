@@ -425,3 +425,12 @@ export function setTermFontSize(n: number) {
   write("ui.termFont", String(v));
   window.dispatchEvent(new Event("ui-term-font"));
 }
+
+/** The "First steps" list was hidden by the user. */
+export function getFirstRunHidden(): boolean {
+  return read("ui.firstRunHidden") === "on";
+}
+
+export function setFirstRunHidden(on: boolean) {
+  write("ui.firstRunHidden", on ? "on" : "off");
+}

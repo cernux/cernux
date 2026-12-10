@@ -1,4 +1,5 @@
 import {
+  parseQuickTarget,
   autoPick,
   clipboardPreview,
   compareAddress,
@@ -277,3 +278,20 @@ describe("nameFilter", () => {
     expect(names.filter(bad.match)).toEqual(names);
   });
 });
+
+describe("parseQuickTarget (quick connect from the search)", () => {
+  it("reads user, address and port", () => {
+    expect(parseQuickTarget("root@10.0.0.5")).toEqual({ username: "root", address: "10.0.0.5", port: null });
+    expect(parseQuickTarget(" ssh://deploy@web01.example.com:2222 ")).toEqual({ username: "deploy", address: "web01.example.com", port: 2222 });
+    expect(parseQuickTarget("10.0.0.5:22")).toEqual({ username: "", address: "10.0.0.5", port: 22 });
+    expect(parseQuickTarget("[fe80::1]:2200")).toEqual({ username: "", address: "fe80::1", port: 2200 });
+    expect(parseQuickTarget("admin@fe80::1")).toEqual({ username: "admin", address: "fe80::1", port: null });
+    expect(parseQuickTarget("me@corp.local@jump.example")).toEqual({ username: "me@corp.local", address: "jump.example", port: null });
+    expect(parseQuickTarget("pi@raspberrypi")).toEqual({ username: "pi", address: "raspberrypi", port: null });
+  });
+  it("leaves searches alone", () => {
+    for (const q of ["web", "prod db", "", "-x@host.a", "host:99999", "host:ab", "a@", "@host.a", "bad_host.example", "x;y.com"])
+      expect(parseQuickTarget(q)).toBeNull();
+  });
+});
+

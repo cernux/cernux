@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
+import { ask } from "./dialogs";
 import { autoPick, rememberedCredential } from "../logic";
 import type { ConnectEvent, ConnectRequest, CredentialChoice, Host, Profile, ProviderResult, SearchResult, SearchTarget, SudoMethod, SudoSource, Target, SaveOffer } from "../types";
 import { Modal, SecretInput, StateBadge } from "./ui";
@@ -19,6 +21,8 @@ export interface FlowSpec {
   purpose?: "shell" | "sftp";
   /** Asked by an AI assistant (D43): told to the backend when the flow ends. */
   aiRequest?: number;
+  /** "Connect again" on a dropped tab: the new terminal takes its place. */
+  replaces?: string;
 }
 
 type Prompt = Extract<
@@ -63,6 +67,8 @@ export default function ConnectFlow(props: {
   const [scope, setScope] = useState<"associated" | "all_allowed">(spec.mode === "all" || !host ? "all_allowed" : "associated");
   const [skipped, setSkipped] = useState<string[]>([]);
   const [selected, setSelected] = useState<{ provider_id: string; credential_ref: string } | null>(null);
+  // With entries found, the other ways of logging in are folded under "Other way".
+  const [otherWays, setOtherWays] = useState(false);
   const [username, setUsername] = useState(host?.username ?? profile?.username ?? "");
   const isSftp = spec.purpose === "sftp";
   const [asRoot, setAsRoot] = useState(
@@ -78,6 +84,8 @@ export default function ConnectFlow(props: {
   const [stage, setStage] = useState<string>("connecting");
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [changed, setChanged] = useState<Extract<ConnectEvent, { type: "host_key_changed" }> | null>(null);
+  // After "Replace key": the next connection must present exactly the key the warning showed.
+  const expectKey = useRef<string | null>(null);
   const [failure, setFailure] = useState<{ message: string; credential_status: string | null } | null>(null);
   const [connected, setConnected] = useState(false);
   const connectId = useRef<string | null>(null);
@@ -126,7 +134,9 @@ export default function ConnectFlow(props: {
         chosenTitle.current = titleOf(r.results, pick.provider_id, pick.credential_ref);
         startConnect({ type: "provider_ref", ...pick });
       } else {
-        const pref = r.results.flatMap((x) => x.candidates.map((c) => ({ x, c }))).find((y) => y.c.preferred);
+        // The preferred entry, or the only one found, is selected (never used without your click).
+        const cands = r.results.flatMap((x) => x.candidates.map((c) => ({ x, c })));
+        const pref = cands.find((y) => y.c.preferred) ?? (cands.length === 1 ? cands[0] : undefined);
         if (pref) setSelected({ provider_id: pref.x.provider_id, credential_ref: pref.c.credential_ref });
         setPhase("picking");
       }
@@ -195,6 +205,16 @@ export default function ConnectFlow(props: {
         setStage(ev.stage);
         break;
       case "host_key_unknown":
+        if (expectKey.current !== null && ev.fingerprint !== expectKey.current) {
+          // Yet another key than the one you agreed to replace: refused, nothing trusted.
+          expectKey.current = null;
+          api.connectRespond(ev.request_id, { type: "host_key", accept: false }).catch(() => {});
+          props.toast("error", "The server presented yet another key than the one you replaced: not trusted. Nothing was sent.");
+          break;
+        }
+        expectKey.current = null;
+        setPrompt(ev);
+        break;
       case "input_required":
       case "keyboard_interactive":
       case "choose_agent_identity":
@@ -403,7 +423,31 @@ export default function ConnectFlow(props: {
             <br />
             Presented ({changed.algorithm}): <span className="mono">{changed.presented_fingerprint}</span>
           </p>
-          <p>Verify the new fingerprint independently, then remove the old key in Settings › Known hosts.</p>
+          <p>Replace the saved key only after checking the new fingerprint on the server itself (its console, or its administrator).</p>
+          <div className="actions">
+            <button className="primary" autoFocus onClick={close}>
+              Cancel
+            </button>
+            <button
+              className="danger"
+              onClick={async () => {
+                const c = changed;
+                if (!(await ask(`Replace the saved key of ${c.host}:${c.port} with ${c.presented_fingerprint}?`, { ok: "Replace", danger: true }))) return;
+                try {
+                  await api.knownHostRemove(c.scope, c.host, c.port);
+                } catch (e) {
+                  props.toast("error", errorMessage(e));
+                  return;
+                }
+                // Connect again: the new key is shown once more to be trusted, and only that one.
+                expectKey.current = c.presented_fingerprint;
+                setChanged(null);
+                startConnect(chosen.current);
+              }}
+            >
+              Replace key…
+            </button>
+          </div>
         </Modal>
       )}
     </>
@@ -505,6 +549,22 @@ export default function ConnectFlow(props: {
           );
         })}
         {total > 1 && <p className="small muted">Several entries match: choose one. None is tried automatically.</p>}
+        {total === 0 && search.results.some((r) => r.complete && (r.kind === "keepassxc" || r.kind === "keepass2_natmsg")) && (
+          <p className="small">
+            KeePassXC finds an entry by its URL: set it to <span className="mono">ssh://{host?.address ?? profile?.address}</span>{" "}
+            <button
+              className="link"
+              onClick={() =>
+                writeText(`ssh://${host?.address ?? profile?.address}`)
+                  .then(() => props.toast("ok", "Copied."))
+                  .catch((e) => props.toast("error", errorMessage(e)))
+              }
+            >
+              Copy
+            </button>
+            , then search again.
+          </p>
+        )}
         <div className="row">
           <label className="field grow">
             <span>Username</span>
@@ -556,6 +616,13 @@ export default function ConnectFlow(props: {
               Search all allowed managers
             </button>
           )}
+          {total > 0 && !otherWays && (
+            <button className="link" aria-expanded={false} onClick={() => setOtherWays(true)}>
+              Other way ▾
+            </button>
+          )}
+          {(total === 0 || otherWays) && (
+          <>
           <button onClick={() => ((pickedRef.current = true), startConnect({ type: "ask_password" }))}>Type password</button>
           <button onClick={() => ((pickedRef.current = true), startConnect({ type: "agent", fingerprint: null }))}>SSH agent</button>
           <button
@@ -574,6 +641,8 @@ export default function ConnectFlow(props: {
           >
             Key file…
           </button>
+          </>
+          )}
           <button className="link" onClick={close}>
             Cancel
           </button>

@@ -320,6 +320,13 @@ struct Progress<'a> {
 
 const SKIP_SHOWN: usize = 50;
 
+/// Bytes copied by all transfers so far (the inactivity lock waits while transfers move data).
+static MOVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn bytes_moved() -> u64 {
+    MOVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Progress<'_> {
     fn cancelled(&self) -> bool {
         self.cancel.load(std::sync::atomic::Ordering::SeqCst)
@@ -344,6 +351,7 @@ impl Progress<'_> {
     /// Progress, at most one event per 150 ms (the end is reported by `finish`).
     fn tick(&mut self, file: &str, n: u64) {
         self.done += n;
+        MOVED.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
         if self.last.elapsed() > Duration::from_millis(150) {
             self.last = Instant::now();
             let _ = self.ch.send(TransferEvent::Progress { file: file.to_string(), done: self.done, total: self.total, files_done: self.files });

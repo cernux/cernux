@@ -33,6 +33,31 @@
 * SFTP: a slow listing no longer replaces the folder you went to meanwhile.
 * Secrets are serialized into buffers of exactly the right size (no unwiped copies freed).
 
+**Easier**
+* Quick connect: type `user@host:port` in the search and press Enter: the saved connection to that
+  address, or a new manual connection filled in from it (connected once you save it).
+* Keyboard in the host list: ↓ from the search, ↑/↓ Home/End, Enter connects (or folds a list),
+  the menu key opens a row's menu.
+* A dropped tab connects again in its place: press Enter in it, or right-click the tab › Connect
+  again. Right-click a tab also offers Become root (the host's way, as Connect as root), SFTP and
+  the connection details.
+* A changed server key can be replaced from the warning itself (Cancel stays the default; the
+  next connection accepts exactly the key the warning showed, and asks you to trust it once more).
+* The connect dialog selects the only entry found (still used only when you click Connect) and
+  folds the other ways of logging in under "Other way".
+* Settings: six tabs instead of nine (Lists holds contexts, lists, sources and known hosts;
+  Security holds the master password and backups); a single context is not shown as such;
+  General saves as you change it.
+* First steps on the empty screen: a password manager (KeePassXC, bw, op or passbolt found on
+  this computer is pointed out), your servers, a first connection. When KeePassXC finds no entry,
+  the connect dialog shows the `ssh://<address>` to give it, with Copy.
+* AI assistants: no separate switch: Cernux listens while a registered assistant is On. Setup is
+  one block to copy; the Claude Code line starts with a space so most shells keep the key out of
+  their history. The reason an assistant gives for opening a connection is marked as not verified.
+* SFTP transfers still moving data finish before the inactivity lock (at most 8 hours; a stalled
+  one does not count). Locking by hand still stops them.
+* "List" everywhere (the Contexts tab said "inventory" for the same thing).
+
 **Faster**
 * A terminal flooded with output no longer slows the others on the same connection (an
   assistant's tab, SFTP): reading from the server never waits for a view; a view that falls

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api, errorMessage } from "../api";
@@ -6,8 +6,15 @@ import { nameFilter } from "../logic";
 import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import type { SftpEntry, SftpWindowInfo, TransferEvent } from "../types";
-import { IconBack, IconFile, IconFolder, IconForward, IconHistory, IconHome, IconRefresh, IconUp } from "./icons";
-import { Modal } from "./ui";
+import { IconBack, IconForward, IconHistory, IconHome, IconRefresh, IconUp } from "./icons";
+import { Side, Cols, DEFAULT_COLS, COL_MIN, loadCols, saveCols, Pane, emptyPane, Nav, Transfer, localJoin, remoteJoin, baseName } from "./sftp/model";
+import { filterEntries, RowHandlers, FileList, TransferRow, PathInput, NameDialog } from "./sftp/parts";
+
+/** Transfers running at the same time; the others wait in the list. */
+const MAX_PARALLEL = 2;
+const BIN = navigator.platform.toUpperCase().includes("WIN") ? "Recycle Bin" : "Trash";
+const MAX_RECENT = 10;
+const newTransferId = () => `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 /**
  * SFTP window: local files on the left, server files on the right. Drag between the two panes
@@ -34,99 +41,6 @@ import { Modal } from "./ui";
  * Transfers are listed at the bottom: at most 2 run at once, the others wait; × cancels a
  * running one (its half-copied file is deleted), removes a waiting one, or clears a finished one.
  */
-type Side = "local" | "remote";
-
-/** Widths of the Size and Modified columns (the Name column takes the rest). */
-interface Cols {
-  size: number;
-  date: number;
-}
-const DEFAULT_COLS: Cols = { size: 80, date: 175 };
-const COLS_KEY = "ui.sftpCols";
-const COL_MIN = { name: 80, size: 40, date: 60 };
-
-function loadCols(): Record<Side, Cols> {
-  const ok = (c: unknown): c is Cols =>
-    !!c && typeof c === "object" && Number.isFinite((c as Cols).size) && Number.isFinite((c as Cols).date) && (c as Cols).size >= COL_MIN.size && (c as Cols).date >= COL_MIN.date;
-  try {
-    const v = JSON.parse(localStorage.getItem(COLS_KEY) ?? "{}");
-    return { local: ok(v.local) ? v.local : DEFAULT_COLS, remote: ok(v.remote) ? v.remote : DEFAULT_COLS };
-  } catch {
-    return { local: DEFAULT_COLS, remote: DEFAULT_COLS };
-  }
-}
-
-function saveCols(c: Record<Side, Cols>) {
-  try {
-    localStorage.setItem(COLS_KEY, JSON.stringify(c));
-  } catch {
-    /* storage unavailable */
-  }
-}
-
-interface Pane {
-  path: string;
-  entries: SftpEntry[];
-  sel: string[];
-  loading: boolean;
-  error: string | null;
-  /** Keyboard position (a name) and the start of a Shift range. */
-  cursor: string | null;
-  anchor: string | null;
-}
-
-const emptyPane: Pane = { path: "", entries: [], sel: [], loading: true, error: null, cursor: null, anchor: null };
-
-type TransferState = "queued" | "running" | "done" | "failed" | "cancelled";
-/** How a folder was reached (for the back / forward history). */
-type Nav = "push" | "back" | "fwd";
-
-interface Transfer {
-  id: string;
-  kind: "upload" | "download";
-  label: string;
-  /** Side and folder that receive the files (refreshed when the transfer ends). */
-  destSide: Side;
-  destDir: string;
-  state: TransferState;
-  file: string;
-  done: number;
-  total: number;
-  files: number;
-  skipped: string[];
-  error: string | null;
-  run: (id: string, onEvent: (e: TransferEvent) => void) => Promise<void>;
-}
-
-/** Transfers running at the same time; the others wait in the list. */
-const MAX_PARALLEL = 2;
-const BIN = navigator.platform.toUpperCase().includes("WIN") ? "Recycle Bin" : "Trash";
-const MAX_RECENT = 10;
-const newTransferId = () => `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-
-const localSep = (p: string) => (p.includes("\\") && !p.includes("/") ? "\\" : "/");
-const localJoin = (dir: string, name: string) => {
-  const s = localSep(dir);
-  return dir.endsWith(s) ? dir + name : dir + s + name;
-};
-const remoteJoin = (dir: string, name: string) => (dir.endsWith("/") ? dir + name : `${dir}/${name}`);
-const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
-
-/** Same format as Date.toLocaleString(), created once (not per row and render). */
-const DATE_FMT = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" });
-
-function formatSize(n: number): string {
-  if (n < 1024) return `${n} B`;
-  const u = ["KiB", "MiB", "GiB", "TiB"];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v < 10 ? 1 : 0)} ${u[i]}`;
-}
-
 export default function SftpApp() {
   const [info, setInfo] = useState<SftpWindowInfo | null>(null);
   useActivityPing();
@@ -1137,194 +1051,5 @@ export default function SftpApp() {
         })()}
       {nameDlg && <NameDialog {...nameDlg} onClose={() => setNameDlg(null)} />}
     </div>
-  );
-}
-
-/** Entries whose name matches the filter (all of them without a filter). */
-function filterEntries(entries: SftpEntry[], filter: string): SftpEntry[] {
-  if (!filter.trim()) return entries;
-  const f = nameFilter(filter);
-  return entries.filter((e) => f.match(e.name));
-}
-
-interface RowHandlers {
-  mouseDown: (side: Side, name: string, e: React.MouseEvent) => void;
-  click: (side: Side, name: string, e: React.MouseEvent) => void;
-  open: (side: Side, name: string) => void;
-  rename: (side: Side, from: string, to: string | null) => void;
-}
-
-/** The rows of one side. Memoized: transfer progress, drags and the other side do not re-render
- * it; a selection change re-renders only the rows whose state changed. */
-const FileList = memo(function FileList(props: {
-  side: Side;
-  list: SftpEntry[];
-  sel: string[];
-  /** Keyboard position (only on the focused side). */
-  cursor: string | null;
-  renaming: string | null;
-  h: RowHandlers;
-}) {
-  const selected = useMemo(() => new Set(props.sel), [props.sel]);
-  return (
-    <>
-      {props.list.map((en) => (
-        <FileRow
-          key={en.name}
-          side={props.side}
-          en={en}
-          selected={selected.has(en.name)}
-          cursor={props.cursor === en.name}
-          renaming={props.renaming === en.name}
-          h={props.h}
-        />
-      ))}
-    </>
-  );
-});
-
-const FileRow = memo(function FileRow(props: { side: Side; en: SftpEntry; selected: boolean; cursor: boolean; renaming: boolean; h: RowHandlers }) {
-  const { side, en, h } = props;
-  return (
-    <div
-      className={`sftp-row${props.selected ? " selected" : ""}${props.cursor ? " cursor" : ""}`}
-      data-name={en.name}
-      data-dir={en.is_dir ? en.name : undefined}
-      onMouseDown={(e) => h.mouseDown(side, en.name, e)}
-      onClick={(e) => h.click(side, en.name, e)}
-      onDoubleClick={() => en.is_dir && h.open(side, en.name)}
-      title={en.is_link ? "Symbolic link" : undefined}
-    >
-      <span className="sftp-ico">{en.is_dir ? <IconFolder /> : <IconFile />}</span>
-      {props.renaming ? (
-        <InlineName initial={en.name} isDir={en.is_dir} onDone={(v) => h.rename(side, en.name, v)} />
-      ) : (
-        <span className={`sftp-name${en.is_link ? " link" : ""}`}>{en.name}</span>
-      )}
-      <span className="sftp-size">{en.is_dir ? "" : formatSize(en.size)}</span>
-      <span className="sftp-date">{en.mtime ? DATE_FMT.format(en.mtime * 1000) : ""}</span>
-    </div>
-  );
-});
-
-/** One transfer in the list: what, where, progress or result, and ×. */
-function TransferRow(props: { t: Transfer; onX: () => void }) {
-  const t = props.t;
-  const pct = t.total > 0 ? Math.min(100, Math.round((t.done / t.total) * 100)) : 0;
-  const skipped = t.skipped.length ? `, ${t.skipped.length} skipped` : "";
-  const status =
-    t.state === "queued"
-      ? "Waiting…"
-      : t.state === "running"
-        ? `${t.file === "Cancelling…" ? t.file : baseName(t.file) || "Starting…"} · ${t.files} file(s) · ${formatSize(t.done)}${t.total ? ` / ${formatSize(t.total)}` : ""}`
-        : t.state === "done"
-          ? `Done: ${t.files} file(s), ${formatSize(t.done)}${skipped}`
-          : t.state === "cancelled"
-            ? `Cancelled after ${t.files} file(s); partial file removed`
-            : `Failed: ${t.error}`;
-  return (
-    <div className={`sftp-transfer ${t.state}`} data-state={t.state}>
-      <span className="sftp-transfer-ico" aria-hidden="true">
-        {t.kind === "upload" ? "↑" : "↓"}
-      </span>
-      <span className="sftp-transfer-label" title={t.label}>
-        {t.label}
-      </span>
-      <span className="sftp-transfer-status" title={t.skipped.slice(0, 30).join("\n") || undefined}>
-        {status}
-      </span>
-      {t.state === "running" ? <progress max={100} value={pct} /> : <span />}
-      <button
-        className="icon"
-        title={t.state === "running" ? "Cancel" : t.state === "queued" ? "Remove from the queue" : "Clear"}
-        aria-label={t.state === "running" ? "Cancel transfer" : t.state === "queued" ? "Remove from the queue" : "Clear"}
-        onClick={props.onX}
-      >
-        ×
-      </button>
-    </div>
-  );
-}
-
-/** Name edited in place: the whole name (extension included) is selected; Enter or leaving the
- * field saves, Esc cancels. */
-function InlineName(props: { initial: string; isDir: boolean; onDone: (v: string | null) => void }) {
-  const [v, setV] = useState(props.initial);
-  const ref = useRef<HTMLInputElement>(null);
-  const done = useRef(false);
-  const finish = (value: string | null) => {
-    if (done.current) return;
-    done.current = true;
-    props.onDone(value);
-  };
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.focus();
-    el.select(); // the whole name, extension included
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  return (
-    <input
-      ref={ref}
-      className="sftp-name-input"
-      aria-label="New name"
-      value={v}
-      spellCheck={false}
-      onChange={(e) => setV(e.target.value)}
-      onMouseDown={(e) => e.stopPropagation()}
-      onDoubleClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (e.key === "Enter") finish(v);
-        else if (e.key === "Escape") finish(null);
-      }}
-      onBlur={() => finish(v)}
-    />
-  );
-}
-
-function PathInput(props: { value: string; onGo: (v: string) => void }) {
-  const [v, setV] = useState(props.value);
-  useEffect(() => setV(props.value), [props.value]);
-  return (
-    <input
-      className="sftp-path mono"
-      value={v}
-      spellCheck={false}
-      onChange={(e) => setV(e.target.value)}
-      onKeyDown={(e) => e.key === "Enter" && props.onGo(v)}
-      onBlur={() => setV(props.value)}
-    />
-  );
-}
-
-function NameDialog(props: { title: string; value: string; apply: (v: string) => Promise<void>; onClose: () => void }) {
-  const [v, setV] = useState(props.value);
-  const [err, setErr] = useState<string | null>(null);
-  const ok = async () => {
-    const name = v.trim();
-    if (!name || name === "." || name === ".." || /[\\/]/.test(name)) {
-      setErr("Invalid name.");
-      return;
-    }
-    try {
-      await props.apply(name);
-      props.onClose();
-    } catch (e) {
-      setErr(errorMessage(e));
-    }
-  };
-  return (
-    <Modal title={props.title} onClose={props.onClose}>
-      <input autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ok()} spellCheck={false} />
-      {err && <div className="error small">{err}</div>}
-      <div className="actions">
-        <button className="primary" onClick={ok}>
-          OK
-        </button>
-        <button onClick={props.onClose}>Cancel</button>
-      </div>
-    </Modal>
   );
 }

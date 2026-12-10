@@ -97,7 +97,7 @@ export default function DialogApp() {
   else if (init.kind === "profile")
     body =
       init.id === "new" || profile ? (
-        <ProfileEditor profile={profile ?? null} state={st} onClose={close} toast={toast} />
+        <ProfileEditor profile={profile ?? null} state={st} onClose={close} toast={toast} prefill={init.id === "new" ? init.paths[0] : undefined} />
       ) : (
         <div className="center muted">This connection no longer exists.</div>
       );

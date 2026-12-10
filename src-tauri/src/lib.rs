@@ -248,6 +248,8 @@ pub fn run() {
             commands::sources_reports_take,
             commands::session_resize,
             commands::session_close,
+            commands::session_become_root,
+            commands::providers_detect,
             commands::session_list,
             commands::window_detach,
             commands::window_session,

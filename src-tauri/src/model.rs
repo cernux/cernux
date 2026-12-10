@@ -113,6 +113,11 @@ pub const MAX_SFTP_RECENT: usize = 10;
 pub const MAX_RECENT: usize = 8;
 
 impl State {
+    /// Cernux listens for AI assistants (D43) while at least one is registered and On.
+    pub fn ai_wanted(&self) -> bool {
+        self.ai_clients.iter().any(|c| c.enabled)
+    }
+
     /// Put a sidebar item first in "Recent".
     pub fn mark_recent(&mut self, subject: &str) {
         if subject.is_empty() {
@@ -892,8 +897,8 @@ pub struct Settings {
     /// Look for a new version once a day (D40). The request to GitHub carries nothing about the
     /// user; installing is always asked.
     pub check_updates: bool,
-    /// AI assistants may connect through Cernux's MCP server (D43). Off by default: nothing
-    /// listens until it is turned on.
+    /// No longer used (kept for older files): Cernux listens for AI assistants while one is
+    /// registered and On (`State::ai_wanted`, D43).
     pub ai_enabled: bool,
     /// Locking the app withdraws every authorization given to AI assistants (D43; off by
     /// default: while locked they can do nothing anyway).
