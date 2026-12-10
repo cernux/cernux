@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.2 — 2026-12-10
+
 **Easier**
 * Right-click a list's name in the sidebar › Apply to all in this list: become root (and how),
   the SSH key for key-only servers and what each AI assistant may do, set once for all its hosts
