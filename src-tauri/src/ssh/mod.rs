@@ -974,6 +974,14 @@ impl SessionManager {
     /// On lock: detach every view (no output reaches any window while locked) and
     /// optionally disconnect everything (setting `disconnect_on_lock`).
     pub async fn on_lock(&self, disconnect: bool) {
+        let all = self.detach_views();
+        if disconnect {
+            self.close_many(all.iter().map(|s| s.id.clone()).collect()).await;
+        }
+    }
+
+    /// The first, instant part of `on_lock`: no view gets output any more.
+    pub fn detach_views(&self) -> Vec<Arc<Session>> {
         let all: Vec<Arc<Session>> = self.map().values().cloned().collect();
         for s in &all {
             let mut sh = s.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -995,9 +1003,7 @@ impl SessionManager {
                 Session::display(&mut sh, &held, false);
             }
         }
-        if disconnect {
-            self.close_many(all.iter().map(|s| s.id.clone()).collect()).await;
-        }
+        all
     }
 
     /// Close several sessions in parallel (each is bounded by CLOSE_TIMEOUT).

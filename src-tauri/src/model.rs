@@ -806,9 +806,10 @@ impl ProfileAuth {
 }
 
 impl Profile {
-    /// A saved password belongs to one server account: address, port and username.
+    /// A saved password belongs to one server account: context, address, port and username (the
+    /// same address in another context can be another machine).
     pub fn same_account(&self, o: &Profile) -> bool {
-        self.address == o.address && self.port == o.port && self.username == o.username
+        self.context_id == o.context_id && self.address == o.address && self.port == o.port && self.username == o.username
     }
 }
 

@@ -90,8 +90,8 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   with nothing such as tmux or screen started at login; otherwise the assistant can only type keys
   and read the screen. Assistants read plain text, not a terminal emulator's screen: full-screen
   programs are approximate. A command's answer waits up to about 45 seconds (longer ones keep running).
-* SFTP is deliberately simple: no resuming interrupted transfers, no permission editing, one
-  transfer at a time per window, no server-to-server copy. Remote symbolic links are not
+* SFTP is deliberately simple: no resuming interrupted transfers, no permission editing, at
+  most two transfers at once per window (the others wait in a queue), no server-to-server copy. Remote symbolic links are not
   followed (they are skipped and listed).
 
 ## Everything else

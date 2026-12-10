@@ -135,11 +135,34 @@ impl SftpManager {
         }
     }
 
+    /// Lock: every session leaves the registry and every transfer is told to stop before any
+    /// wait (a timeout around this call can then leave nothing open); the sessions are closed in
+    /// parallel, each within a few seconds.
     pub async fn close_all(&self) {
-        let ids: Vec<String> = self.map().keys().cloned().collect();
-        for id in ids {
-            self.close(&id).await;
+        let all: Vec<Arc<SftpConn>> = self.map().drain().map(|(_, c)| c).collect();
+        for (_, flag) in self.transfers().values() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        // A moment for them to stop and remove their partial copy (they hold their session).
+        for _ in 0..40 {
+            if self.transfers().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut set = tokio::task::JoinSet::new();
+        for c in all {
+            set.spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(4), async {
+                    let _ = c.sftp.close().await;
+                    if let Some(h) = c.handle.lock().await.take() {
+                        let _ = h.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+                    }
+                })
+                .await;
+            });
+        }
+        while set.join_next().await.is_some() {}
     }
 }
 
@@ -340,6 +363,11 @@ fn part_name(name: &str) -> String {
     format!(".{name}.cernux-part-{}", hex::encode(crate::vault::rand_bytes::<4>()))
 }
 
+/// Where a file being replaced waits until its replacement has its name.
+fn old_name(name: &str) -> String {
+    format!(".{name}.cernux-old-{}", hex::encode(crate::vault::rand_bytes::<4>()))
+}
+
 /// Rename that never replaces an existing item (except a case-only rename of the same file on
 /// a case-insensitive file system).
 pub fn rename_no_replace(a: &Path, b: &Path) -> std::io::Result<()> {
@@ -505,15 +533,24 @@ fn upload_one<'a>(
                 let attrs = russh_sftp::protocol::FileAttributes { permissions: Some(perm), ..Default::default() };
                 let _ = c.sftp.set_metadata(tmp.as_str(), attrs).await;
             }
-            // Replace: atomic where the server supports posix-rename; otherwise remove + rename
-            // (the old file is only removed once the new one is complete). No overwrite: plain
-            // SFTP rename fails if the name appeared meanwhile.
+            // Replace: atomic where the server supports posix-rename. Otherwise the old file moves
+            // aside, the new one takes its name, and the old one is removed only then (or comes
+            // back if that failed): a failure never loses both. No overwrite: plain SFTP rename
+            // fails if the name appeared meanwhile.
             let renamed = if overwrite { c.sftp.posix_rename(tmp.as_str(), dst).await.unwrap_or(false) } else { false };
             if !renamed {
-                if overwrite && existing.is_some() {
-                    let _ = c.sftp.remove_file(dst).await;
+                let err = |e: russh_sftp::client::error::Error| AppError::Other(format!("{dst}: {e}"));
+                if overwrite && existing.as_ref().is_some_and(|m| !m.is_dir()) {
+                    let old = if dir.is_empty() { old_name(name) } else { format!("{dir}/{}", old_name(name)) };
+                    c.sftp.rename(dst, old.as_str()).await.map_err(err)?;
+                    if let Err(e) = c.sftp.rename(tmp.as_str(), dst).await {
+                        let _ = c.sftp.rename(old.as_str(), dst).await;
+                        return Err(err(e));
+                    }
+                    let _ = c.sftp.remove_file(old.as_str()).await;
+                } else {
+                    c.sftp.rename(tmp.as_str(), dst).await.map_err(err)?;
                 }
-                c.sftp.rename(tmp.as_str(), dst).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
             }
             Ok(())
         }

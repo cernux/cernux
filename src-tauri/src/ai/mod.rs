@@ -199,6 +199,8 @@ struct AiTerm {
     uid: Option<u32>,
     /// Told to the assistant with its next result (opening as root failed).
     note: Option<String>,
+    /// The assistant sent a command or keys to it (its shell may no longer be as it opened).
+    typed: bool,
 }
 
 /// The assistants' state for one user session.
@@ -832,6 +834,21 @@ impl AiHub {
     fn with_sess<R>(&self, user_sid: &str, f: impl FnOnce(&mut SessState) -> R) -> R {
         let mut hub = self.hub();
         f(hub.sessions.entry(user_sid.to_string()).or_default())
+    }
+
+    /// A host's settings were saved (`subject`: its id, or "p:" and a manual connection's): the
+    /// assistants now Forbidden there lose its open sessions at once (calls in progress stop at
+    /// their next check, see `tools::Call::still_allowed`).
+    pub fn forbid_on(&self, st: &AppState, subject: &str, ais: &[String]) {
+        if ais.is_empty() || subject.is_empty() {
+            return;
+        }
+        for s in st.sessions.all().into_iter().filter(|s| s.parent.is_none() && s.meta.subject == subject) {
+            for ai in ais {
+                self.forbid(&s.id, ai);
+            }
+        }
+        self.changed();
     }
 
     /// The host was made Forbidden for this assistant: its connections lose the session.

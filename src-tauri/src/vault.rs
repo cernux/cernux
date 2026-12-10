@@ -88,15 +88,30 @@ pub struct Unlocked {
     dek: Zeroizing<[u8; 32]>,
     state_key: Zeroizing<[u8; 32]>,
     pub state: State,
-    /// Size of the last serialized state: the next buffer is allocated large enough up front so
-    /// that growing it never leaves freed (non-wiped) copies of the plaintext on the heap.
-    plain_hint: usize,
 }
 
-/// Serialize into a wiped-on-drop buffer that is allocated once (no reallocation copies).
-pub fn to_json_zeroizing<T: Serialize>(v: &T, hint: usize) -> AppResult<Zeroizing<Vec<u8>>> {
-    let mut buf = Zeroizing::new(Vec::with_capacity(hint + hint / 4 + 64 * 1024));
-    serde_json::to_writer(&mut *buf, v).map_err(|e| AppError::Other(e.to_string()))?;
+/// Counts what would be written.
+struct Measure(usize);
+
+impl std::io::Write for Measure {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0 += b.len();
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serialize into a wiped-on-drop buffer of exactly the right size: measured first, so it never
+/// grows (growing frees the earlier, unwiped, copies of what it held).
+pub fn to_json_zeroizing<T: Serialize>(v: &T) -> AppResult<Zeroizing<Vec<u8>>> {
+    let err = |e: serde_json::Error| AppError::Other(e.to_string());
+    let mut size = Measure(0);
+    serde_json::to_writer(&mut size, v).map_err(err)?;
+    let mut buf = Zeroizing::new(Vec::with_capacity(size.0));
+    serde_json::to_writer(&mut *buf, v).map_err(err)?;
+    debug_assert_eq!(buf.len(), size.0);
     Ok(buf)
 }
 
@@ -249,7 +264,7 @@ impl Unlocked {
         let dek = Zeroizing::new(rand_bytes::<32>());
         let header = Self::wrap_header(password, &dek, params, uuid::Uuid::new_v4().to_string())?;
         let state_key = derive_state_key(&dek, &header.vault_id);
-        let mut u = Unlocked { path, header, dek, state_key, state: State::new_default(), plain_hint: 0 };
+        let mut u = Unlocked { path, header, dek, state_key, state: State::new_default() };
         u.save()?;
         Ok(u)
     }
@@ -326,13 +341,12 @@ impl Unlocked {
         )
         .ok_or(AppError::Integrity)?;
         let state = State::from_json(&pt)?;
-        Ok(Unlocked { path, header, dek, state_key, state, plain_hint: pt.len() })
+        Ok(Unlocked { path, header, dek, state_key, state })
     }
 
     /// Persist the current state (fresh nonce on every save; never reused).
     pub fn save(&mut self) -> AppResult<()> {
-        let pt = to_json_zeroizing(&self.state, self.plain_hint)?;
-        self.plain_hint = pt.len();
+        let pt = to_json_zeroizing(&self.state)?;
         let (nonce, ct) = seal(&self.state_key, &pt, &state_aad(&self.header))?;
         self.header.state_nonce = B64.encode(nonce);
         self.header.state_ciphertext = B64.encode(ct);
@@ -407,7 +421,7 @@ pub fn export_backup(state: &State, password: &str, include_secrets: bool, param
         copy.source_secrets.clear();
         copy.ai_secrets.clear();
     }
-    let pt = to_json_zeroizing(&copy, 0)?;
+    let pt = to_json_zeroizing(&copy)?;
     drop(copy);
     let salt = rand_bytes::<16>();
     let mut b = BackupFile {

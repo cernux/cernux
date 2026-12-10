@@ -101,8 +101,11 @@ you to open it.
   from the entry learned for the host or the login password fetched again from where the
   connection got it (password manager, or saved in Cernux); a password you typed at login is not
   kept, so you type it in that tab (the bar above it can also type an entry). The assistant never
-  sees a password. In a host's settings, *Its tab opens as root* makes its terminal root from the
-  start without asking. The bars show **as root** for commands in a root shell.
+  sees a password. If the assistant already ran something in its terminal, Cernux first replaces
+  it with a new shell, where it ran nothing: a function or alias it defined there (a fake `sudo`)
+  could otherwise read the password. In a host's settings, *Its tab opens as root* makes its
+  terminal root from the start without asking. The bars show **as root** for commands in a root
+  shell.
 * **Approvals:** with *I approve each command*, each command shows a bar above the assistant's tab
   with its name, the exact command, the host, the account (and **as root** when that shell is
   root), and its reason, which is only the assistant's description and not checked. *Cancel* is
@@ -125,7 +128,9 @@ you to open it.
 * **The tab buttons** (next to SFTP, also in detached windows): the badge says which assistant is
   there and what it is doing (blinks when it waits for you); **Stop** refuses what is asked and
   presses Ctrl+C in what runs; **Revoke** takes the session away (it is asked again in that
-  session, whatever the host's settings). On an
+  session, whatever the host's settings). Revoke, the lock, and a host set to *Forbidden* also
+  stop what the assistant is waiting for: the output of a command still running is not sent to
+  it. Changed host settings apply at once, also to a command about to be sent. On an
   assistant's own tab they apply to that assistant; on your tab, to every assistant using the
   session.
 
@@ -137,7 +142,9 @@ Cernux puts you in charge of each step, but it cannot judge commands for you:
   (as root in a root shell) and can send data anywhere that server can reach.
 * **"Run without asking"** lets that assistant run any command on that host, in every session,
   until you change the host's settings. Keep it for hosts where that is acceptable; the same goes
-  for *Its tab opens as root*.
+  for *Its tab opens as root*. It can also change your account on that server (for example your
+  `.bashrc`) so that a password typed later in a shell of that account is caught, by Cernux's
+  *Become root* or by you. Where the sudo password matters, prefer *I approve each command*.
 * **Do not let an assistant click Cernux for you.** If it can control your computer (computer
   use) or run commands on it (its own shell tool), it could answer the bars itself, or use its
   other tools beside Cernux. The approvals only protect you if you are the one giving them.

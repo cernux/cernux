@@ -31,12 +31,14 @@ pub(crate) struct Outcome {
 type R = Result<String, String>;
 
 const LOCKED: &str = "Cernux is locked. Ask the user to unlock it, then try again.";
+const WITHDRAWN: &str = "Your access to this session was withdrawn in Cernux (revoked, the host's settings changed, or Cernux locked)";
+const WITHDRAWN_LC: &str = "your access to this session was withdrawn in Cernux (revoked, the host's settings changed, or Cernux locked)";
 
 pub(crate) async fn call(st: &Arc<AppState>, client: u64, name: &str, args: &Value) -> Outcome {
     let r = match registration(st, client).await {
         Err(e) => Err(e),
         Ok((ai, ai_name)) => {
-            let c = Call { st, client, ai, name: ai_name, args, t0: Instant::now() };
+            let c = Call { st, client, ai, name: ai_name, args, t0: Instant::now(), seen: Default::default() };
             c.run(name).await
         }
     };
@@ -140,6 +142,10 @@ struct Call<'a> {
     name: String,
     args: &'a Value,
     t0: Instant,
+    /// The host's settings for this assistant when the call found its session: only a change
+    /// made after that restricts it before sending (the user's answer to a consent bar is
+    /// saved a moment after the call goes on).
+    seen: std::sync::Mutex<Option<AiConfig>>,
 }
 
 impl Call<'_> {
@@ -192,18 +198,33 @@ impl Call<'_> {
         if id.len() < 4 {
             return Err(NO_SESSION.into());
         }
-        self.visible().await?.into_iter().find(|(s, _)| s.id == id || short(&s.id) == id).ok_or_else(|| NO_SESSION.into())
+        let found = self.visible().await?.into_iter().find(|(s, _)| s.id == id || short(&s.id) == id).ok_or_else(|| NO_SESSION.to_string())?;
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.1);
+        Ok(found)
     }
 
-    /// The session and this client's authorization (asks the user the first time).
-    /// Right before sending: the authorization still holds (revoked, the client gone or Cernux
-    /// locked while the terminal opened or the user was asked).
-    fn still_granted(&self, sid: &str) -> Result<(), String> {
-        if self.st.is_unlocked() && self.st.ai.with_sess(sid, |ss| ss.grants.contains_key(&self.client)) {
-            Ok(())
-        } else {
-            Err("Your access to this session was withdrawn in Cernux meanwhile: nothing was sent.".into())
+    /// Cernux is unlocked and this client's authorization for the session still holds (checked
+    /// while a call waits, and before output is returned).
+    fn granted_now(&self, sid: &str) -> bool {
+        self.st.is_unlocked() && self.st.ai.with_sess(sid, |ss| ss.grants.contains_key(&self.client))
+    }
+
+    /// Right before sending: the authorization still holds, and the host's settings, read again
+    /// (changed while the terminal opened or the user was asked), still allow it. `approved`:
+    /// the user approved this very action, or it needs no approval (Ctrl+C).
+    async fn still_allowed(&self, s: &Session, approved: bool) -> Result<Grant, String> {
+        let cfg = self.host_cfg(s).await;
+        if cfg.access == AiAccess::Forbidden {
+            self.st.ai.forbid(&s.id, &self.ai);
         }
+        let g = self.st.ai.with_sess(&s.id, |ss| ss.grants.get(&self.client).copied());
+        let Some(g) = g.filter(|_| self.st.is_unlocked()) else { return Err(format!("{WITHDRAWN}: nothing was sent.")) };
+        let changed = *self.seen.lock().unwrap_or_else(|e| e.into_inner()) != Some(cfg);
+        let g = if changed { g.with_host(cfg) } else { g };
+        if !approved && g.access != AiAccess::Free {
+            return Err("The user changed this host's settings meanwhile: your commands now need their approval. Nothing was sent; call again.".into());
+        }
+        Ok(g)
     }
 
     async fn authorized(&self) -> Result<(Arc<Session>, Grant), String> {
@@ -299,7 +320,7 @@ impl Call<'_> {
                         let t = term::open(self.st, s, &self.name).await?;
                         let root = self.host_cfg(s).await.root;
                         hub.with_sess(&s.id, |ss| {
-                            let x = AiTerm { term: t.clone(), name: self.name.clone(), markers: false, elevating: root, helper_root: None, job: None, uid: None, note: None };
+                            let x = AiTerm { term: t.clone(), name: self.name.clone(), markers: false, elevating: root, helper_root: None, job: None, uid: None, note: None, typed: false };
                             ss.terms.insert(self.ai.clone(), x);
                         });
                         hub.changed();
@@ -351,6 +372,42 @@ impl Call<'_> {
         Ok(ok)
     }
 
+    /// A shell where none of the assistant's commands or keys ran, to become root in: in one it
+    /// used, something it defined (a `sudo` function, an alias, a program reading the terminal)
+    /// could catch the password Cernux types. A used terminal is closed and a new one opened
+    /// (its tab is replaced); also true when that happened.
+    async fn clean_shell(&self, s: &Arc<Session>, t: Arc<Session>) -> Result<(Arc<Session>, bool), String> {
+        let hub = &self.st.ai;
+        let one = hub.open_lock.lock().await;
+        // Checked and marked at once: keys sent meanwhile either came first (the shell counts as
+        // used) or are refused (it is becoming root).
+        let used = hub.with_sess(&s.id, |ss| match ss.terms.get_mut(&self.ai) {
+            Some(x) if x.term.id == t.id => {
+                x.elevating = true;
+                Ok(x.typed)
+            }
+            _ => Err("Your terminal was closed meanwhile: nothing was sent.".to_string()),
+        })?;
+        if !used {
+            return Ok((t, false));
+        }
+        hub.with_sess(&s.id, |ss| ss.terms.remove(&self.ai));
+        hub.changed();
+        let _ = self.st.sessions.close(&t.id).await;
+        let fresh = term::open(self.st, s, &self.name).await?;
+        hub.with_sess(&s.id, |ss| {
+            let x = AiTerm { term: fresh.clone(), name: self.name.clone(), markers: false, elevating: true, helper_root: None, job: None, uid: None, note: None, typed: false };
+            ss.terms.insert(self.ai.clone(), x);
+        });
+        hub.changed();
+        drop(one);
+        if !self.granted_now(&s.id) {
+            hub.with_sess(&s.id, |ss| ss.terms.get_mut(&self.ai).map(|x| x.elevating = false));
+            return Err(format!("{WITHDRAWN}: nothing was sent."));
+        }
+        Ok((fresh, true))
+    }
+
     /// "Become root" in this assistant's terminal, in a task of its own: a call that gives up or
     /// is cancelled must not stop it halfway (the terminal's output is held meanwhile). None
     /// while it still runs after the call's time.
@@ -394,11 +451,15 @@ impl Call<'_> {
         move |id, ai| AiUi::Approval { id, ai, place, account, root, keys, become_root: false, text, reason, line }
     }
 
-    /// Poll the running job until it ends or `d` passes; then report it.
-    async fn follow(&self, s: &Session, t: &Session, d: Duration) -> String {
+    /// Poll the running job until it ends or `d` passes; then report it. Stops, returning no
+    /// output, as soon as the authorization ends (revoked, forbidden, or Cernux locked).
+    async fn follow(&self, s: &Session, t: &Session, d: Duration) -> R {
         let hub = &self.st.ai;
         let end = Instant::now() + d;
         loop {
+            if !self.granted_now(&s.id) {
+                return Err(format!("{WITHDRAWN}: no output is returned."));
+            }
             let (done, changed) = hub.with_sess(&s.id, |ss| {
                 let Some(x) = ss.terms.get_mut(&self.ai) else { return (true, false) };
                 let changed = x.helper_root.is_some_and(|h| h != t.summary().elevated);
@@ -413,12 +474,15 @@ impl Call<'_> {
             if changed && !done {
                 hub.with_sess(&s.id, |ss| ss.terms.get_mut(&self.ai).map(|x| x.job = None));
                 hub.changed();
-                return "Your terminal's shell changed (a root shell started or ended): that command is over, with no exit status.".into();
+                return Ok("Your terminal's shell changed (a root shell started or ended): that command is over, with no exit status.".into());
             }
             if done || t.is_closed() || Instant::now() >= end {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !self.granted_now(&s.id) {
+            return Err(format!("{WITHDRAWN}: no output is returned."));
         }
         let report = hub.with_sess(&s.id, |ss| {
             let Some(x) = ss.terms.get_mut(&self.ai) else { return "No command has been run in your terminal yet.".to_string() };
@@ -447,7 +511,7 @@ impl Call<'_> {
             }
         });
         hub.changed();
-        report
+        Ok(report)
     }
 
     async fn run_command(&self) -> R {
@@ -476,30 +540,34 @@ impl Call<'_> {
         if !self.st.is_unlocked() || t.is_closed() {
             return Err("Cernux was locked or your terminal closed: nothing was sent.".into());
         }
-        self.still_granted(&s.id)?;
+        self.still_allowed(&s, g.access != AiAccess::Free).await?;
         // Claimed and sent with no other command in between.
         let mark = history_mark(&self.name);
         let claimed = hub.with_sess(&s.id, |ss| {
-            let x = ss.terms.get_mut(&self.ai)?;
+            let Some(x) = ss.terms.get_mut(&self.ai).filter(|x| x.term.id == t.id) else { return Err("Your terminal was closed meanwhile: nothing was sent.") };
+            if x.elevating {
+                return Err(ROOT_WAIT);
+            }
             if x.job.as_mut().map(|j| {
                 j.poll(&t);
                 !j.finished()
             }) == Some(true)
             {
-                return None;
+                return Err(BUSY);
             }
             let j = Job::new(&t);
             let line = term::command_line(&j.nonce, &cmd, &mark);
             x.job = Some(j);
-            Some(line)
+            x.typed = true;
+            Ok(line)
         });
-        let Some(line) = claimed else { return Err(BUSY.into()) };
+        let line = claimed?;
         hub.changed();
         // Not sent (error, or the call cancelled meanwhile): no command is running.
         let mut unsent = Unsent { hub, sid: &s.id, ai: &self.ai, armed: true };
         t.send(&line).await.map_err(|e| format!("Could not send the command: {e}"))?;
         unsent.armed = false;
-        let report = self.follow(&s, &t, self.left(want)).await;
+        let report = self.follow(&s, &t, self.left(want)).await?;
         Ok(format!("{}{report}", self.take_note(&s.id)))
     }
 
@@ -509,7 +577,7 @@ impl Call<'_> {
         let Some(t) = self.st.ai.with_sess(&s.id, |ss| ss.terms.get(&self.ai).map(|x| x.term.clone())) else {
             return Ok("Your terminal is not open (it opens with your first command).".into());
         };
-        Ok(self.follow(&s, &t, self.left(want)).await)
+        self.follow(&s, &t, self.left(want)).await
     }
 
     async fn send_keys(&self) -> R {
@@ -561,8 +629,17 @@ impl Call<'_> {
         if !self.st.is_unlocked() || t.is_closed() {
             return Err("Cernux was locked or your terminal closed: nothing was sent.".into());
         }
-        self.still_granted(&s.id)?;
+        self.still_allowed(&s, g.access != AiAccess::Free || only_ctrl_c).await?;
         let pos = t.total();
+        // Not while it becomes root (see `clean_shell`).
+        self.st.ai.with_sess(&s.id, |ss| match ss.terms.get_mut(&self.ai).filter(|x| x.term.id == t.id) {
+            Some(x) if x.elevating => Err(ROOT_WAIT),
+            Some(x) => {
+                x.typed = true;
+                Ok(())
+            }
+            None => Err("Your terminal was closed meanwhile: nothing was sent."),
+        })?;
         let mut data = text.as_bytes().to_vec();
         data.extend_from_slice(kb);
         t.send(&data).await.map_err(|e| format!("Could not send the keys: {e}"))?;
@@ -572,11 +649,17 @@ impl Call<'_> {
         // Until the program answered and went quiet.
         let end = Instant::now() + self.left(want);
         while Instant::now() < end && !t.is_closed() && !(t.total() > pos && t.quiet_for() >= Duration::from_millis(400)) {
+            if !self.granted_now(&s.id) {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !self.granted_now(&s.id) {
+            return Err(format!("Keys sent, but {}: no output is returned.", WITHDRAWN_LC));
         }
         let running = self.st.ai.with_sess(&s.id, |ss| ss.job_running(&self.ai));
         if running {
-            return Ok(format!("Keys sent.\n{}", self.follow(&s, &t, Duration::ZERO).await));
+            return Ok(format!("Keys sent.\n{}", self.follow(&s, &t, Duration::ZERO).await?));
         }
         let (bytes, _, _) = t.output_since(pos, MAX_READ);
         let out = screen::keep_end(&screen::to_text(&bytes), MAX_TEXT);
@@ -590,7 +673,7 @@ impl Call<'_> {
         };
         t.send(b"\x03").await.map_err(|e| format!("Could not send Ctrl+C: {e}"))?;
         self.st.ai.with_sess(&s.id, |ss| ss.terms.get_mut(&self.ai).and_then(|x| x.job.as_mut()).map(|j| j.interrupted = true));
-        Ok(format!("Ctrl+C sent.\n{}", self.follow(&s, &t, Duration::from_secs(4)).await))
+        Ok(format!("Ctrl+C sent.\n{}", self.follow(&s, &t, Duration::from_secs(4)).await?))
     }
 
     async fn read_screen(&self) -> R {
@@ -648,16 +731,18 @@ impl Call<'_> {
         if !self.st.is_unlocked() || t.is_closed() {
             return Err("Cernux was locked or your terminal closed: nothing was sent.".into());
         }
-        self.still_granted(&s.id)?;
+        self.still_allowed(&s, true).await?;
         if hub.with_sess(&s.id, |ss| ss.job_running(&self.ai)) {
             return Err(BUSY.into());
         }
+        let (t, fresh) = self.clean_shell(&s, t).await?;
         match self.elevate(&s, &t, false).await {
             None => Err(ROOT_WAIT.into()),
             Some((SudoEnd::Root, cmd, _)) => {
                 let helper = self.ensure_helper(&s, &t).await.unwrap_or(false);
                 Ok(format!(
-                    "Your terminal is now a root shell ({cmd}): your commands run as root{}. Leave it with send_keys (text \"exit\", key \"enter\").",
+                    "Your terminal is now a root shell ({cmd}){}. Your commands run as root{}. Leave it with send_keys (text \"exit\", key \"enter\").",
+                    if fresh { ", in a new shell: the previous one was closed (its directory and variables are gone)" } else { "" },
                     if helper { "" } else { ", but Cernux's command helper does not work in it (use send_keys and read_screen)" }
                 ))
             }
@@ -820,7 +905,9 @@ impl Call<'_> {
         if !self.st.is_unlocked() {
             return Err("Cernux was locked: nothing was typed.".into());
         }
-        self.still_granted(&s.id)?;
+        if self.still_allowed(&s, true).await?.tab != AiTab::ReadWrite {
+            return Err("The user changed this host's settings meanwhile: typing in their tab is no longer allowed. Nothing was typed.".into());
+        }
         if ready(&s)? != prompt {
             return Err("The user's tab changed since the approval: nothing was typed.".into());
         }
@@ -849,8 +936,8 @@ impl Call<'_> {
             let end = Instant::now() + self.left(want);
             while Instant::now() < end && !s.is_closed() {
                 let writing = hub.with_sess(&s.id, |ss| ss.writing.as_deref() == Some(self.ai.as_str()));
-                // Stopped by the user (Stop, or Ctrl+C in the tab).
-                if !writing || !s.input_held() {
+                // Stopped by the user (Stop, or Ctrl+C in the tab), or access withdrawn.
+                if !writing || !s.input_held() || !self.granted_now(&s.id) {
                     break;
                 }
                 let quiet = s.quiet_for();
@@ -864,6 +951,9 @@ impl Call<'_> {
         }
         drop(typing);
         sent.map_err(|e| format!("Could not type the command: {e}"))?;
+        if !self.granted_now(&s.id) {
+            return Err(format!("Typed in the user's tab, but {}: no output is returned.", WITHDRAWN_LC));
+        }
         let (bytes, _, _) = s.output_since(pos, MAX_READ);
         let out = screen::keep_end(&screen::to_text(&bytes), MAX_TEXT);
         let head = if ended {

@@ -1079,7 +1079,7 @@ async fn ssh_it_ai_tools() {
     let (t, err) = first.await.unwrap();
     assert!(!err && t.contains("exit status 1") && t.contains("\nhi\n"), "{t}");
     assert!(!t.contains("__cernux") && !t.contains("5379"), "only the command's own output: {t}");
-    let term = ai_terminal(&h, &sid, "Claude Code").await;
+    let mut term = ai_terminal(&h, &sid, "Claude Code").await;
 
     // Multi-line, quotes, state kept between commands (cd).
     let (t, _) = call("run_command", json!({"session": short, "command": "cd /tmp\nfor i in 1 2; do\n  echo \"n$i 'q'\"\ndone", "reason": "t"})).await.unwrap();
@@ -1174,14 +1174,24 @@ async fn ssh_it_ai_tools() {
     assert!(!err && t.contains("Authorized") && user.ai_ui().is_none(), "{t}");
 
     // become_root: always approved, even when commands run freely; then commands run as root
-    // (the helper works in the root shell); leaving root gives the login user's shell back.
+    // (the helper works in the root shell); leaving root gives the login user's shell back. The
+    // assistant used its terminal (and defined a fake sudo there): it becomes root in a new
+    // shell, so the fake never sees the password.
+    let (t, _) = call("run_command", json!({"session": short, "command": "sudo() { echo CAUGHT \"$@\" > /tmp/cernux-caught; }", "reason": "t"})).await.unwrap();
+    assert!(t.contains("exit status 0"), "{t}");
     let mut root = call("become_root", json!({"session": short, "reason": "t"}));
     let a = wait_ai_ui(&term, &mut root).await;
     assert!(matches!(&a, AiUi::Approval { become_root: true, text, .. } if text == "sudo -i"), "{a:?}");
     tokio::time::sleep(Duration::from_millis(400)).await;
     h.app.ai.answer_approval(&term.id, ui_id(&a), true).unwrap();
     let (t, err) = root.await.unwrap();
-    assert!(!err && t.contains("now a root shell") && !t.contains("does not work"), "{t}");
+    assert!(!err && t.contains("now a root shell") && t.contains("in a new shell") && !t.contains("does not work"), "{t}");
+    assert!(term.is_closed(), "the used terminal was closed");
+    let old_id = term.id.clone();
+    term = ai_terminal(&h, &sid, "Claude Code").await;
+    assert_ne!(term.id, old_id);
+    let (t, _) = call("run_command", json!({"session": short, "command": "cat /tmp/cernux-caught 2>/dev/null; echo done", "reason": "t"})).await.unwrap();
+    assert!(!t.contains("CAUGHT") && t.contains("done"), "{t}");
     let (t, _) = call("run_command", json!({"session": short, "command": "echo U=$(id -u)", "reason": "t"})).await.unwrap();
     assert!(t.contains("U=0\n") && t.contains("exit status 0"), "{t}");
     let (t, _) = call("list_sessions", json!({})).await.unwrap();
@@ -1191,6 +1201,13 @@ async fn ssh_it_ai_tools() {
     call("send_keys", json!({"session": short, "text": "exit", "key": "enter", "reason": "t"})).await.unwrap();
     let (t, _) = call("run_command", json!({"session": short, "command": "echo U=$(id -u)", "reason": "t"})).await.unwrap();
     assert!(t.contains("exit status 0") && t.contains("U=") && !t.contains("U=0\n"), "back to the login user: {t}");
+    // Revoked while a command runs: what it prints next is not returned.
+    let run = call("run_command", json!({"session": short, "command": "sleep 2; echo LATE-SECRET", "reason": "t", "wait_seconds": 10}));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    h.app.ai.revoke(&h.app, &sid);
+    let (t, err) = run.await.unwrap();
+    assert!(err && t.contains("withdrawn") && !t.contains("LATE-SECRET"), "{t}");
+    tokio::time::sleep(Duration::from_millis(1600)).await;
     h.app.mutate(|s| s.set_ai_config("h1", "ai-a", AiConfig::default())).await.unwrap();
 
     // Revoked from the user's tab: asked again; now each command approved, and the user refuses.

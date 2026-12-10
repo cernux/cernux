@@ -826,7 +826,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                 let names = app.read(|s| s.providers.iter().filter(|p| p.enabled).map(|p| (p.id.clone(), p.name.clone())).collect::<Vec<_>>()).await.unwrap_or_default();
                 names.into_iter().filter(|(id, _)| plan.allowed.contains(id)).map(|(id, name)| SaveTarget { id, name }).collect()
             };
-            app.offer_save(&token, pid, &username, &plan.address, plan.port, &plan.title, pw.clone());
+            app.offer_save(&token, pid, plan.context_id.clone(), &username, &plan.address, plan.port, &plan.title, pw.clone());
             ctx.emit(ConnectEvent::SaveOffer { token, title: format!("{username}@{}", plan.title), providers });
         }
     }
@@ -897,7 +897,6 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     };
     let session = app.sessions.register(title.clone(), summary, meta, handle, read, write);
     ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title, summary: session.summary() });
-    let _ = plan.context_id;
 
     // ---- 5. Optional sudo (opt-in)
     if let Some(src) = &req.sudo {

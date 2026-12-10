@@ -238,10 +238,14 @@ impl ServerCertVerifier for Verifier {
     ) -> Result<ServerCertVerified, rustls::Error> {
         let fp = sha256(end_entity.as_ref());
         *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(fp);
-        if self.pin == Some(fp) {
+        match self.pin {
             // The exact certificate the user confirmed: name and chain are not checked; the
             // handshake signature below still proves the server holds its private key.
-            return Ok(ServerCertVerified::assertion());
+            Some(p) if p == fp => return Ok(ServerCertVerified::assertion()),
+            // Any other one is refused, even one a known authority issued: the user confirms
+            // the new certificate (a renewal) or finds out who is in between.
+            Some(_) => return Err(rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure)),
+            None => {}
         }
         // Windows and macOS ask the system, which may fetch revocation data over the network
         // (up to 10 s on Windows): not on an async worker. Elsewhere this is quick CPU work.
@@ -267,6 +271,7 @@ fn cert_problem(e: &std::io::Error) -> Option<String> {
         rustls::Error::InvalidCertificate(c) => Some(
             match c {
                 rustls::CertificateError::UnknownIssuer => "self-signed or issued by an unknown authority".to_string(),
+                rustls::CertificateError::ApplicationVerificationFailure => "not the certificate you confirmed".to_string(),
                 rustls::CertificateError::Expired | rustls::CertificateError::ExpiredContext { .. } => "expired".to_string(),
                 rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. } => {
                     "issued for another name".to_string()
@@ -567,8 +572,11 @@ mod tests {
         let ca = d.path().join("ca.pem");
         std::fs::write(&ca, &p.ca_pem).unwrap();
         let roots = load_ca_file(&ca.to_string_lossy()).unwrap();
-        let r = request("GET", &url, &[], None, &Trust { extra_roots: roots, pin_sha256: None }).await.unwrap();
+        let r = request("GET", &url, &[], None, &Trust { extra_roots: roots.clone(), pin_sha256: None }).await.unwrap();
         assert_eq!(r.status, 200);
+        // Confirmed another certificate: refused even though a trusted authority issued this one.
+        let both = Trust { extra_roots: roots, pin_sha256: Some(sha256(b"another certificate")) };
+        assert!(matches!(request("GET", &url, &[], None, &both).await, Err(NetError::Untrusted { changed: true, .. })));
     }
 
     #[tokio::test]

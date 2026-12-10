@@ -243,9 +243,22 @@ fn preceded_by_version_word(s: &str, start: usize) -> bool {
 }
 
 fn scan(s: &str) -> Vec<Found> {
-    let b = s.as_bytes();
     let mut out = Vec::new();
-    let mut taken = vec![false; b.len()];
+    scan_each(s, |f| {
+        out.push(f);
+        true
+    });
+    out
+}
+
+/// Every address in `s`, in order, handed to `emit` (nothing accumulates here: a file repeating
+/// one address millions of times costs no memory); stops when `emit` returns false.
+fn scan_each(s: &str, mut emit: impl FnMut(Found) -> bool) {
+    let b = s.as_bytes();
+    // Bytes inside an IPv6 address (one bit each): the IPv4 pass skips them.
+    let mut taken = vec![0u64; b.len() / 64 + 1];
+    let take = |taken: &mut Vec<u64>, from: usize, to: usize| (from..to).for_each(|t| taken[t / 64] |= 1 << (t % 64));
+    let is_taken = |taken: &Vec<u64>, t: usize| taken[t / 64] >> (t % 64) & 1 == 1;
 
     // ---- IPv6 (bracketed and bare); done first so embedded IPv4 is not double counted.
     let mut i = 0;
@@ -258,8 +271,10 @@ fn scan(s: &str) -> Vec<Found> {
                 if addr.contains(':') {
                     if let Ok(ip) = addr.parse::<Ipv6Addr>() {
                         let end = i + 2 + rel;
-                        out.push(Found { normalized: normalize_ip(IpAddr::V6(ip)), text: s[i..end].to_string(), kind: classify_v6(ip) });
-                        taken[i..end].iter_mut().for_each(|t| *t = true);
+                        if !emit(Found { normalized: normalize_ip(IpAddr::V6(ip)), text: s[i..end].to_string(), kind: classify_v6(ip) }) {
+                            return;
+                        }
+                        take(&mut taken, i, end);
                         i = end;
                         continue;
                     }
@@ -303,8 +318,10 @@ fn scan(s: &str) -> Vec<Found> {
                         Some((_, k2)) => (Kind::Special(SpecialReason::Cidr), k2),
                         None => (classify_v6(ip), k),
                     };
-                    out.push(Found { normalized: normalize_ip(IpAddr::V6(ip)), text: s[i..k2].to_string(), kind });
-                    taken[i..k2].iter_mut().for_each(|t| *t = true);
+                    if !emit(Found { normalized: normalize_ip(IpAddr::V6(ip)), text: s[i..k2].to_string(), kind }) {
+                        return;
+                    }
+                    take(&mut taken, i, k2);
                     i = k2;
                     continue;
                 }
@@ -316,7 +333,7 @@ fn scan(s: &str) -> Vec<Found> {
     // ---- IPv4
     let mut i = 0;
     while i < b.len() {
-        if taken[i] || !b[i].is_ascii_digit() || (i > 0 && (is_alnum(b[i - 1]) || b[i - 1] == b'.')) {
+        if is_taken(&taken, i) || !b[i].is_ascii_digit() || (i > 0 && (is_alnum(b[i - 1]) || b[i - 1] == b'.')) {
             i += 1;
             continue;
         }
@@ -381,10 +398,11 @@ fn scan(s: &str) -> Vec<Found> {
                 }
             }
         };
-        out.push(Found { normalized: ip.to_string(), text: s[i..end].to_string(), kind });
+        if !emit(Found { normalized: ip.to_string(), text: s[i..end].to_string(), kind }) {
+            return;
+        }
         i = end;
     }
-    out
 }
 
 /// Extract usable hosts and special candidates from text.
@@ -392,15 +410,16 @@ pub fn extract(text: &str, max_hosts: usize) -> Extraction {
     let mut ex = Extraction::default();
     let mut seen_hosts = HashSet::new();
     let mut seen_special = HashSet::new();
-    for f in scan(text) {
+    // Deduplicated as found; past the host limit the scan stops (the list is cut anyway).
+    scan_each(text, |f| {
         match f.kind {
             Kind::Host => {
                 if seen_hosts.contains(&f.normalized) {
-                    continue;
+                    return true;
                 }
                 if ex.hosts.len() >= max_hosts {
                     ex.truncated = true;
-                    continue;
+                    return false;
                 }
                 seen_hosts.insert(f.normalized.clone());
                 ex.hosts.push(f.normalized);
@@ -411,7 +430,8 @@ pub fn extract(text: &str, max_hosts: usize) -> Extraction {
                 }
             }
         }
-    }
+        true
+    });
     ex
 }
 
@@ -595,4 +615,14 @@ mod tests {
         assert!(ex.special.iter().all(|s| s.text.len() < 200), "zone id copied in full");
     }
 
+    #[test]
+    fn repeated_addresses_and_the_host_limit() {
+        let ex = extract(&"10.0.0.1 [2001:db8::1] ".repeat(200_000), 100);
+        assert_eq!(ex.hosts, vec!["2001:db8::1".to_string(), "10.0.0.1".to_string()]);
+        assert!(!ex.truncated);
+        let many: String = (1..=20).map(|i| format!("10.0.0.{i}\n")).collect();
+        let ex = extract(&many, 5);
+        assert_eq!(ex.hosts.len(), 5);
+        assert!(ex.truncated);
+    }
 }

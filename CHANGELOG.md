@@ -14,6 +14,25 @@
 * The window flashes in the taskbar when an assistant's bar, a connection's question or the sudo
   password bar waits for you; approval buttons react almost at once (0.3 s instead of 1.5 s).
 
+**Fixed** (an external read-only audit)
+* AI assistants: hidden text followed by a tab in the output could hang Cernux's assistants
+  (approvals, Revoke, lock).
+* AI assistants: "Become root" in a terminal the assistant already used now runs in a new shell,
+  so nothing it defined there can read the password Cernux types.
+* AI assistants: Revoke, the lock and a host set to Forbidden also stop a command's output from
+  reaching the assistant; changed host settings apply to a command about to be sent.
+* Proxmox VE / Zabbix: a confirmed certificate is the only one accepted for that server; another
+  one is refused even when a trusted authority issued it.
+* A saved SSH password is forgotten when its connection moves to another context (the same
+  address there can be another machine), also while the "save it?" offer waits.
+* Locking hides everything at once; slow password managers or connections no longer keep the
+  windows visible. SFTP sessions and transfers are all stopped, even when one is slow to close.
+* SFTP: replacing a file on a server without atomic rename could lose the original if the final
+  rename failed; the original now waits aside and comes back.
+* Importing a huge file that repeats one address no longer uses gigabytes of memory.
+* SFTP: a slow listing no longer replaces the folder you went to meanwhile.
+* Secrets are serialized into buffers of exactly the right size (no unwiped copies freed).
+
 ## 0.3.0 — 2026-12-09
 
 **New**

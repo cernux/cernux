@@ -344,7 +344,7 @@ impl Conn {
         payload.insert("action".into(), json!(action));
         // The payload may hold a password (set-login): wipe the JSON and its serialized copy.
         let mut v = Value::Object(payload);
-        let pt = crate::vault::to_json_zeroizing(&v, 0).map_err(|_| KpError::Protocol("serialize"));
+        let pt = crate::vault::to_json_zeroizing(&v).map_err(|_| KpError::Protocol("serialize"));
         scrub_json(&mut v);
         let pt = pt?;
         let ct = box_seal(&host, &self.secret, &nonce, &pt);

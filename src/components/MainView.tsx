@@ -190,16 +190,26 @@ export default function MainView() {
         .then((list) => {
           const fresh = list.filter((x) => x.ai_of && !x.closed && (!x.window || x.window === "main"));
           if (!fresh.length) return;
+          const alive = new Set(list.filter((x) => !x.closed).map((x) => x.id));
+          // Old terminal -> its replacement (the assistant became root in a new shell).
+          const swapped = new Map<string, string>();
           setTabs((tabs) => {
             let n = tabs;
             for (const s of fresh) {
               if (n.some((t) => t.sessionId === s.id)) continue;
-              const at = n.findIndex((t) => t.sessionId === s.ai_of);
               const tab = { sessionId: s.id, title: s.title, closed: false, hostKey: s.subject || undefined, num: nextNum(n, s.title), aiOf: s.ai_of! };
+              const old = n.findIndex((t) => t.aiOf === s.ai_of && t.title === s.title && !alive.has(t.sessionId));
+              if (old >= 0) {
+                swapped.set(n[old].sessionId, s.id);
+                n = n.map((t, i) => (i === old ? { ...tab, num: t.num } : t));
+                continue;
+              }
+              const at = n.findIndex((t) => t.sessionId === s.ai_of);
               n = at < 0 ? [...n, tab] : [...n.slice(0, at + 1), tab, ...n.slice(at + 1)];
             }
             return n;
           });
+          setActive((a) => (a && swapped.get(a)) || a);
         })
         .catch(() => {});
     });
@@ -244,7 +254,7 @@ export default function MainView() {
     const w = Object.values(aiStatus).find(
       (c) => c.terminal_of && c.user_session === sid && c.state === "approval" && tabs.some((t) => t.sessionId === c.session_id),
     );
-    return w ? { name: w.terminal_of!, show: () => setActive(w.session_id) } : undefined;
+    return w ? { name: w.terminal_of!, sessionId: w.session_id, show: () => setActive(w.session_id) } : undefined;
   };
 
   const openDialog = (kind: "settings" | "import" | "host" | "profile", id: string | null = null) =>

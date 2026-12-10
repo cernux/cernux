@@ -78,6 +78,7 @@ pub struct AppState {
 /// A typed password the user may choose to save (D34).
 pub struct PendingSave {
     pub profile_id: String,
+    pub context_id: Option<String>,
     pub username: String,
     pub address: String,
     pub port: u16,
@@ -133,7 +134,7 @@ impl AppState {
 
     /// Keep a typed password until the user answers the "save it?" question (or 5 minutes).
     #[allow(clippy::too_many_arguments)]
-    pub fn offer_save(&self, token: &str, profile_id: &str, username: &str, address: &str, port: u16, title: &str, password: zeroize::Zeroizing<String>) {
+    pub fn offer_save(&self, token: &str, profile_id: &str, context_id: Option<String>, username: &str, address: &str, port: u16, title: &str, password: zeroize::Zeroizing<String>) {
         // A connection task that finishes after a lock must not keep the typed password.
         if !self.is_unlocked() {
             return;
@@ -144,6 +145,7 @@ impl AppState {
             token.to_string(),
             PendingSave {
                 profile_id: profile_id.into(),
+                context_id,
                 username: username.into(),
                 address: address.into(),
                 port,
@@ -488,30 +490,14 @@ impl AppState {
         let (disconnect, revoke_ai) = disconnect;
         // AI assistants: pending requests end now; their authorizations too (setting, D43).
         self.ai.on_lock(revoke_ai);
-        // Password managers: closed at once (a provider refuses any further work even if its
-        // lock below times out behind a slow CLI call), then locked in parallel.
-        let provs: Vec<_> = self.providers.write().await.drain().map(|(_, p)| p).collect();
-        for p in &provs {
-            p.close();
-        }
-        let mut locks = tokio::task::JoinSet::new();
-        for p in provs {
-            locks.spawn(async move { p.lock().await });
-        }
-        // Wait at most 15 s; a lock stuck behind a slow CLI call keeps running in the background
-        // and still logs out and deletes the CLI data once that call ends.
-        let _ = tokio::time::timeout(Duration::from_secs(15), async { while locks.join_next().await.is_some() {} }).await;
-        locks.detach_all();
-        providers::bitwarden::cleanup_runtime(&self.runtime_dir());
-        // Never hang the lock on a stalled SSH connection.
-        let _ = tokio::time::timeout(Duration::from_secs(10), self.sessions.on_lock(disconnect)).await;
-        // SFTP gives file access on the server: always closed on lock.
-        let _ = tokio::time::timeout(Duration::from_secs(10), self.sftp.close_all()).await;
+        // The interface is locked at once (nothing is shown while the slower work below runs):
+        // no view gets output, and the windows that show data are closed.
+        self.sessions.detach_views();
         if let Some(app) = self.app.get() {
-            // Close detached terminal windows (sessions stay in the backend) and SFTP windows.
+            // Detached terminal windows (sessions stay in the backend), SFTP windows (their
+            // sessions are closed below), and dialogs (Settings, Import, editors).
             let mut labels: Vec<String> = self.detached.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
             labels.extend(self.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(l, _)| l));
-            // Dialog windows (Settings, Import, editors) show and change app data.
             labels.extend(app.webview_windows().into_keys().filter(|l| l.starts_with(crate::commands::DLG)));
             self.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).clear();
             self.sync_reports.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -524,6 +510,31 @@ impl AppState {
                 let _ = app.emit("app-locked", LockedEvent { reason: reason.to_string() });
             }
         }
+        // Password managers: closed at once (a provider refuses any further work even if its
+        // lock below times out behind a slow CLI call), then locked in parallel.
+        let provs: Vec<_> = self.providers.write().await.drain().map(|(_, p)| p).collect();
+        for p in &provs {
+            p.close();
+        }
+        let mut locks = tokio::task::JoinSet::new();
+        for p in provs {
+            locks.spawn(async move { p.lock().await });
+        }
+        // Wait at most 15 s; a lock stuck behind a slow CLI call keeps running in the background
+        // and still logs out and deletes the CLI data once that call ends. Meanwhile SFTP, which
+        // gives file access on the server, is closed (always on lock; its sessions leave the
+        // registry and its transfers are stopped before any wait).
+        let managers = async {
+            let _ = tokio::time::timeout(Duration::from_secs(15), async { while locks.join_next().await.is_some() {} }).await;
+        };
+        let sftp = async {
+            let _ = tokio::time::timeout(Duration::from_secs(10), self.sftp.close_all()).await;
+        };
+        tokio::join!(managers, sftp);
+        locks.detach_all();
+        providers::bitwarden::cleanup_runtime(&self.runtime_dir());
+        // Never hang the lock on a stalled SSH connection.
+        let _ = tokio::time::timeout(Duration::from_secs(10), self.sessions.on_lock(disconnect)).await;
     }
 
     /// Destructive local reset (forgotten password). External vaults are untouched.

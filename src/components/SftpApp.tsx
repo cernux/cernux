@@ -213,12 +213,18 @@ export default function SftpApp() {
     });
   };
 
-  /** Show a folder (returns the folder shown, null if it could not be listed). A new folder
-   * clears that side's filter. */
-  const loadLocal = useCallback(async (path: string, how: Nav = "push"): Promise<string | null> => {
+  /** Each side's latest listing request: an older answer arriving later (a slow refresh, the
+   * end of a transfer) is dropped, so it never replaces the folder chosen since. */
+  const listGen = useRef<Record<Side, number>>({ local: 0, remote: 0 });
+
+  /** Show a folder (returns the folder shown, null if it could not be listed, undefined if
+   * another folder was asked for meanwhile). A new folder clears that side's filter. */
+  const loadLocal = useCallback(async (path: string, how: Nav = "push"): Promise<string | null | undefined> => {
+    const gen = ++listGen.current.local;
     setLocal((p) => ({ ...p, loading: true }));
     try {
       const l = await api.sftpListLocal(path);
+      if (gen !== listGen.current.local) return undefined;
       recordNav("local", l.path, how);
       setLocal((p) => {
         if (p.path !== l.path) setFilters((f) => ({ ...f, local: "" }));
@@ -226,16 +232,19 @@ export default function SftpApp() {
       });
       return l.path;
     } catch (e) {
+      if (gen !== listGen.current.local) return undefined;
       setLocal((p) => ({ ...p, loading: false, error: errorMessage(e) }));
       return null;
     }
   }, []);
 
   const loadRemote = useCallback(
-    async (path: string, id = sftpIdRef.current, how: Nav = "push"): Promise<string | null> => {
+    async (path: string, id = sftpIdRef.current, how: Nav = "push"): Promise<string | null | undefined> => {
+      const gen = ++listGen.current.remote;
       setRemote((p) => ({ ...p, loading: true }));
       try {
         const l = await api.sftpListRemote(id, path);
+        if (gen !== listGen.current.remote) return undefined;
         recordNav("remote", l.path, how);
         setRemote((p) => {
           if (p.path !== l.path) setFilters((f) => ({ ...f, remote: "" }));
@@ -243,6 +252,7 @@ export default function SftpApp() {
         });
         return l.path;
       } catch (e) {
+        if (gen !== listGen.current.remote) return undefined;
         setRemote((p) => ({ ...p, loading: false, error: errorMessage(e) }));
         return null;
       }
@@ -265,10 +275,10 @@ export default function SftpApp() {
         setRecents({ local: i.recent_local, remote: i.recent_remote });
         document.title = `SFTP - ${i.title}`;
         loadLocal(i.local_start ?? i.local_home).then((ok) => {
-          if (!ok && i.local_start) loadLocal(i.local_home);
+          if (ok === null && i.local_start) loadLocal(i.local_home);
         });
         loadRemote(i.remote_start ?? i.remote_home, i.sftp_id).then((ok) => {
-          if (!ok && i.remote_start) loadRemote(i.remote_home, i.sftp_id);
+          if (ok === null && i.remote_start) loadRemote(i.remote_home, i.sftp_id);
         });
       })
       .catch((e) => setFatal(errorMessage(e)));
@@ -699,7 +709,7 @@ export default function SftpApp() {
     setRp(null);
     if (!path) return;
     setFocus(side);
-    if (!(await (side === "local" ? loadLocal(path) : loadRemote(path)))) {
+    if ((await (side === "local" ? loadLocal(path) : loadRemote(path))) === null) {
       forgetRecent(side, path);
       setHint(`${path} could not be opened; removed from recent folders.`);
     }

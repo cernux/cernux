@@ -1025,6 +1025,7 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         Some(k) => Some(clean_login_key(k)?),
         None => None,
     };
+    let forbidden = forbidden_ais(patch.ai.as_ref());
     st.mutate(|s| {
         let sudo = clean_sudo(s, patch.sudo)?;
         let h = s.host(&host_id)?.clone();
@@ -1046,7 +1047,14 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         }
         Ok(())
     })
-    .await
+    .await?;
+    st.ai.forbid_on(&st, &host_id, &forbidden);
+    Ok(())
+}
+
+/// Assistants a host's new AI settings forbid.
+fn forbidden_ais(m: Option<&BTreeMap<String, AiConfig>>) -> Vec<String> {
+    m.map(|m| m.iter().filter(|(_, c)| c.access == AiAccess::Forbidden).map(|(k, _)| k.clone()).collect()).unwrap_or_default()
 }
 
 /// Remember the sudo choice made in the connection dialog (explicit user opt-in): whether to
@@ -1599,6 +1607,7 @@ pub struct ProfileInput {
 #[tauri::command]
 pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> AppResult<String> {
     data_window(&w)?;
+    let forbidden = forbidden_ais(input.ai.as_ref());
     let name = clean_name(&input.name, "name")?;
     let address = normalize_address(&input.address)?;
     let username = input.username.trim().to_string();
@@ -1622,7 +1631,7 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             return Err(AppError::invalid("Select a private key file."));
         }
     }
-    st.mutate(|s| {
+    let id = st.mutate(|s| {
         if let Some(c) = &input.context_id {
             if s.context(c).is_none() {
                 return Err(AppError::NotFound("context".into()));
@@ -1726,7 +1735,9 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
         }
         Ok(id)
     })
-    .await
+    .await?;
+    st.ai.forbid_on(&st, &format!("p:{id}"), &forbidden);
+    Ok(id)
 }
 
 #[tauri::command]
@@ -1795,14 +1806,23 @@ pub async fn password_save(w: WebviewWindow, st: S<'_>, token: String, provider_
             })
             .await;
     }
+    const CHANGED: &str = "The connection was changed meanwhile: save the password from its Edit window.";
+    // Never attach the password to another server account (the connection may have been edited,
+    // or moved to another context, during the offer).
+    let same = move |p: &crate::model::Profile, o: &crate::state::PendingSave| {
+        p.context_id == o.context_id && p.address == o.address && p.port == o.port && (p.username.is_empty() || p.username == o.username)
+    };
     let mut new_ref: Option<String> = None;
     if let Some(pid) = &provider_id {
-        let allowed = st
-            .read(|s| {
-                let ctx = s.profile(&offer.profile_id).ok().and_then(|p| p.context_id.clone());
-                s.allowed_providers(ctx.as_deref()).contains(pid)
+        let (allowed, unchanged) = st
+            .read(|s| match s.profile(&offer.profile_id) {
+                Ok(p) => (s.allowed_providers(p.context_id.as_deref()).contains(pid), same(p, &offer)),
+                Err(_) => (false, false),
             })
             .await?;
+        if !unchanged {
+            return Err(AppError::invalid(CHANGED));
+        }
         if !allowed {
             return Err(AppError::invalid("This password manager is not allowed for this connection."));
         }
@@ -1825,10 +1845,8 @@ pub async fn password_save(w: WebviewWindow, st: S<'_>, token: String, provider_
     st.mutate(move |s| {
         let id = offer.profile_id.clone();
         let p = s.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("connection".into()))?;
-        // The connection may have been edited during the offer: never attach the password to
-        // another server.
-        if p.address != offer.address || p.port != offer.port || (!p.username.is_empty() && p.username != offer.username) {
-            return Err(AppError::invalid("The connection was changed meanwhile: save the password from its Edit window."));
+        if !same(p, &offer) {
+            return Err(AppError::invalid(CHANGED));
         }
         if let (Some(pid), Some(r)) = (&provider_id, &new_ref) {
             let cref = CredentialRef { provider_id: pid.clone(), credential_ref: r.clone() };

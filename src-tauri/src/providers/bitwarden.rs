@@ -814,7 +814,7 @@ impl CredentialProvider for BitwardenProvider {
         });
         // `bw create item` reads the base64-encoded JSON from standard input. Every copy of the
         // password (JSON value, serialized bytes, base64) is wiped after use.
-        let json = crate::vault::to_json_zeroizing(&item, 0).map_err(|e| e.to_string());
+        let json = crate::vault::to_json_zeroizing(&item).map_err(|e| e.to_string());
         scrub_json(&mut item);
         let json = json?;
         let encoded = Zeroizing::new(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, json.as_slice()).into_bytes());

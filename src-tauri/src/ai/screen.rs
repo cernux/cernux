@@ -268,12 +268,8 @@ pub fn to_text(bytes: &[u8]) -> String {
             }
             '\r' => g.col = 0,
             '\u{8}' => g.col = g.col.saturating_sub(1),
-            '\t' => {
-                let to = ((g.col / 8) + 1) * 8;
-                while g.col < to && g.col < MAX_COL {
-                    g.put(' ');
-                }
-            }
+            // A tab moves the cursor (what it passes over is kept, as in a terminal).
+            '\t' => g.col = (((g.col / 8) + 1) * 8).min(MAX_COL),
             '\u{1b}' => match it.next() {
                 Some('[') => {
                     let mut params = String::new();
@@ -363,6 +359,9 @@ mod tests {
     #[test]
     fn concealed_text_and_cleared_screen_are_dropped() {
         assert_eq!(to_text(b"key: \x1b[8msecret\x1b[0m end"), "key:  end");
+        // Tabs while concealed (once an endless loop).
+        assert_eq!(to_text(b"\x1b[8m\tx\t\x1b[0m\ty"), format!("{}y", " ".repeat(24)));
+        assert_eq!(to_text(b"a\tb\rc"), "c       b");
         assert_eq!(to_text(b"old stuff\r\n\x1b[H\x1b[2Jnew"), "new");
     }
 
