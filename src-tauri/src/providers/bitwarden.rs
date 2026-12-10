@@ -203,6 +203,54 @@ fn is_loopback_http(u: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Candidate executables: the configured path (a file, or a folder containing bw), then
+/// PATH, then usual install locations that are missing from PATH when the app is started
+/// from a desktop menu (npm global, ~/.local/bin, snap, Homebrew, nvm, Volta...). Also what the
+/// first steps look at to detect the CLI (files only, nothing run).
+pub fn executables(cli_path: Option<&str>) -> Vec<String> {
+    let names: &[&str] = if cfg!(windows) { &["bw.exe", "bw.cmd"] } else { &["bw"] };
+    if let Some(p) = cli_path {
+        let path = std::path::Path::new(p);
+        if path.is_dir() {
+            return names.iter().map(|n| path.join(n).to_string_lossy().to_string()).collect();
+        }
+        return vec![p.to_string()];
+    }
+    let mut v: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let home = crate::model::home_dir();
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(h) = &home {
+        for d in [".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin"] {
+            dirs.push(h.join(d));
+        }
+        // nvm: newest installed Node version first.
+        if let Ok(rd) = std::fs::read_dir(h.join(".nvm/versions/node")) {
+            let mut vers: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            vers.sort_by_key(|p| node_version_key(p)); // numeric: v22 after v9
+            dirs.extend(vers.into_iter().rev().map(|p| p.join("bin")));
+        }
+    }
+    for d in ["/usr/local/bin", "/usr/bin", "/snap/bin", "/opt/homebrew/bin", "/var/lib/flatpak/exports/bin"] {
+        dirs.push(d.into());
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(std::path::PathBuf::from(local).join("Programs").join("Bitwarden CLI"));
+    }
+    for d in dirs {
+        for n in names {
+            let f = d.join(n);
+            if f.is_file() {
+                v.push(f.to_string_lossy().to_string());
+            }
+        }
+    }
+    v.dedup();
+    v
+}
+
 /// "v22.11.0" -> (22, 11, 0) for sorting nvm's folders by version (not as text).
 fn node_version_key(p: &std::path::Path) -> (u32, u32, u32) {
     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -303,51 +351,8 @@ impl BitwardenProvider {
         }
     }
 
-    /// Candidate executables: the configured path (a file, or a folder containing bw), then
-    /// PATH, then usual install locations that are missing from PATH when the app is started
-    /// from a desktop menu (npm global, ~/.local/bin, snap, Homebrew, nvm, Volta...).
     fn executables(&self) -> Vec<String> {
-        let names: &[&str] = if cfg!(windows) { &["bw.exe", "bw.cmd"] } else { &["bw"] };
-        if let Some(p) = &self.cli_path {
-            let path = std::path::Path::new(p);
-            if path.is_dir() {
-                return names.iter().map(|n| path.join(n).to_string_lossy().to_string()).collect();
-            }
-            return vec![p.clone()];
-        }
-        let mut v: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from);
-        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-        if let Some(h) = &home {
-            for d in [".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin"] {
-                dirs.push(h.join(d));
-            }
-            // nvm: newest installed Node version first.
-            if let Ok(rd) = std::fs::read_dir(h.join(".nvm/versions/node")) {
-                let mut vers: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-                vers.sort_by_key(|p| node_version_key(p)); // numeric: v22 after v9
-                dirs.extend(vers.into_iter().rev().map(|p| p.join("bin")));
-            }
-        }
-        for d in ["/usr/local/bin", "/usr/bin", "/snap/bin", "/opt/homebrew/bin", "/var/lib/flatpak/exports/bin"] {
-            dirs.push(d.into());
-        }
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            dirs.push(std::path::PathBuf::from(appdata).join("npm"));
-        }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(std::path::PathBuf::from(local).join("Programs").join("Bitwarden CLI"));
-        }
-        for d in dirs {
-            for n in names {
-                let f = d.join(n);
-                if f.is_file() {
-                    v.push(f.to_string_lossy().to_string());
-                }
-            }
-        }
-        v.dedup();
-        v
+        executables(self.cli_path.as_deref())
     }
 
     /// Human-readable reason why the executable could not be started (no secrets involved).

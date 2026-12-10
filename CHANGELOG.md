@@ -46,8 +46,9 @@
   while the server ignores a channel request still disconnects it; terminal and SFTP windows keep
   Cernux unlocked only while focused; the vault is not written again when a remembered entry is
   confirmed again.
-* Windows: the home folder is the user's profile (not a HOME set by Git); the Bitwarden CLI
-  installed with npm (bw.cmd) is detected.
+* The first steps look for the Bitwarden CLI where its connector finds it (npm, including bw.cmd
+  on Windows, nvm, Volta...). On Windows the home folder is the user's profile (not a HOME set by
+  Git).
 
 ## 0.3.1 — 2026-12-10
 

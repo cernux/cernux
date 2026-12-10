@@ -1622,6 +1622,21 @@ try {
         await waitFor(async () => (await tabsN()) === n + 3 && (await termText()).includes("alice@"), "its tab, active");
         await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
         await waitFor(async () => (await tabsN()) === n + 2, "closed");
+        // A server still "Ask me" for it: listed without account or address, and I am asked
+        // before it connects (Cancel: nothing opened).
+        const askLine = (await ai2.call("list_hosts")).text.split("\n").find((l) => l.includes("asked before you connect"));
+        // saved-srv (D34 step) is still "Ask me" for it: then the check must run.
+        assert.ok(askLine || !(await byText(".sidebar .host", "saved-srv")), "saved-srv listed as Ask me");
+        if (askLine) {
+          console.log(`     ("Ask me" server checked: ${askLine.slice(0, 60)}...)`);
+          assert.ok(!/@|127\.0\.0\.1/.test(askLine), askLine);
+          const asked = ai2.call("open_connection", { host: askLine.match(/^- (\S+): "/)[1], reason: "e2e ask" });
+          await waitFor(() => byText(".modal", "wants to connect"), "asked before the assistant connects");
+          await clickText(".modal button", "Cancel");
+          r = await asked;
+          assert.ok(r.error && r.text.includes("not opened"), r.text);
+          assert.equal(await tabsN(), n + 2, "no tab opened");
+        }
       } finally {
         ai2.p.stdin.end();
       }

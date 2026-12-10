@@ -37,8 +37,9 @@ itself; it only lets anyone check. A security review is planned before version 1
   old package cannot be passed off as a new one. Installing always waits for your click. The
   check (after unlocking, then once a day) sends only the request itself (switch it off in Settings
   › General).
-* **The interface.** The window (WebView) never receives secrets, has no access to your files or
-  to a shell, and runs under a strict content policy. Every action is checked in the backend:
+* **The interface.** The window (WebView) never receives secrets (one exception: an AI
+  assistant's key, shown in its setup instructions for you to copy), has no access to your files
+  or to a shell, and runs under a strict content policy. Every action is checked in the backend:
   is Cernux unlocked, and is the window allowed to do this?
 
 ## What Cernux cannot protect against
@@ -55,7 +56,9 @@ itself; it only lets anyone check. A security review is planned before version 1
 * Server-key checks are never switched off; TLS certificate checks are never switched off either.
 * Secrets never go on a command line, in logs, events, URLs, Cernux's own environment, or files.
   Password-manager programs get them on standard input, or in their own environment when they
-  have no other way.
+  have no other way. The exception is an AI assistant's key, which has to reach the assistant:
+  it is in that assistant's configuration (its file, the `.mcpb` you save, or the setup command
+  for Claude Code, which you run yourself) and is passed to `cernux mcp` in its environment.
 * Secrets in memory live in buffers that are wiped when no longer needed (best effort); core dumps
   are disabled; release builds unwind on panic so the wiping still happens.
 * Stored credentials belong to what they were given for (a server, a program, a certificate, an

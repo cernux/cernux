@@ -114,6 +114,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_context_used_by_a_manual_connection_is_not_deleted() {
+        let mut s: crate::model::State = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "contexts": [{"id": "c1", "name": "Client", "allowed_providers": ["kp"]}, {"id": "c2", "name": "Empty"}],
+            "profiles": [{"id": "p1", "name": "P", "context_id": "c1", "address": "10.0.0.1", "port": 22, "username": "u",
+                          "auth": {"type": "ask_password"}, "sudo": {"enabled": false}}]
+        }))
+        .unwrap();
+        let e = super::contexts::delete_context(&mut s, "c1").unwrap_err();
+        assert!(e.to_string().contains("\"P\" uses this context"), "{e}");
+        assert_eq!(s.contexts.len(), 2, "kept (its limits still apply to the connection)");
+        super::contexts::delete_context(&mut s, "c2").unwrap();
+        assert_eq!(s.contexts.len(), 1);
+    }
+
+    #[test]
     fn remembering_an_entry_changes_only_the_login() {
         let mut s: crate::model::State = serde_json::from_value(serde_json::json!({
             "schema_version": 1,
