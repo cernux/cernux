@@ -29,7 +29,7 @@ export function AiAssistants(props: { state: StateView; reload: () => void; toas
   const fail = (e: unknown) => props.toast("error", errorMessage(e));
   const saveSettings = (change: Partial<Settings>) =>
     api
-      .settingsUpdate({ ...settings, ...change })
+      .settingsPatch(change)
       .then(() => props.reload())
       .catch(fail);
   const add = () =>

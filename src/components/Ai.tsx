@@ -27,11 +27,15 @@ export function useAiStatus(): Record<string, AiTabStatus> {
   const [m, setM] = useState<Record<string, AiTabStatus>>({});
   useEffect(() => {
     let alive = true;
-    const load = () =>
+    // Answers can arrive out of order: only the latest request's is shown.
+    let gen = 0;
+    const load = () => {
+      const g = ++gen;
       api
         .aiStatus()
-        .then((l) => alive && setM(Object.fromEntries(l.map((x) => [x.session_id, x]))))
+        .then((l) => alive && g === gen && setM(Object.fromEntries(l.map((x) => [x.session_id, x]))))
         .catch(() => {});
+    };
     load();
     const un = listen("ai-state", load);
     return () => {

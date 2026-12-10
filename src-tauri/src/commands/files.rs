@@ -338,6 +338,8 @@ pub fn on_window_destroyed(app: &AppHandle, label: &str) {
     let st = app.state::<Arc<AppState>>();
     if label.starts_with(DLG) {
         st.dialog_paths.lock().unwrap_or_else(|e| e.into_inner()).remove(label);
+        // The main window may wait for it (quick connect: the new connection, once saved).
+        let _ = app.emit_to(MAIN, "dialog-closed", label.to_string());
         return;
     }
     // SFTP window closed: close its SFTP session (and dedicated connection).

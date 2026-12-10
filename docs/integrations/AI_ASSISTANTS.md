@@ -84,13 +84,17 @@ you to open it.
   them without asking. *Never for this host* forbids the host to that assistant only. Until you
   answer, the assistant is told it is waiting for your authorization in Cernux. An authorization
   lasts until the session closes, the assistant disconnects, you revoke it (then it is asked again
-  in that session), or Cernux locks if you chose so (*Settings › AI assistants*, off by default:
-  while Cernux is locked an assistant can do nothing anyway). Each assistant is asked on its own.
+  in that session), you change the host's settings for that assistant (its access is decided
+  again from the new settings; back to *Ask me*, it is asked again), or Cernux locks if you chose
+  so (*Settings › AI assistants*, off by default: while Cernux is locked an assistant can do
+  nothing anyway). Each assistant is asked on its own.
 * **Opening connections:** an assistant can list the servers saved in Cernux (hosts and manual
-  connections, except those forbidden to it) and open one: a new tab, as if you had clicked it,
-  with the credentials Cernux uses for it (it never sees them), also as root with the host's
-  *Become root* method. If the connection needs you (server key, password), Cernux asks you as
-  usual. A notice says which assistant opened it and why.
+  connections, except those forbidden to it; for those still *Ask me*, only their name and list,
+  not the account or address) and open one: a new tab, as if you had clicked it, with the
+  credentials Cernux uses for it (it never sees them), also as root with the host's *Become root*
+  method. On an *Ask me* server you are asked first, before anything is sent to it; on the others
+  a notice says which assistant opened it and why. If the connection needs you (server key,
+  password), Cernux asks you as usual.
 * **Its terminal:** an assistant's first command opens a "web01 · <its name>" tab next to yours
   (a window in "separate windows" mode, opened behind the one you are using). It is a second
   shell on the same connection (no new login, like SFTP), so it starts as the login user. Each
@@ -155,7 +159,8 @@ Cernux puts you in charge of each step, but it cannot judge commands for you:
   in the command you ran, so in your shell's history). Any program running as your user on this
   computer could read it and connect as that assistant, with the settings you gave it for each
   host. Make a new key if you think it leaked. Backups made without credentials
-  leave the keys out: after restoring one, make a new key for each assistant.
+  leave the keys out: after restoring one, make a new key for each assistant. Restoring a backup
+  ends every assistant's connection.
 
 ## Limits
 

@@ -48,7 +48,7 @@ pub fn executables(names: &[&str], configured: Option<&str>) -> Vec<String> {
     }
     let mut v: Vec<String> = names.iter().map(|n| n.to_string()).collect();
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
+    if let Some(h) = crate::model::home_dir() {
         for d in [".local/bin", "go/bin", "bin"] {
             dirs.push(h.join(d));
         }

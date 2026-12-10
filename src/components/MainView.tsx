@@ -10,7 +10,7 @@ import type { AiOpenRequest, Host, Inventory, Profile, SessionInfo, StateView, S
 import ConnectFlow, { FlowSpec } from "./ConnectFlow";
 import SavePasswordDialog from "./SavePasswordDialog";
 import TerminalView from "./LazyTerminal";
-import { Modal, Toasts, useToasts } from "./ui";
+import { Modal, Toasts, useMenuKeys, useToasts } from "./ui";
 import { AiTabButtons, useAiStatus } from "./Ai";
 import { IconClose, IconDetach, IconFolder, IconGrid, IconImport, IconInfo, IconLock, IconPlus, IconSettings, IconWindows } from "./icons";
 import { CernuxMark } from "./Brand";
@@ -43,6 +43,9 @@ function nextNum(ts: Tab[], title: string): number {
 
 type Menu = { x: number; y: number; host?: Host; profile?: Profile; tab?: Tab; list?: Inventory };
 
+/** The latest version of a host or connection (by id), or itself if it is gone. */
+const latest = <T extends { id: string }>(x: T, all: T[] | undefined): T => all?.find((y) => y.id === x.id) ?? x;
+
 export default function MainView() {
   const [st, setSt] = useState<StateView | null>(null);
   const [query, setQuery] = useState("");
@@ -60,7 +63,7 @@ export default function MainView() {
   const [saveOffers, setSaveOffers] = useState<SaveOffer[]>([]);
   // Sessions running a root shell ("Become root" recognised it; cleared when it is left): "root" badge.
   const [rootSids, setRootSids] = useState<string[]>([]);
-  // Collapsed sidebar groups: kept in the vault (written immediately, part of backups).
+  // Collapsed sidebar groups: kept in the vault (written a few seconds later, part of backups).
   const [collapsed, setCollapsedState] = useState<Record<string, boolean>>({});
   const collapsedLoaded = useRef(false);
   const toggleGroup = (id: string) => {
@@ -160,9 +163,11 @@ export default function MainView() {
       .then((list) => {
         const out: Tab[] = [];
         for (const s of list.filter((x) => !x.window || x.window === "main"))
-          out.push({ sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined, num: nextNum(out, s.title) });
+          out.push({ sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined, num: nextNum(out, s.title), aiOf: s.ai_of || undefined });
         setTabs(out);
-        if (list.length) setActive(list[0].id);
+        // One of the tabs shown here (the user's own first, an open one if any).
+        const first = out.find((t) => !t.aiOf && !t.closed) ?? out.find((t) => !t.aiOf) ?? out[0];
+        if (first) setActive(first.sessionId);
       })
       .catch(() => {});
     // A detached window came back (its re-attach button, its tab handle dropped here at x, or
@@ -177,7 +182,7 @@ export default function MainView() {
         setTabs((tabs) => {
           if (tabs.some((t) => t.sessionId === s.id)) return tabs;
           const n = [...tabs];
-          n.splice(at ?? n.length, 0, { sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined, num: nextNum(tabs, s.title) });
+          n.splice(at ?? n.length, 0, { sessionId: s.id, title: s.title, closed: s.closed, hostKey: s.subject || undefined, num: nextNum(tabs, s.title), aiOf: s.ai_of || undefined });
           return n;
         });
         setActive(s.id);
@@ -317,6 +322,7 @@ export default function MainView() {
     el.style.left = `${Math.max(4, Math.min(menu.x, window.innerWidth - r.width - 4))}px`;
     el.style.top = `${Math.max(4, Math.min(menu.y, window.innerHeight - r.height - 4))}px`;
   }, [menu]);
+  useMenuKeys(menuRef, menu, () => setMenu(null));
 
   const termSize = () => {
     const el = termArea.current;
@@ -336,42 +342,68 @@ export default function MainView() {
     startFlow({ target: { type: "host", host_id: h.id }, host: h, mode, asRoot });
   // Quick connect (Enter in the search on `user@host:port`): the saved connection to that address,
   // else a new manual connection filled in from it, connected once you save it.
-  const quickPending = useRef<{ address: string; port: number; known: Set<string>; at: number } | null>(null);
-  const quickConnect = (text: string): boolean => {
+  const quickPending = useRef<{ address: string; port: number; username: string; known: Set<string>; at: number } | null>(null);
+  /** `listed`: rows the search shows now. */
+  const quickConnect = (text: string, listed: number): boolean => {
     const q = parseQuickTarget(text);
     if (!q || !st) return false;
-    const port = q.port ?? st.settings.default_port;
     const same = (a: string) => a.toLowerCase() === q.address.toLowerCase();
+    // No port typed: that address on any port.
+    const portOk = (p: number) => q.port === null || p === q.port;
     // A saved host logs in with its own entry: it matches only when no user was typed.
-    const hosts = q.username ? [] : st.hosts.filter((h) => same(h.address) && h.port === port);
-    const profiles = st.profiles.filter((p) => same(p.address) && p.port === port && (!q.username || p.username === q.username));
+    const hosts = q.username ? [] : st.hosts.filter((h) => same(h.address) && portOk(h.port));
+    const profiles = st.profiles.filter((p) => same(p.address) && portOk(p.port) && (!q.username || p.username === q.username));
     if (hosts.length + profiles.length === 1) {
       setQuery("");
       if (hosts.length) connectHost(hosts[0]);
       else connectProfile(profiles[0]);
     } else if (hosts.length + profiles.length > 1) {
+      // The list shows them all (searched by that address).
+      setQuery(q.address);
       toast("info", "More than one saved connection goes there: choose one in the list.");
+    } else if (!q.username && q.port === null && listed > 0) {
+      // A name the search already finds (a label, a host name): an ordinary search.
+      return false;
     } else {
-      quickPending.current = { address: q.address.toLowerCase(), port, known: new Set(st.profiles.map((p) => p.id)), at: Date.now() };
+      quickPending.current = {
+        address: q.address.toLowerCase(),
+        port: q.port ?? st.settings.default_port,
+        username: q.username,
+        known: new Set(st.profiles.map((p) => p.id)),
+        at: Date.now(),
+      };
       openDialog("profile", "new", [text.trim()]);
     }
     return true;
   };
-  useEffect(() => {
+  // When that new-connection window closes: the connection saved there, if any, connects
+  // (nothing else saved meanwhile connects by itself).
+  const quickCheck = useRef<() => void>(() => {});
+  quickCheck.current = () => {
     const q = quickPending.current;
-    if (!q || !st) return;
-    if (Date.now() - q.at > 15 * 60_000) {
-      quickPending.current = null;
-      return;
-    }
-    const p = st.profiles.find((x) => !q.known.has(x.id) && x.address.toLowerCase() === q.address && x.port === q.port);
-    if (p) {
-      quickPending.current = null;
-      setQuery("");
-      connectProfile(p);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [st]);
+    quickPending.current = null;
+    if (!q || Date.now() - q.at > 15 * 60_000) return;
+    api
+      .stateGet()
+      .then((s) => {
+        // The one saved there (also if its address was changed before saving it).
+        const fresh = s.profiles.filter((x) => !q.known.has(x.id));
+        const p =
+          fresh.find((x) => x.address.toLowerCase() === q.address && x.port === q.port && (!q.username || x.username === q.username)) ??
+          (fresh.length === 1 ? fresh[0] : undefined);
+        if (p) {
+          setQuery("");
+          connectProfile(p);
+        }
+      })
+      .catch(() => {});
+  };
+  useEffect(() => {
+    const un = listen<string>("dialog-closed", (e) => e.payload === "dlg-profile-new" && quickCheck.current());
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
   const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     const rows = () => [...document.querySelectorAll<HTMLElement>(".sidebar .tree .host")];
     if (e.key === "ArrowDown") {
@@ -381,7 +413,7 @@ export default function MainView() {
       setQuery("");
     } else if (e.key === "Enter" && query.trim()) {
       e.preventDefault();
-      if (quickConnect(query)) return;
+      if (quickConnect(query, rows().length)) return;
       const r = rows();
       if (r.length === 1) r[0].click();
     }
@@ -425,15 +457,26 @@ export default function MainView() {
 
   // An AI assistant asked to open a connection (D43): as if the user had clicked the host.
   const aiOpen = useRef<(p: AiOpenRequest) => void>(() => {});
-  aiOpen.current = (p) => {
+  const flowsRef = useRef(flows);
+  flowsRef.current = flows;
+  aiOpen.current = async (p) => {
     const h = p.subject.startsWith("p:") ? undefined : st?.hosts.find((x) => x.id === p.subject);
     const pr = p.subject.startsWith("p:") ? st?.profiles.find((x) => `p:${x.id}` === p.subject) : undefined;
     const key = h ? `h:${h.id}` : pr ? `p:${pr.id}` : "";
-    if ((!h && !pr) || flows.some((f) => f.key === key)) {
+    const busy = () => flowsRef.current.some((f) => f.key === key);
+    if ((!h && !pr) || busy()) {
       api.aiOpenDone(p.id).catch(() => {});
       return;
     }
-    toast("info", `${p.ai} is opening a connection to ${p.name}${p.as_root ? " as root" : ""}.${p.reason ? ` Its reason (not verified): ${p.reason}` : ""}`);
+    const why = p.reason ? ` Its reason (not verified): ${p.reason}` : "";
+    if (p.ask) {
+      // "Ask me" for this assistant: nothing is sent to the server before the user agrees.
+      const ok = await ask(`${p.ai} wants to connect to ${p.name}${p.as_root ? " as root" : ""}.${why}`, { ok: "Connect" });
+      if (!ok || busy()) {
+        api.aiOpenDone(p.id).catch(() => {});
+        return;
+      }
+    } else toast("info", `${p.ai} is opening a connection to ${p.name}${p.as_root ? " as root" : ""}.${why}`);
     if (h) startFlow({ target: { type: "host", host_id: h.id }, host: h, mode: "auto", asRoot: p.as_root, aiRequest: p.id });
     else if (pr)
       startFlow({
@@ -479,7 +522,8 @@ export default function MainView() {
       // The AI assistants' terminals on this session ended with it: their tabs go too (D43).
       const gone = (t: Tab) => t.sessionId === tab.sessionId || t.aiOf === tab.sessionId;
       const rest = ts.filter((t) => !gone(t));
-      if (ts.some((t) => gone(t) && t.sessionId === active)) setActive(rest[rest.length - 1]?.sessionId ?? null);
+      // The tab active now (not when the close started: the user may have switched meanwhile).
+      if (ts.some((t) => gone(t) && t.sessionId === activeRef.current)) setActive(rest[rest.length - 1]?.sessionId ?? null);
       return rest;
     });
   };
@@ -554,7 +598,7 @@ export default function MainView() {
       await api.windowDetach(tab.sessionId, tab.title, atCursor, terminalTheme().background, !!tab.aiOf && !atCursor);
       setTabs((ts) => {
         const rest = ts.filter((t) => t.sessionId !== tab.sessionId);
-        if (active === tab.sessionId) setActive(rest[rest.length - 1]?.sessionId ?? null);
+        if (activeRef.current === tab.sessionId) setActive(rest[rest.length - 1]?.sessionId ?? null);
         return rest;
       });
     } catch (e) {
@@ -686,15 +730,24 @@ export default function MainView() {
   // set itself re-renders the list (not reordering tabs).
   const connectedKey = [...new Set([...tabs.filter((t) => !t.closed && t.hostKey).map((t) => t.hostKey!), ...liveKeys])].sort().join("\n");
   const connected = useMemo(() => new Set(connectedKey ? connectedKey.split("\n") : []), [connectedKey]);
-  // Stable handlers for the (memoized) list rows: they call the latest functions.
-  const rowActions = useRef({ connectHost, connectProfile, toggleGroup });
-  rowActions.current = { connectHost, connectProfile, toggleGroup };
-  const onHostClick = useCallback((h: Host) => rowActions.current.connectHost(h), []);
-  const onProfileClick = useCallback((p: Profile) => rowActions.current.connectProfile(p), []);
+  // Stable handlers for the (memoized) list rows: they call the latest functions, with the
+  // latest data of the row's host or connection (a row is not redrawn when only fields it does
+  // not show change).
+  const rowActions = useRef({ connectHost, connectProfile, toggleGroup, st });
+  rowActions.current = { connectHost, connectProfile, toggleGroup, st };
+  const onHostClick = useCallback((h: Host) => rowActions.current.connectHost(latest(h, rowActions.current.st?.hosts)), []);
+  const onProfileClick = useCallback((p: Profile) => rowActions.current.connectProfile(latest(p, rowActions.current.st?.profiles)), []);
   const onToggleGroup = useCallback((id: string) => rowActions.current.toggleGroup(id), []);
   const onRowMenu = useCallback((e: React.MouseEvent, target: { host?: Host; profile?: Profile; list?: Inventory }) => {
     e.preventDefault();
-    setMenu({ x: e.clientX, y: e.clientY, ...target });
+    const s = rowActions.current.st;
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      host: target.host && latest(target.host, s?.hosts),
+      profile: target.profile && latest(target.profile, s?.profiles),
+      list: target.list,
+    });
   }, []);
   // Terminals: Ctrl+PageUp/PageDown are kept from the server only when they switch tabs here.
   const tabKeys = useCallback(() => tabsRef.current.length > 1 && !document.querySelector(".modal-backdrop"), []);
@@ -886,7 +939,7 @@ export default function MainView() {
       )}
 
       {menu && (
-        <div className="context-menu" ref={menuRef} style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
+        <div className="context-menu" ref={menuRef} role="menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
           {menu.tab && (() => {
             const tab = menu.tab;
             const live = tabs.find((x) => x.sessionId === tab.sessionId);
@@ -999,6 +1052,8 @@ export default function MainView() {
           providerName={(id) => st.providers.find((p) => p.id === id)?.name ?? "a password manager"}
           onSessionChanged={refreshLive}
           onConnected={(sid, title) => {
+            // The dropped session it replaces is closed for good (its output is no longer kept).
+            if (f.replaces && tabsRef.current.some((x) => x.sessionId === f.replaces && x.closed)) api.sessionClose(f.replaces).catch(() => {});
             setTabs((ts) => {
               const tab: Tab = { sessionId: sid, title, closed: false, hostKey: f.host?.id ?? (f.profile ? `p:${f.profile.id}` : undefined), num: nextNum(ts, title) };
               // Connected again: in the dropped tab's place (and number).

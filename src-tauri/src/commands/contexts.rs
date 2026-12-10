@@ -44,7 +44,11 @@ pub async fn context_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResul
     data_window(&w)?;
     st.mutate(|s| {
         if s.inventories.iter().any(|i| i.context_id == id) || s.hosts.iter().any(|h| h.context_id == id) {
-            return Err(AppError::invalid("Delete the inventories of this context first."));
+            return Err(AppError::invalid("Delete the lists of this context first."));
+        }
+        // A manual connection keeps the context's password-manager limits: move or delete it first.
+        if let Some(p) = s.profiles.iter().find(|p| p.context_id.as_deref() == Some(id.as_str())) {
+            return Err(AppError::invalid(format!("The manual connection \"{}\" uses this context: change or delete it first.", p.name)));
         }
         s.contexts.retain(|c| c.id != id);
         Ok(())

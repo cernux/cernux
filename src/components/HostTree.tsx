@@ -100,7 +100,22 @@ export const HostTree = memo(function HostTree(props: {
   );
 });
 
-const HostRow = memo(function HostRow(props: { h: Host; badge: HostBadge; onClick: (h: Host) => void; onMenu: RowMenu }) {
+type HostRowProps = { h: Host; badge: HostBadge; onClick: (h: Host) => void; onMenu: RowMenu };
+// Every reload brings new host objects: a row is redrawn only when something it shows changed
+// (the handlers look up the latest data of the host by its id).
+const sameHostRow = (a: HostRowProps, b: HostRowProps) =>
+  a.badge === b.badge &&
+  a.onClick === b.onClick &&
+  a.onMenu === b.onMenu &&
+  a.h.id === b.h.id &&
+  a.h.label === b.h.label &&
+  a.h.hostname === b.h.hostname &&
+  a.h.entry_title === b.h.entry_title &&
+  a.h.address === b.h.address &&
+  a.h.port === b.h.port &&
+  a.h.missing === b.h.missing;
+
+const HostRow = memo(function HostRow(props: HostRowProps) {
   const { h } = props;
   const name = h.label ?? h.hostname ?? h.entry_title;
   const addr = `${h.address}${h.port !== 22 ? `:${h.port}` : ""}`;
@@ -124,9 +139,20 @@ const HostRow = memo(function HostRow(props: { h: Host; badge: HostBadge; onClic
       )}
     </div>
   );
-});
+}, sameHostRow);
 
-const ProfileRow = memo(function ProfileRow(props: { p: Profile; connected: boolean; onClick: (p: Profile) => void; onMenu: RowMenu }) {
+type ProfileRowProps = { p: Profile; connected: boolean; onClick: (p: Profile) => void; onMenu: RowMenu };
+const sameProfileRow = (a: ProfileRowProps, b: ProfileRowProps) =>
+  a.connected === b.connected &&
+  a.onClick === b.onClick &&
+  a.onMenu === b.onMenu &&
+  a.p.id === b.p.id &&
+  a.p.name === b.p.name &&
+  a.p.username === b.p.username &&
+  a.p.address === b.p.address &&
+  a.p.port === b.p.port;
+
+const ProfileRow = memo(function ProfileRow(props: ProfileRowProps) {
   const { p } = props;
   return (
     <div
@@ -147,4 +173,4 @@ const ProfileRow = memo(function ProfileRow(props: { p: Profile; connected: bool
       </span>
     </div>
   );
-});
+}, sameProfileRow);

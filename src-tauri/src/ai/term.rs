@@ -232,10 +232,10 @@ impl Job {
         if to <= from {
             return String::new();
         }
-        let (bytes, start, _) = t.output_since(from, MAX_READ);
+        let (bytes, start, _, concealed) = t.output_since_concealed(from, MAX_READ);
         let n = (to.saturating_sub(start) as usize).min(bytes.len());
         self.reported = to;
-        let mut text = screen::to_text(&bytes[..n]);
+        let mut text = screen::to_text_from(&bytes[..n], concealed);
         if start > from {
             text = format!("[{} bytes of output no longer available]\n{text}", start - from);
         }

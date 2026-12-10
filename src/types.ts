@@ -357,6 +357,8 @@ export interface ConnectRequest {
   rows: number;
   /** "sftp": open an SFTP session instead of a terminal (default "shell"). */
   purpose?: "shell" | "sftp";
+  /** "Replace key": the saved key `old` is replaced only if the server presents exactly `new`. */
+  replace_key?: { old: string; new: string } | null;
 }
 
 export type InputKind = "username" | "password" | "key_passphrase";
@@ -409,9 +411,9 @@ export type ConnectResponse =
 export type TermEvent =
   /** Scrollback replayed on attach, before any live data: not acknowledged; answers xterm.js
    * would give to old queries in it are never sent to the server. */
-  | { type: "replay"; data: string }
+  | { type: "replay"; data: string; alt?: boolean }
   /** The view fell too far behind heavy output: what it shows is replaced by the end of it. */
-  | { type: "resync"; data: string }
+  | { type: "resync"; data: string; alt?: boolean }
   /** Live output; `n` (bytes) is acknowledged with session_ack once the terminal processed it. */
   | { type: "data"; data: string; n: number }
   | { type: "closed"; reason: string }
@@ -586,6 +588,8 @@ export interface AiOpenRequest {
   /** Host id, or "p:" + manual connection id. */
   subject: string;
   as_root: boolean;
+  /** The server is "Ask me" for this assistant: the user agrees before it connects. */
+  ask?: boolean;
   ai: string;
   name: string;
   reason: string;

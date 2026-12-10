@@ -10,7 +10,7 @@ import type { AiUi, PasswordCandidate, SudoUi } from "../types";
 import { AiBar } from "./Ai";
 import { Modal } from "./ui";
 import { getGpuTerminal, getOsc52, getTermFontSize, setOsc52, terminalTheme, termFontFamily } from "../prefs";
-import { clipboardPreview, countChars, decodeOsc52, PASTE_END, PASTE_START, sanitizePaste, splitInput } from "../logic";
+import { clipboardPreview, countChars, decodeOsc52, isTerminalReport, PASTE_END, PASTE_START, sanitizePaste, splitInput } from "../logic";
 
 const IS_MAC = navigator.platform.toUpperCase().includes("MAC");
 /** An OSC 52 copy is only considered this long after you clicked or typed in the terminal. */
@@ -318,10 +318,18 @@ function TerminalView(props: Props) {
         cbs.current.onReconnect(sid);
         return;
       }
-      if (disposed || ended || replaying) return;
+      if (disposed || ended) return;
+      // While old output is replayed, only the terminal's answers to queries in it are dropped
+      // (the user's keys still go).
+      if (replaying && isTerminalReport(d)) return;
       const parts = splitInput(d);
       if (parts.length === 1 && !sending) {
-        api.sessionInput(sid, d).catch(sendFailed);
+        // Kept in order: keys typed before this send ends wait for it.
+        const job = api.sessionInput(sid, d).catch(sendFailed);
+        sending = job;
+        void job.then(() => {
+          if (sending === job) sending = null;
+        });
         return;
       }
       const bracketed = parts[0].startsWith(PASTE_START) && parts[parts.length - 1].endsWith(PASTE_END);
@@ -401,14 +409,17 @@ function TerminalView(props: Props) {
         if (disposed || (ended && ev.type !== "locked")) return;
         switch (ev.type) {
           case "resync":
-          case "replay":
-            // Terminal queries in it are not answered (they were when they happened).
-            if (ev.type === "resync") term.reset();
+          case "replay": {
+            // Terminal queries in it are not answered (they were when they happened). A resync
+            // resets in the output stream (after what is already queued, never before it); a
+            // full-screen program shown now is drawn on the alternate screen.
+            const pre = (ev.type === "resync" ? "\x1bc" : "") + (ev.alt ? "\x1b[?1049h" : "");
             replaying++;
-            term.write(ev.data, () => {
+            term.write(pre + ev.data, () => {
               replaying--;
             });
             break;
+          }
           case "data": {
             const n = ev.n;
             term.write(ev.data, typeof n === "number" ? () => ack(n) : undefined);

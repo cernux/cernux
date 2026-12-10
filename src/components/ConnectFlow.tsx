@@ -84,8 +84,6 @@ export default function ConnectFlow(props: {
   const [stage, setStage] = useState<string>("connecting");
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [changed, setChanged] = useState<Extract<ConnectEvent, { type: "host_key_changed" }> | null>(null);
-  // After "Replace key": the next connection must present exactly the key the warning showed.
-  const expectKey = useRef<string | null>(null);
   const [failure, setFailure] = useState<{ message: string; credential_status: string | null } | null>(null);
   const [connected, setConnected] = useState(false);
   const connectId = useRef<string | null>(null);
@@ -161,7 +159,7 @@ export default function ConnectFlow(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const startConnect = (cred: CredentialChoice | null) => {
+  const startConnect = (cred: CredentialChoice | null, replaceKey: ConnectRequest["replace_key"] = null) => {
     if (over()) return;
     started.current = true;
     setUnlockPw({});
@@ -178,6 +176,7 @@ export default function ConnectFlow(props: {
       cols: spec.size.cols,
       rows: spec.size.rows,
       purpose: isSftp ? "sftp" : "shell",
+      replace_key: replaceKey,
     };
     api
       .connectStart(req, onEvent)
@@ -205,16 +204,6 @@ export default function ConnectFlow(props: {
         setStage(ev.stage);
         break;
       case "host_key_unknown":
-        if (expectKey.current !== null && ev.fingerprint !== expectKey.current) {
-          // Yet another key than the one you agreed to replace: refused, nothing trusted.
-          expectKey.current = null;
-          api.connectRespond(ev.request_id, { type: "host_key", accept: false }).catch(() => {});
-          props.toast("error", "The server presented yet another key than the one you replaced: not trusted. Nothing was sent.");
-          break;
-        }
-        expectKey.current = null;
-        setPrompt(ev);
-        break;
       case "input_required":
       case "keyboard_interactive":
       case "choose_agent_identity":
@@ -262,17 +251,9 @@ export default function ConnectFlow(props: {
         // Remember the chosen entry for this manual connection (only a reference, never the secret).
         if (profile && chosen.current?.type === "provider_ref" && !fastPathRef.current && rememberChoiceRef.current) {
           const c = chosen.current;
+          // Only the entry is remembered (the connection's list, sudo and assistants stay).
           api
-            .profileSave({
-              id: profile.id,
-              name: profile.name,
-              context_id: profile.context_id,
-              address: profile.address,
-              port: profile.port,
-              username: profile.username,
-              auth: { type: "provider_ref", provider_id: c.provider_id, credential_ref: c.credential_ref },
-              sudo: profile.sudo,
-            })
+            .profileRememberEntry(profile.id, c.provider_id, c.credential_ref, false)
             .then(props.reload)
             .catch(() => {});
         }
@@ -294,16 +275,7 @@ export default function ConnectFlow(props: {
         // Remember which entry unlocks this key (reference only).
         if (profile && profile.auth.type === "key_file") {
           api
-            .profileSave({
-              id: profile.id,
-              name: profile.name,
-              context_id: profile.context_id,
-              address: profile.address,
-              port: profile.port,
-              username: profile.username,
-              auth: { ...profile.auth, passphrase_ref: { provider_id: ev.provider_id, credential_ref: ev.credential_ref } },
-              sudo: profile.sudo,
-            })
+            .profileRememberEntry(profile.id, ev.provider_id, ev.credential_ref, true)
             .then(props.reload)
             .catch(() => {});
         }
@@ -433,16 +405,10 @@ export default function ConnectFlow(props: {
               onClick={async () => {
                 const c = changed;
                 if (!(await ask(`Replace the saved key of ${c.host}:${c.port} with ${c.presented_fingerprint}?`, { ok: "Replace", danger: true }))) return;
-                try {
-                  await api.knownHostRemove(c.scope, c.host, c.port);
-                } catch (e) {
-                  props.toast("error", errorMessage(e));
-                  return;
-                }
-                // Connect again: the new key is shown once more to be trusted, and only that one.
-                expectKey.current = c.presented_fingerprint;
+                // Connect again: the saved key is replaced only if the server presents exactly
+                // this one (checked by the backend, which keeps the old key otherwise).
                 setChanged(null);
-                startConnect(chosen.current);
+                startConnect(chosen.current, { old: c.expected_fingerprint, new: c.presented_fingerprint });
               }}
             >
               Replace key…

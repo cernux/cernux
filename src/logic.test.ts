@@ -6,6 +6,7 @@ import {
   countChars,
   decodeOsc52,
   INPUT_CHUNK_BYTES,
+  isTerminalReport,
   nameFilter,
   PASTE_END,
   PASTE_START,
@@ -115,6 +116,17 @@ describe("compareAddress", () => {
     const sorted = sortByAddress(items, (x) => x.a);
     expect(sorted.map((x) => x.a)).toEqual(["10.0.0.9", "10.0.0.10", "::2"]);
     expect(items[0].a).toBe("10.0.0.10");
+  });
+});
+
+describe("isTerminalReport (answers dropped during a replay, keys kept)", () => {
+  it("recognises answers to queries", () => {
+    for (const r of ["\x1b[12;40R", "\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[0n", "\x1b[?2004;1$y", "\x1b]11;rgb:0000/0000/0000\x1b\\", "\x1b]10;rgb:ffff/ffff/ffff\x07", "\x1bP1$r0m\x1b\\", "\x1b[1;1R\x1b[0n"])
+      expect(isTerminalReport(r), JSON.stringify(r)).toBe(true);
+  });
+  it("lets the user's keys through", () => {
+    for (const k of ["a", "ls\r", "\r", "\x03", "\x1b[A", "\x1b[3~", "\x1bOP", "\x1b[200~text\x1b[201~", "\x1b", "n", "R", "\x1b[1;5C"])
+      expect(isTerminalReport(k), JSON.stringify(k)).toBe(false);
   });
 });
 

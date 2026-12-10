@@ -84,6 +84,17 @@ pub struct ConnectRequest {
     /// "shell" (default) or "sftp" (file transfer window, no terminal, no sudo).
     #[serde(default)]
     pub purpose: Purpose,
+    /// "Replace key" after a changed-key warning: the saved key is replaced only if it is still
+    /// `old` and the server presents exactly `new` (both shown in the warning); anything else
+    /// is a changed key again, and the saved key stays.
+    #[serde(default)]
+    pub replace_key: Option<KeyReplace>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct KeyReplace {
+    pub old: String,
+    pub new: String,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
@@ -188,10 +199,17 @@ impl Ctx {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.app.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), tx);
+        // Removed however this ends (also when the connection attempt is cancelled meanwhile).
+        struct Pending<'a>(&'a AppState, &'a str);
+        impl Drop for Pending<'_> {
+            fn drop(&mut self) {
+                self.0.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
+            }
+        }
+        let _pending = Pending(&self.app, &id);
         self.emit(make(id.clone()));
         self.app.attention(None);
         let r = tokio::time::timeout(PROMPT_TIMEOUT, rx).await;
-        self.app.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         match r {
             Ok(Ok(resp)) => {
                 self.alive()?;
@@ -214,6 +232,8 @@ enum HostKeyOutcome {
     Pending,
     Trusted,
     Accepted(KnownHostKey),
+    /// The changed key the user agreed to (exactly), replacing `old`.
+    Replaced { key: KnownHostKey, old: String },
     Rejected,
     Changed { algorithm: String, expected: String, presented: String },
 }
@@ -224,6 +244,7 @@ pub struct ClientHandler {
     host: String,
     port: u16,
     known: Option<KnownHostKey>,
+    replace: Option<KeyReplace>,
     outcome: Arc<std::sync::Mutex<HostKeyOutcome>>,
 }
 
@@ -247,6 +268,22 @@ impl client::Handler for ClientHandler {
         if let Some(k) = &self.known {
             if k.fingerprint == fp {
                 self.set(HostKeyOutcome::Trusted);
+                return Ok(true);
+            }
+            // "Replace key": exactly the key the warning showed, over exactly the saved one.
+            if self.replace.as_ref().is_some_and(|r| r.old == k.fingerprint && r.new == fp) {
+                self.set(HostKeyOutcome::Replaced {
+                    old: k.fingerprint.clone(),
+                    key: KnownHostKey {
+                        scope: self.scope.clone(),
+                        host: self.host.clone(),
+                        port: self.port,
+                        algorithm: alg,
+                        fingerprint: fp,
+                        public_key: key.to_openssh().unwrap_or_default(),
+                        added_at: now_secs(),
+                    },
+                });
                 return Ok(true);
             }
             // Unexpected change: block before any credential is sent (A22).
@@ -306,6 +343,7 @@ struct Plan {
     username: Option<String>,
     credential: CredentialChoice,
     known: Option<KnownHostKey>,
+    replace_key: Option<KeyReplace>,
     keepalive: u32,
     title: String,
     /// Providers allowed for this context (never widened).
@@ -407,6 +445,7 @@ async fn make_plan(app: &AppState, req: &ConnectRequest) -> AppResult<Plan> {
             username,
             credential,
             known,
+            replace_key: req.replace_key.clone(),
             keepalive: s.settings.keepalive_secs,
             title: format!("{title}"),
             allowed: s.allowed_providers(context_id.as_deref()),
@@ -833,6 +872,7 @@ async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<Cl
         host: plan.address.clone(),
         port: plan.port,
         known: plan.known.clone(),
+        replace: plan.replace_key.clone(),
         outcome: outcome.clone(),
     };
     let conn = client::connect_stream(config, stream, handler).await;
@@ -854,18 +894,19 @@ async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<Cl
             ));
         }
         (_, HostKeyOutcome::Rejected) => return Err(("Host key not trusted. Connection aborted.".into(), None)),
-        (Ok(h), HostKeyOutcome::Trusted | HostKeyOutcome::Accepted(_)) => h,
+        (Ok(h), HostKeyOutcome::Trusted | HostKeyOutcome::Accepted(_) | HostKeyOutcome::Replaced { .. }) => h,
         (Err(e), _) => return Err((format!("SSH handshake failed: {e}"), None)),
         (Ok(_), HostKeyOutcome::Pending) => return Err(("Host key was not verified.".into(), None)),
     };
     let accepted = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let host_key_desc = match (&accepted, &plan.known) {
         (HostKeyOutcome::Accepted(k), _) => format!("{} {} (confirmed by you now)", k.algorithm, k.fingerprint),
+        (HostKeyOutcome::Replaced { key: k, .. }, _) => format!("{} {} (replaced the previous key, by you now)", k.algorithm, k.fingerprint),
         (_, Some(k)) => format!("{} {} (trusted since {})", k.algorithm, k.fingerprint, fmt_date(k.added_at)),
         _ => "verified".into(),
     };
-    if let HostKeyOutcome::Accepted(k) = accepted {
-        app.mutate(|s| {
+    match accepted {
+        HostKeyOutcome::Accepted(k) => app.mutate(|s| {
             // Another connection to the same new host may have saved a key meanwhile: a
             // different one is a conflict (never silently replaced as a "first connection").
             match s.known_host(&k.scope, &k.host, k.port) {
@@ -880,9 +921,25 @@ async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<Cl
             Ok(())
         })
         .await
-        .map_err(fail)?;
+        .map_err(fail)?,
+        // Only over the key the warning showed: if it changed meanwhile, nothing is replaced.
+        HostKeyOutcome::Replaced { key: k, old } => app.mutate(|s| replace_known_host(s, k, &old)).await.map_err(fail)?,
+        _ => {}
     }
     Ok((handle, host_key_desc))
+}
+
+/// The saved key of `k`'s server becomes `k`, only if it is still `old` (or already `k`).
+fn replace_known_host(s: &mut crate::model::State, k: KnownHostKey, old: &str) -> AppResult<()> {
+    match s.known_host(&k.scope, &k.host, k.port).map(|x| x.fingerprint.clone()) {
+        Some(f) if f == k.fingerprint => Ok(()),
+        Some(f) if f == old => {
+            s.known_hosts.retain(|x| !(x.scope == k.scope && x.host == k.host && x.port == k.port));
+            s.known_hosts.push(k);
+            Ok(())
+        }
+        _ => Err(AppError::invalid("The saved key of this server changed meanwhile: nothing was replaced. Connect again and compare.")),
+    }
 }
 
 /// What phase 2 found (never cached between connections).
@@ -1222,9 +1279,8 @@ mod key_tests {
 
 /// Default identity files, in OpenSSH's order of preference among supported types.
 fn default_key_files() -> Vec<String> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let Some(home) = home else { return vec![] };
-    let dir = std::path::PathBuf::from(home).join(".ssh");
+    let Some(home) = crate::model::home_dir() else { return vec![] };
+    let dir = home.join(".ssh");
     ["id_ed25519", "id_ecdsa", "id_rsa"]
         .iter()
         .map(|n| dir.join(n))
@@ -1332,6 +1388,48 @@ mod summary_tests {
     fn date_format() {
         assert_eq!(super::fmt_date(0), "1970-01-01");
         assert_eq!(super::fmt_date(1_795_737_600), "2026-11-27");
+    }
+
+    #[test]
+    fn a_changed_key_is_replaced_only_over_the_key_the_warning_showed() {
+        use crate::model::KnownHostKey;
+        let key = |fp: &str| KnownHostKey {
+            scope: "c".into(),
+            host: "10.0.0.9".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: fp.into(),
+            public_key: String::new(),
+            added_at: 0,
+        };
+        let mut s: crate::model::State = serde_json::from_value(serde_json::json!({"schema_version": 1})).unwrap();
+        s.known_hosts.push(key("SHA256:old"));
+        // Saved key changed meanwhile (not the one the warning showed): refused, kept.
+        assert!(super::replace_known_host(&mut s, key("SHA256:new"), "SHA256:other").is_err());
+        assert_eq!(s.known_hosts.len(), 1);
+        assert_eq!(s.known_hosts[0].fingerprint, "SHA256:old");
+        super::replace_known_host(&mut s, key("SHA256:new"), "SHA256:old").unwrap();
+        assert_eq!(s.known_hosts.len(), 1, "replaced, not added");
+        assert_eq!(s.known_hosts[0].fingerprint, "SHA256:new");
+        // Again with the same key: nothing to do.
+        super::replace_known_host(&mut s, key("SHA256:new"), "SHA256:old").unwrap();
+        assert_eq!(s.known_hosts.len(), 1);
+    }
+
+    #[test]
+    fn saved_password_only_for_the_server_of_the_session() {
+        let mut s: crate::model::State = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "profiles": [{"id": "p1", "name": "db", "address": "10.0.0.2", "port": 22, "username": "alice", "auth": {"type": "saved_password"}}]
+        }))
+        .unwrap();
+        s.profile_secrets.insert("p1".into(), crate::model::ProfileSecret { password: "pw-of-10.0.0.2".into() });
+        let get = |s: &crate::model::State, a: &str, port: u16, u: &str| super::saved_password_for(s, "p1", a, port, u).map(|p| p.to_string());
+        assert_eq!(get(&s, "10.0.0.2", 22, "alice").as_deref(), Some("pw-of-10.0.0.2"));
+        // A session opened before the connection was edited to another server or user: not sent.
+        assert_eq!(get(&s, "10.0.0.1", 22, "alice"), None);
+        assert_eq!(get(&s, "10.0.0.2", 2222, "alice"), None);
+        assert_eq!(get(&s, "10.0.0.2", 22, "root"), None);
     }
 }
 
@@ -1521,11 +1619,19 @@ async fn run_sudo(
     let emit = |status: SudoStatus, message: &str| report(status, message.to_string());
     let cmd = sudo::label(method);
     let p = sudo::plan(method);
+    // Locked meanwhile (also between waits): nothing more is typed or sent.
+    let epoch = app.epoch();
+    let still_unlocked = || app.is_unlocked() && app.epoch() == epoch;
     let (tx, mut rx) = mpsc::unbounded_channel();
     session.set_sudo_watch(Some(super::SudoWatch::new(p.prompt_marker.clone(), p.start_marker.clone(), p.end_marker.clone(), tx)));
     // Wait until the shell is ready (login messages finished, prompt shown) so nothing
     // legitimate is hidden and the user's prompt is known.
     session.wait_prompt(Duration::from_millis(350), Duration::from_secs(10)).await;
+    if !still_unlocked() {
+        session.set_sudo_watch(None);
+        emit(SudoStatus::Cancelled, &format!("Cernux was locked: {cmd} was not typed."));
+        return SudoEnd::Interrupted;
+    }
     // The user's prompt: if exactly it comes back, the command ended without a root shell.
     let before = session.last_line();
     // The exchange (typed command, sudo prompt) is retained and, on success, removed from the
@@ -1634,7 +1740,7 @@ async fn run_sudo(
                             )),
                             // Without a login password (key or agent; in an assistant's terminal, also
                             // one the user typed) the prompt is the user's (D41).
-                            (None, false) => same_password.take(app, query, &login.subject).await.ok_or((
+                            (None, false) => same_password.take(app, query, &login.subject, &login.user).await.ok_or((
                                 SudoStatus::NotConfirmed,
                                 format!("sudo wants a password and Cernux has none: {choose}."),
                             )),
@@ -1655,7 +1761,8 @@ async fn run_sudo(
                 if ended {
                     break Elevation::Ended;
                 }
-                let still_waiting = !session.sudo_aborted() && p.prompt_marker.as_deref().is_some_and(|m| session.prompt_pending(m));
+                let still_waiting =
+                    still_unlocked() && !session.sudo_aborted() && p.prompt_marker.as_deref().is_some_and(|m| session.prompt_pending(m));
                 let secret = match secret {
                     Ok(_) if !still_waiting => Err((
                         SudoStatus::Cancelled,
@@ -1789,28 +1896,39 @@ enum SamePassword {
 }
 
 impl SamePassword {
-    async fn take(&mut self, app: &Arc<AppState>, query: &HostQuery, subject: &str) -> Option<Zeroizing<String>> {
+    async fn take(&mut self, app: &Arc<AppState>, query: &HostQuery, subject: &str, user: &str) -> Option<Zeroizing<String>> {
         match std::mem::replace(self, SamePassword::Ready(None)) {
             SamePassword::Ready(p) => p,
             SamePassword::Fetch(super::LoginPassword::None) => None,
-            SamePassword::Fetch(super::LoginPassword::Saved) => saved_password(app, subject).await,
+            SamePassword::Fetch(super::LoginPassword::Saved) => saved_password(app, subject, query, user).await,
             SamePassword::Fetch(super::LoginPassword::Entry(e)) => match app.provider(&e.provider_id).await {
                 Ok(p) => match p.resolve(&e.credential_ref, query).await {
                     Ok(r) => Some(r.password),
                     // As at login: the copy saved in Cernux when the manager cannot answer now.
-                    Err(ResolveError::Unavailable { .. }) => saved_password(app, subject).await,
+                    Err(ResolveError::Unavailable { .. }) => saved_password(app, subject, query, user).await,
                     Err(_) => None,
                 },
-                Err(_) => saved_password(app, subject).await,
+                Err(_) => saved_password(app, subject, query, user).await,
             },
         }
     }
 }
 
-/// The password saved in Cernux for a manual connection ("p:<id>").
-async fn saved_password(app: &Arc<AppState>, subject: &str) -> Option<Zeroizing<String>> {
+/// The password saved in Cernux for a manual connection ("p:<id>"), only while that connection
+/// still goes to the server and user of this session: it may have been edited since the session
+/// opened, and the password saved then is another server's.
+async fn saved_password(app: &Arc<AppState>, subject: &str, query: &HostQuery, user: &str) -> Option<Zeroizing<String>> {
     let id = subject.strip_prefix("p:")?.to_string();
-    app.read(move |s| s.profile_secrets.get(&id).map(|x| Zeroizing::new(x.password.clone()))).await.ok().flatten()
+    let (address, port, user) = (query.address.clone(), query.port, user.to_string());
+    app.read(move |s| saved_password_for(s, &id, &address, port, &user)).await.ok().flatten()
+}
+
+fn saved_password_for(s: &crate::model::State, id: &str, address: &str, port: u16, user: &str) -> Option<Zeroizing<String>> {
+    let p = s.profiles.iter().find(|p| p.id == id)?;
+    if !p.address.eq_ignore_ascii_case(address) || p.port != port || p.username != user {
+        return None;
+    }
+    s.profile_secrets.get(id).map(|x| Zeroizing::new(x.password.clone()))
 }
 
 /// "Become root" in an AI assistant's terminal (D43), as "Connect as root" does it in the user's

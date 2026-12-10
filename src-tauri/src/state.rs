@@ -451,6 +451,9 @@ impl AppState {
             }
             self.dirty.store(false, Ordering::SeqCst);
             self.auto_lock_minutes.store(u.state.settings.auto_lock_minutes, Ordering::SeqCst);
+            // Assistants and keys come from the backup now: connections made with the old
+            // keys end (they authenticated once, at their start).
+            self.ai.disconnect_all();
             self.ai.apply_settings(u.state.ai_wanted());
             u.state.providers.iter().map(|p| p.id.clone()).collect()
         };

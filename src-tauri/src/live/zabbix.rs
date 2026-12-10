@@ -109,11 +109,26 @@ impl Client<'_> {
             if text.contains("not authorized") || text.contains("not authorised") || text.contains("session terminated") || text.contains("api token") {
                 return Err(LiveError::Auth("Zabbix refused the API token (wrong, expired or disabled).".into()));
             }
-            let detail: String = format!("{msg}: {data}").chars().take(300).collect();
+            // The server's text is shown and kept with the source (also in backups without
+            // credentials): never with the token in it, whatever the server echoes.
+            let detail: String = redact(&format!("{msg}: {data}"), &self.token).chars().take(300).collect();
             return Err(LiveError::Api(format!("Zabbix: {detail}")));
         }
         v.get("result").cloned().ok_or_else(|| LiveError::Api("Zabbix: answer without a result.".into()))
     }
+}
+
+/// `text` without the token (nor a long part of it).
+fn redact(text: &str, token: &str) -> String {
+    if token.len() < 8 || !token.is_ascii() {
+        return if token.is_empty() { text.to_string() } else { text.replace(token, "[token]") };
+    }
+    let mut out = text.replace(token, "[token]");
+    // Also a truncated echo (the first or last 16 characters).
+    for part in [&token[..16.min(token.len())], &token[token.len().saturating_sub(16)..]] {
+        out = out.replace(part, "[token]");
+    }
+    out
 }
 
 /// A Zabbix API token is printable ASCII without spaces (64 hexadecimal digits); anything else is
@@ -155,6 +170,15 @@ pub async fn fetch(base: &str, token: &str, groups: &[String], trust: &Trust) ->
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn server_errors_never_carry_the_token() {
+        let t = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(super::redact(&format!("Invalid params: auth {t}"), t), "Invalid params: auth [token]");
+        assert!(!super::redact(&format!("x {}", &t[..20]), t).contains(&t[..16]));
+        assert_eq!(super::redact("nothing here", t), "nothing here");
+    }
+
     use super::*;
 
     #[test]

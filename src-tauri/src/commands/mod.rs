@@ -114,6 +114,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remembering_an_entry_changes_only_the_login() {
+        let mut s: crate::model::State = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "providers": [{"id": "kp", "kind": "keepassxc", "name": "KP", "enabled": true, "config": {}}],
+            "inventories": [{"id": "l1", "context_id": "c1", "name": "L", "sources": [], "created_at": 0, "updated_at": 0}],
+            "contexts": [{"id": "c1", "name": "C"}],
+            "profiles": [{"id": "p1", "name": "P", "context_id": "c1", "list_id": "l1", "address": "10.0.0.1", "port": 22, "username": "u",
+                          "auth": {"type": "search"}, "sudo": {"enabled": true, "source": {"type": "same_password"}}}]
+        }))
+        .unwrap();
+        let r = CredentialRef { provider_id: "kp".into(), credential_ref: "e1".into() };
+        super::profiles::remember_entry(&mut s, "p1", r.clone(), false).unwrap();
+        let p = &s.profiles[0];
+        assert!(matches!(&p.auth, ProfileAuth::ProviderRef { credential_ref, .. } if credential_ref == "e1"));
+        assert_eq!(p.list_id.as_deref(), Some("l1"), "list kept");
+        assert!(p.sudo.enabled, "sudo kept");
+        // A key's passphrase entry only for a key login.
+        assert!(super::profiles::remember_entry(&mut s, "p1", r.clone(), true).is_err());
+        // Not an allowed manager: refused.
+        let other = CredentialRef { provider_id: "nope".into(), credential_ref: "e1".into() };
+        assert!(super::profiles::remember_entry(&mut s, "p1", other, false).is_err());
+    }
+
+    #[test]
+    fn a_settings_patch_changes_only_its_keys() {
+        let cur = Settings { auto_lock_minutes: 30, check_updates: false, ..Default::default() };
+        let patch = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let n = super::view::patched_settings(&cur, patch(serde_json::json!({"disconnect_on_lock": true}))).unwrap();
+        assert_eq!(n, Settings { disconnect_on_lock: true, ..cur.clone() }, "the others kept");
+        assert!(super::view::patched_settings(&cur, patch(serde_json::json!({"nope": 1}))).is_err(), "unknown key");
+        assert!(super::view::patched_settings(&cur, patch(serde_json::json!({"auto_lock_minutes": "x"}))).is_err(), "wrong type");
+        assert!(super::view::patched_settings(&cur, patch(serde_json::json!({"auto_lock_minutes": 0}))).is_err(), "validated");
+    }
+
+    #[test]
     fn apply_to_list_changes_only_its_hosts_and_connections() {
         let mut s: crate::model::State = serde_json::from_value(serde_json::json!({
             "schema_version": 1,
@@ -140,7 +175,14 @@ mod tests {
         .unwrap();
         assert_eq!(apply.login_key, Some(None), "null = automatic, not \"keep\"");
         let subjects = apply_to_list(&mut s, "L", &apply).unwrap();
-        assert_eq!(subjects, vec!["h1".to_string(), "p:p1".to_string()]);
+        // Each subject with the assistants whose settings changed there (now forbidden or not).
+        assert_eq!(
+            subjects,
+            vec![
+                ("h1".to_string(), vec![("a1".to_string(), true), ("a2".to_string(), false)]),
+                ("p:p1".to_string(), vec![("a1".to_string(), true), ("a2".to_string(), false)]),
+            ]
+        );
         let h1 = s.hosts.iter().find(|h| h.id == "h1").unwrap();
         assert!(h1.sudo.enabled && h1.sudo.method == SudoMethod::SudoS);
         // Forbidden drops "opens as root"; the other fields of the assistant stay.

@@ -135,9 +135,14 @@ pub async fn vault_reset(w: WebviewWindow, st: S<'_>, confirm: String) -> AppRes
     st.reset().await
 }
 
+/// A real key or click in a window. Terminal and SFTP windows (which show a server's output)
+/// count only while focused, so nothing but the user at the keyboard keeps Cernux unlocked.
 #[tauri::command]
-pub async fn activity(st: S<'_>) -> AppResult<()> {
+pub async fn activity(w: WebviewWindow, st: S<'_>) -> AppResult<()> {
     st.require_unlocked()?;
+    if data_window(&w).is_err() && !w.is_focused().unwrap_or(false) {
+        return Ok(());
+    }
     st.touch();
     Ok(())
 }

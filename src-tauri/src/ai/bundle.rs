@@ -148,19 +148,24 @@ pub fn write_bundle(dest: &Path, key: &str) -> std::io::Result<()> {
     let bin = std::fs::read(&exe)?;
     let server_file = if cfg!(windows) { "server/cernux-mcp.exe" } else { "server/cernux-mcp" };
     let manifest = serde_json::to_vec_pretty(&manifest(server_file, key)).map_err(std::io::Error::other)?;
-    let tmp = dest.with_extension("mcpb.part");
+    // A new file with an unpredictable name, readable only by the user (it holds the key): a
+    // link or file planted at a predictable name in a shared folder is never written through.
+    let name = dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = dest.with_file_name(format!(".{name}.{}.part", crate::model::new_id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let res = (|| {
-        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        let mut f = std::io::BufWriter::new(opts.open(&tmp)?);
         write_zip(&mut f, &[("manifest.json", &manifest, 0o644), (server_file, &bin, 0o755)])?;
-        f.into_inner().map_err(|e| e.into_error())?.sync_all()
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        std::fs::rename(&tmp, dest)
     })();
-    match res {
-        Ok(()) => std::fs::rename(&tmp, dest),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
+    res
 }
 
 fn crc32(data: &[u8]) -> u32 {

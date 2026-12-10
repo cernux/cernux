@@ -517,6 +517,18 @@ impl AiHub {
         self.changed();
     }
 
+    /// A backup was restored (assistants and their keys replaced): every connection ends now,
+    /// and each assistant authenticates again with the key it has now.
+    pub fn disconnect_all(&self) {
+        let conns: Vec<u64> = self.hub().clients.keys().copied().collect();
+        for c in conns {
+            if let Some(h) = lock(&self.conns).remove(&c) {
+                h.abort();
+            }
+            self.client_gone(c);
+        }
+    }
+
     /// An assistant was turned off, removed or given a new key: its connections end now.
     pub fn disconnect_ai(&self, ai: &str) {
         let conns = self.hub().conns_of(ai);
@@ -858,19 +870,36 @@ impl AiHub {
         f(hub.sessions.entry(user_sid.to_string()).or_default())
     }
 
-    /// A host's settings were saved (`subject`: its id, or "p:" and a manual connection's): the
-    /// assistants now Forbidden there lose its open sessions at once (calls in progress stop at
-    /// their next check, see `tools::Call::still_allowed`).
-    pub fn forbid_on(&self, st: &AppState, subject: &str, ais: &[String]) {
-        if ais.is_empty() || subject.is_empty() {
+    /// A host's settings were saved (`subject`: its id, or "p:" and a manual connection's):
+    /// assistants whose settings there changed (`(ai, now forbidden)`) lose what they were
+    /// allowed in its open sessions, so the new settings apply at once: Forbidden hides the
+    /// sessions; "Ask me" asks again; decided settings authorize again, as they now are, at the
+    /// next call. Calls in progress stop at their next check (`tools::Call::still_allowed`).
+    pub fn settings_changed(&self, st: &AppState, subject: &str, changes: &[(String, bool)]) {
+        if changes.is_empty() || subject.is_empty() {
             return;
         }
         for s in st.sessions.all().into_iter().filter(|s| s.parent.is_none() && s.meta.subject == subject) {
-            for ai in ais {
-                self.forbid(&s.id, ai);
+            for (ai, forbidden) in changes {
+                if *forbidden {
+                    self.forbid(&s.id, ai);
+                } else {
+                    self.withdraw(&s.id, ai);
+                }
             }
         }
         self.changed();
+    }
+
+    /// The host's settings for this assistant changed: its connections lose the authorization
+    /// they hold on the session (and a question still open is withdrawn).
+    fn withdraw(&self, user_sid: &str, ai: &str) {
+        let mut hub = self.hub();
+        let mine = hub.conns_of(ai);
+        if let Some(ss) = hub.sessions.get_mut(user_sid) {
+            ss.grants.retain(|c, _| !mine.contains(c));
+            ss.cancel_asks(Some(ai), Consent::Withdrawn);
+        }
     }
 
     /// The host was made Forbidden for this assistant: its connections lose the session.

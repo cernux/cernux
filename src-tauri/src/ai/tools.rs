@@ -444,7 +444,8 @@ impl Call<'_> {
         let root_prompt = line.as_deref().is_some_and(|l| l.trim_end().ends_with('#'));
         let root = match place {
             Place::AiTerminal => uid.map_or(sum.user == "root", |u| u == 0) || (keys && root_prompt),
-            Place::UserTab => sum.elevated || sum.user == "root",
+            // The user's tab can be root without Cernux (sudo -i typed by the user): "#" too.
+            Place::UserTab => sum.elevated || sum.user == "root" || root_prompt,
         };
         let account = account(s);
         let text = text.to_string();
@@ -669,8 +670,8 @@ impl Call<'_> {
         if running {
             return Ok(format!("Keys sent.\n{}", self.follow(&s, &t, Duration::ZERO).await?));
         }
-        let (bytes, _, _) = t.output_since(pos, MAX_READ);
-        let out = screen::keep_end(&screen::to_text(&bytes), MAX_TEXT);
+        let (bytes, _, _, concealed) = t.output_since_concealed(pos, MAX_READ);
+        let out = screen::keep_end(&screen::to_text_from(&bytes, concealed), MAX_TEXT);
         Ok(if out.trim().is_empty() { "Keys sent. (no new output yet; read_screen shows the terminal)".into() } else { format!("Keys sent.\n{}", untrusted(&out)) })
     }
 
@@ -703,8 +704,8 @@ impl Call<'_> {
             }
             _ => return Err("\"terminal\" is \"own\" or \"user\".".into()),
         };
-        let (bytes, _, _) = t.output_since(since, MAX_READ);
-        let text = screen::keep_end(&screen::last_lines(&screen::to_text(&bytes), n), MAX_TEXT);
+        let (bytes, _, _, concealed) = t.output_since_concealed(since, MAX_READ);
+        let text = screen::keep_end(&screen::last_lines(&screen::to_text_from(&bytes, concealed), n), MAX_TEXT);
         let mut head = format!("Last {n} lines of {note}");
         if t.alt_screen() {
             head.push_str("; a full-screen program is open, its screen is approximate");
@@ -769,7 +770,11 @@ impl Call<'_> {
                 let mut v: Vec<(String, String, String, AiConfig)> = Vec::new();
                 for h in s.hosts.iter().filter(|h| !h.missing) {
                     let c = h.ai.get(&ai).copied().unwrap_or_default();
-                    if c.access != AiAccess::Forbidden {
+                    if c.access == AiAccess::Ask {
+                        // Not allowed yet: its name and list only (no account or address).
+                        let name = h.label.clone().or(h.hostname.clone()).unwrap_or_else(|| "unnamed server".into());
+                        v.push((h.id.clone(), name, ctx(&h.context_id), c));
+                    } else if c.access != AiAccess::Forbidden {
                         let name = h.label.clone().or(h.hostname.clone()).unwrap_or_else(|| h.address.clone());
                         let user = h.username.as_ref().map(|u| format!("{u}@")).unwrap_or_default();
                         v.push((h.id.clone(), name, format!("{user}{}{}, {}", h.address, port(h.port), ctx(&h.context_id)), c));
@@ -777,7 +782,9 @@ impl Call<'_> {
                 }
                 for p in &s.profiles {
                     let c = p.ai.get(&ai).copied().unwrap_or_default();
-                    if c.access != AiAccess::Forbidden {
+                    if c.access == AiAccess::Ask {
+                        v.push((format!("p:{}", p.id), p.name.clone(), "manual connection".into(), c));
+                    } else if c.access != AiAccess::Forbidden {
                         v.push((format!("p:{}", p.id), p.name.clone(), format!("{}@{}{}, manual connection", p.username, p.address, port(p.port)), c));
                     }
                 }
@@ -796,7 +803,7 @@ impl Call<'_> {
             let mode = match c.access {
                 AiAccess::Free => "your commands run without approval",
                 AiAccess::Approve => "your commands are approved by the user",
-                _ => "the user is asked at your first use",
+                _ => "the user is asked before you connect and at your first use",
             };
             let root = if c.root { "; your terminal opens as root" } else { "" };
             let sessions: Vec<&str> = open.iter().filter(|(subj, _)| *subj == id).map(|(_, sid)| sid.as_str()).collect();
@@ -830,11 +837,11 @@ impl Call<'_> {
                         (h.ai.get(&ai).copied().unwrap_or_default(), h.label.clone().or(h.hostname.clone()).unwrap_or_else(|| h.address.clone()))
                     }
                 };
-                (c.access != AiAccess::Forbidden).then_some(name)
+                (c.access != AiAccess::Forbidden).then_some((name, c.access == AiAccess::Ask))
             })
             .await
             .map_err(|_| LOCKED.to_string())?;
-        let Some(name) = found else { return Err(NO_HOST.into()) };
+        let Some((name, ask)) = found else { return Err(NO_HOST.into()) };
         let Ok(_one) = self.st.ai.open_conn.try_lock() else {
             return Err("Cernux is already opening a connection for an AI assistant: wait for it, then try again.".into());
         };
@@ -845,7 +852,8 @@ impl Call<'_> {
         let before: std::collections::HashSet<String> = all.iter().map(|s| s.id.clone()).collect();
         let Some(app) = self.st.app.get() else { return Err("Cernux's window is not available.".into()) };
         let req = self.st.ai.new_id();
-        let ev = json!({"id": req, "subject": id, "as_root": as_root, "ai": self.name, "name": screen::clean_display(&name, 80), "reason": self.reason()});
+        // "Ask me" servers: the user agrees before anything is sent to the server.
+        let ev = json!({"id": req, "subject": id, "as_root": as_root, "ask": ask, "ai": self.name, "name": screen::clean_display(&name, 80), "reason": self.reason()});
         app.emit_to("main", "ai-open", ev).map_err(|_| "Cernux's main window is not available.".to_string())?;
         let fresh = || self.st.sessions.all().into_iter().find(|s| s.parent.is_none() && !s.is_closed() && !before.contains(&s.id) && s.meta.subject == id);
         let end = Instant::now() + self.left(Duration::from_secs(45));
@@ -890,7 +898,9 @@ impl Call<'_> {
             if s.is_closed() {
                 return Err("The user's tab is closed.".into());
             }
-            if s.sudo_busy() {
+            // Also while sudo still waits for its password there (the bar above the terminal):
+            // what is typed would be taken as the password.
+            if s.sudo_busy() || s.sudo_ui().is_some() || (s.sudo_watching() && !s.summary().elevated) {
                 return Err("Cernux is becoming root in that tab: try again in a moment.".into());
             }
             if s.alt_screen() {
@@ -962,8 +972,8 @@ impl Call<'_> {
         if !self.granted_now(&s.id) {
             return Err(format!("Typed in the user's tab, but {}: no output is returned.", WITHDRAWN_LC));
         }
-        let (bytes, _, _) = s.output_since(pos, MAX_READ);
-        let out = screen::keep_end(&screen::to_text(&bytes), MAX_TEXT);
+        let (bytes, _, _, concealed) = s.output_since_concealed(pos, MAX_READ);
+        let out = screen::keep_end(&screen::to_text_from(&bytes, concealed), MAX_TEXT);
         let head = if ended {
             "Typed in the user's tab; the shell prompt is back (no exit status from that tab)."
         } else {

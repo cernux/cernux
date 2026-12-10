@@ -60,6 +60,9 @@ itself; it only lets anyone check. A security review is planned before version 1
   are disabled; release builds unwind on panic so the wiping still happens.
 * Stored credentials belong to what they were given for (a server, a program, a certificate, an
   SSH account) and are forgotten when that changes.
+* Backups are encrypted with their own password. A backup made with *Include credentials* holds
+  every stored secret: password-manager credentials, SSH passwords saved in Cernux, source API
+  tokens and the AI assistants' keys. Without it, none of these are in the file.
 * Every change runs the unit tests (Linux and Windows; macOS every week and before each release),
   the SSH integration tests and the GUI tests in the CI;
   `cargo audit` and `npm audit` run on every push and every week, with any accepted advisory

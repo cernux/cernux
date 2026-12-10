@@ -1,4 +1,4 @@
-import { createContext, ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, ReactNode, RefObject, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** True inside a dialog window (Settings, Import, editors): the top-level Modal is the whole
  * window instead of an overlay; Modals nested in it are overlays again. */
@@ -175,4 +175,43 @@ export function Toasts(props: { toasts: Toast[]; dismiss: (id: number) => void }
 export function StateBadge(props: { state: string }) {
   const cls = props.state === "READY" ? "ok" : props.state === "ERROR" || props.state === "DENIED" ? "bad" : "warn";
   return <span className={`badge ${cls}`}>{props.state.replace(/_/g, " ").toLowerCase()}</span>;
+}
+
+/**
+ * Keyboard in a context menu (`ref`, shown while `menu` is set; another menu in its place starts
+ * again): the first item gets the focus, ↑/↓
+ * Home/End move between items, Esc or Tab closes it (`close`) and gives the focus back to where it
+ * was (the row or tab whose menu it was).
+ */
+export function useMenuKeys(ref: RefObject<HTMLElement | null>, menu: unknown, close: () => void) {
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    const el = ref.current;
+    if (!menu || !el) return;
+    const back = document.activeElement as HTMLElement | null;
+    const items = () => [...el.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    items()[0]?.focus();
+    const key = (e: KeyboardEvent) => {
+      const list = items();
+      const i = list.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        const n = list.length;
+        if (n) list[(i < 0 ? 0 : i + (e.key === "ArrowDown" ? 1 : n - 1)) % n].focus();
+      } else if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        e.stopPropagation();
+        list[e.key === "Home" ? 0 : list.length - 1]?.focus();
+      } else if (e.key === "Escape" || e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeRef.current();
+        if (back && back.isConnected) back.focus();
+      }
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [ref, menu]);
 }

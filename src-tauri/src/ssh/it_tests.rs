@@ -129,6 +129,7 @@ fn req_m(cred: CredentialChoice, sudo: Option<SudoSource>, sudo_method: SudoMeth
         cols: 100,
         rows: 30,
         purpose: Default::default(),
+        replace_key: None,
     }
 }
 
@@ -216,6 +217,28 @@ async fn ssh_it_password_hostkey_and_sudo() {
     assert!(has(&evs, "host_key_changed"));
     assert!(has(&evs, "failed"));
     assert!(!has(&evs, "input_required"));
+
+    // "Replace key": only exactly the presented key over exactly the saved one; the saved key
+    // stays when anything else comes.
+    let changed = evs.iter().find(|e| e["type"] == "host_key_changed").unwrap().clone();
+    let (old, new) = (changed["expected_fingerprint"].as_str().unwrap().to_string(), changed["presented_fingerprint"].as_str().unwrap().to_string());
+    let with_replace = |old: &str, new: &str| {
+        let mut r = req(CredentialChoice::AskPassword, None);
+        r.replace_key = Some(crate::ssh::connect::KeyReplace { old: old.into(), new: new.into() });
+        r
+    };
+    let saved = || async { h.app.read(|s| s.known_hosts[0].fingerprint.clone()).await.unwrap() };
+    let evs = drive(&h, with_replace(&old, "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"), vec![], true).await;
+    assert!(has(&evs, "host_key_changed") && !has(&evs, "input_required"), "another key than agreed: blocked");
+    assert_eq!(saved().await, old, "saved key kept");
+    let evs = drive(&h, with_replace("SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", &new), vec![], true).await;
+    assert!(has(&evs, "host_key_changed") && !has(&evs, "input_required"), "saved key not the one the warning showed: blocked");
+    assert_eq!(saved().await, old, "saved key kept");
+    let evs = drive(&h, with_replace(&old, &new), vec![("password", Some("alice-pass-123".into()))], false).await;
+    assert!(!has(&evs, "host_key_changed") && !has(&evs, "host_key_unknown"), "{evs:?}");
+    assert!(has(&evs, "connected"), "{evs:?}");
+    assert_eq!(saved().await, new, "replaced");
+    assert_eq!(h.app.read(|s| s.known_hosts.len()).await.unwrap(), 1, "replaced, not added");
     h.app.sessions.close_all().await;
 }
 
@@ -963,6 +986,7 @@ async fn ssh_it_key_then_password_and_saved_password() {
         cols: 100,
         rows: 30,
         purpose: Default::default(),
+        replace_key: None,
     };
     let evs = drive(&h, preq("p-dave"), vec![("key_passphrase", Some("key-pass-123".into()))], false).await;
     assert!(has(&evs, "connected"), "saved password used after the key: {evs:?}");

@@ -64,7 +64,8 @@ export const api = {
     invoke<BackupSummary>("backup_restore", { masterPassword, backupPassword, path, restore }),
 
   stateGet: () => invoke<StateView>("state_get"),
-  settingsUpdate: (settings: Settings) => invoke<void>("settings_update", { settings }),
+  /** Only these settings change, over the latest ones (other windows may change others). */
+  settingsPatch: (patch: Partial<Settings>) => invoke<void>("settings_patch", { patch }),
   /** The update found by the last check (main window). */
   updateStatus: () => invoke<UpdateInfo | null>("update_status"),
   /** "Check now": null when this is the latest version. */
@@ -186,6 +187,9 @@ export const api = {
     /** undefined = keep */
     ai?: Record<string, AiConfig>;
   }) => invoke<string>("profile_save", { input }),
+  /** Remember the entry that worked for a manual connection (login, or a key's passphrase). */
+  profileRememberEntry: (profileId: string, providerId: string, credentialRef: string, passphrase: boolean) =>
+    invoke<void>("profile_remember_entry", { profileId, providerId, credentialRef, passphrase }),
   profileDuplicate: (id: string) => invoke<string>("profile_duplicate", { id }),
   profileDelete: (id: string) => invoke<void>("profile_delete", { id }),
   /** Save (or forget, with null) a manual connection's password in Cernux (D34). */

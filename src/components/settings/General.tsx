@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TERM_FONTS, termFontStack } from "../../fonts";
 import { getGpuTerminal, getOsc52, getTermFont, setTermFont, getTermFontSize, getTheme, getZoom, setGpuTerminal, setOsc52, setTermFontSize, setTheme, setZoom, TERM_FONT_MAX, TERM_FONT_MIN, THEMES, ThemeName, ZOOM_MAX, ZOOM_MIN } from "../../prefs";
 import { api, errorMessage } from "../../api";
@@ -165,10 +165,24 @@ function TermFont() {
 /** Saved as you change it: a box at once, a number when you leave its field (or press Enter). */
 export function General(props: { state: StateView; version: string; reload: () => void; toast: ToastFn }) {
   const [s, setS] = useState<Settings>(props.state.settings);
-  // Only the field changed is written over the latest settings (other windows may change others).
+  // Settings changed elsewhere (another window, a restore) are shown here too; a field being
+  // typed in keeps its text unless that same setting changed.
+  const prev = useRef(props.state.settings);
+  useEffect(() => {
+    const was = prev.current;
+    const now = props.state.settings;
+    prev.current = now;
+    if (was === now) return;
+    setS((x) => {
+      const n = { ...x } as Record<string, unknown>;
+      for (const k of Object.keys(now) as (keyof Settings)[]) if (now[k] !== was[k]) n[k] = now[k];
+      return n as unknown as Settings;
+    });
+  }, [props.state.settings]);
+  // Only the field changed is written, over the latest settings (other windows may change others).
   const save = (patch: Partial<Settings>, said?: string) =>
     api
-      .settingsUpdate({ ...props.state.settings, ...patch })
+      .settingsPatch(patch)
       .then(() => (said && props.toast("ok", said), props.reload()))
       .catch((e) => (props.toast("error", errorMessage(e)), setS((x) => ({ ...x, ...pick(props.state.settings, patch) }))));
   const num = (k: keyof Settings) => ({

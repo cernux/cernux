@@ -148,6 +148,17 @@ pub async fn session_become_root(w: WebviewWindow, st: S<'_>, session_id: String
     if let Some(m) = refuse {
         return Err(AppError::invalid(m));
     }
+    // One at a time, claimed before anything waits.
+    if !s.claim_elevation() {
+        return Err(AppError::invalid("Becoming root already: see the bar above the terminal."));
+    }
+    struct Claim<'a>(&'a crate::ssh::Session);
+    impl Drop for Claim<'_> {
+        fn drop(&mut self) {
+            self.0.end_elevation();
+        }
+    }
+    let _claim = Claim(&s);
     let (end, cmd, message) = crate::ssh::connect::become_root_in(st.inner(), &s).await;
     match end {
         crate::ssh::connect::SudoEnd::Root => Ok(format!("Root shell ({cmd}).")),

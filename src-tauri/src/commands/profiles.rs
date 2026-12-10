@@ -30,7 +30,6 @@ pub struct ProfileInput {
 #[tauri::command]
 pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> AppResult<String> {
     data_window(&w)?;
-    let forbidden = forbidden_ais(input.ai.as_ref());
     let name = clean_name(&input.name, "name")?;
     let address = normalize_address(&input.address)?;
     let username = input.username.trim().to_string();
@@ -54,7 +53,7 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             return Err(AppError::invalid("Select a private key file."));
         }
     }
-    let id = st.mutate(|s| {
+    let (id, changes) = st.mutate(|s| {
         if let Some(c) = &input.context_id {
             if s.context(c).is_none() {
                 return Err(AppError::NotFound("context".into()));
@@ -143,6 +142,7 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             },
         };
         let id = p.id.clone();
+        let changes = ai_changes(s.profiles.iter().find(|x| x.id == id).map(|x| &x.ai).unwrap_or(&BTreeMap::new()), &p.ai);
         // A saved password belongs to one server account and to an auth that uses it: another
         // address/port/user, or an auth that never sends it, forgets it (it would otherwise be
         // sent to the new server).
@@ -156,11 +156,54 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             None if input.id.is_some() => return Err(AppError::NotFound("connection".into())),
             None => s.profiles.push(p),
         }
-        Ok(id)
+        Ok((id, changes))
     })
     .await?;
-    st.ai.forbid_on(&st, &format!("p:{id}"), &forbidden);
+    st.ai.settings_changed(&st, &format!("p:{id}"), &changes);
     Ok(id)
+}
+
+/// After a connection: remember the password-manager entry that worked (the login entry of a
+/// connection that searches, or the entry of a key's passphrase). Nothing else of the
+/// connection changes (its list, sudo and assistants stay as saved).
+#[tauri::command]
+pub async fn profile_remember_entry(
+    w: WebviewWindow,
+    st: S<'_>,
+    profile_id: String,
+    provider_id: String,
+    credential_ref: String,
+    passphrase: bool,
+) -> AppResult<()> {
+    main_only(&w)?;
+    if credential_ref.is_empty() || credential_ref.len() > 1024 || credential_ref.chars().any(|c| c.is_control()) {
+        return Err(AppError::invalid("Invalid entry."));
+    }
+    st.mutate(|s| remember_entry(s, &profile_id, CredentialRef { provider_id, credential_ref }, passphrase)).await
+}
+
+pub(super) fn remember_entry(s: &mut crate::model::State, profile_id: &str, r: CredentialRef, passphrase: bool) -> AppResult<()> {
+    let ctx = s.profile(profile_id)?.context_id.clone();
+    if !s.allowed_providers(ctx.as_deref()).contains(&r.provider_id) {
+        return Err(AppError::invalid("This password manager is not allowed for this connection."));
+    }
+    let p = s.profiles.iter_mut().find(|p| p.id == profile_id).ok_or_else(|| AppError::NotFound("connection".into()))?;
+    let new = match (&p.auth, passphrase) {
+        (ProfileAuth::KeyFile { passphrase_ref, .. }, true) if passphrase_ref.as_ref() == Some(&r) => return Ok(()),
+        (ProfileAuth::KeyFile { path, entry, .. }, true) => ProfileAuth::KeyFile { path: path.clone(), passphrase_ref: Some(r), entry: entry.clone() },
+        (ProfileAuth::ProviderRef { provider_id, credential_ref }, false) if *provider_id == r.provider_id && *credential_ref == r.credential_ref => {
+            return Ok(())
+        }
+        (ProfileAuth::Search | ProfileAuth::ProviderRef { .. }, false) => ProfileAuth::ProviderRef { provider_id: r.provider_id, credential_ref: r.credential_ref },
+        // The connection's way of logging in changed meanwhile: nothing to remember.
+        _ => return Err(AppError::invalid("This connection no longer uses that kind of entry.")),
+    };
+    p.auth = new;
+    // A password-manager login never uses a password saved in Cernux.
+    if !p.auth.uses_saved_password() {
+        s.profile_secrets.remove(profile_id);
+    }
+    Ok(())
 }
 
 #[tauri::command]

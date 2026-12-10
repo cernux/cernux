@@ -274,6 +274,17 @@ export function splitUtf8(text: string, maxBytes: number): string[] {
 }
 
 /**
+ * Input made only of the terminal's answers to queries (cursor position, device attributes and
+ * status, mode reports, OSC/DCS replies), never of keys the user typed: dropped while old output
+ * is replayed (those queries were answered when they happened).
+ */
+// eslint-disable-next-line no-control-regex
+const REPORT = /^(?:\x1b\[[0-9;?>=]*[Rcn]|\x1b\[\??[0-9;]*\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
+export function isTerminalReport(data: string): boolean {
+  return REPORT.test(data);
+}
+
+/**
  * Terminal input (keys, or a whole paste as xterm.js sends it) in pieces small enough for the
  * backend, sent one after the other. A bracketed paste keeps its start marker in the first piece
  * and its end marker in the last one, so the shell sees one paste.

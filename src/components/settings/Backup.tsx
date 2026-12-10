@@ -96,11 +96,12 @@ export function Backup(props: { reload: () => void; toast: ToastFn }) {
       </div>
       {b1 && <small className="hint">Strength: {passwordStrength(b1).label}</small>}
       <label className="check">
-        <input type="checkbox" checked={withSecrets} onChange={(e) => setWithSecrets(e.target.checked)} /> Include password-manager credentials
+        <input type="checkbox" checked={withSecrets} onChange={(e) => setWithSecrets(e.target.checked)} /> Include credentials
       </label>
       {withSecrets && (
         <p className="warn-text small">
-          Bitwarden API key and saved master password, KeePass pairing keys: anyone with the file and backup password could use them.
+          Password-manager credentials (Bitwarden API key and saved master password, KeePass pairing keys), SSH passwords saved in Cernux,
+          source API tokens (Zabbix, Proxmox) and the AI assistants' keys: anyone with the file and the backup password could use them.
         </p>
       )}
       <button className="primary" disabled={busy || !master || !b1 || !b2} onClick={doExport}>

@@ -474,6 +474,16 @@ try {
     await type(search[ELEM], "test-srv");
     await keys("\uE015");
     assert.ok(await js(`return document.activeElement?.classList.contains("host") && document.activeElement.textContent.includes("test-srv")`), "row focused");
+    // Its menu from the keyboard (Shift+F10): the first item has the focus, ↓ moves, Esc closes
+    // it and gives the focus back to the row.
+    const press = (key, shift = false) => js(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:${JSON.stringify(key)},shiftKey:${shift},bubbles:true,cancelable:true}))`);
+    await press("F10", true);
+    await waitFor(() => js(`return document.activeElement === document.querySelector(".context-menu button:not(:disabled)")`), "first menu item focused");
+    await press("ArrowDown");
+    assert.ok(await js(`return document.activeElement === document.querySelectorAll(".context-menu button:not(:disabled)")[1]`), "↓ moves to the next item");
+    await press("Escape");
+    await waitFor(async () => (await find(".context-menu")).length === 0, "menu closed by Esc");
+    assert.ok(await js(`return document.activeElement?.classList.contains("host") && document.activeElement.textContent.includes("test-srv")`), "focus back on the row");
     await keys(ENTER);
     await login("keyboard");
     await closeActive("keyboard");
@@ -1257,11 +1267,14 @@ try {
     assert.ok(await byText(".sidebar .host", "test-srv"), "connection still there");
   });
 
-  await step("lock and unlock", async () => {
+  await step("lock and unlock (the open tabs come back, one of them active)", async () => {
+    const before = (await find(".tabs .tab")).length;
     await click((await find('.side-actions button[aria-label="Lock"]'))[0]);
     const pw = await waitFor(async () => (await find('input[type="password"]'))[0], "lock screen");
     await type(pw, MASTER + ENTER);
     await waitFor(() => byText(".sidebar .host", "test-srv"), "main window again");
+    await waitFor(async () => (await find(".tabs .tab")).length === before, `the ${before} tabs again`);
+    if (before) assert.equal((await find(".tabs .tab.active")).length, 1, "one tab active");
   });
   // Optional visual review: every Settings tab in every theme (E2E_SHOTS=1).
   if (process.env.E2E_SHOTS) {

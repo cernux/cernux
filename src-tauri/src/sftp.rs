@@ -266,7 +266,7 @@ pub async fn list_remote(c: &SftpConn, path: &str) -> AppResult<Listing> {
 }
 
 pub fn local_home() -> String {
-    std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| "/".into())
+    crate::model::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|| "/".into())
 }
 
 pub fn list_local(path: &str) -> AppResult<Listing> {
@@ -407,6 +407,17 @@ pub fn rename_no_replace(a: &Path, b: &Path) -> std::io::Result<()> {
         let (wa, wb) = (wide(a), wide(b));
         // SAFETY: NUL-terminated wide strings; flags 0 = fail if the destination exists.
         return if unsafe { MoveFileExW(wa.as_ptr(), wb.as_ptr(), 0) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    }
+    // No atomic "no replace" rename (macOS, or a file system without it): a hard link fails if
+    // the name exists, then the old name goes. Folders, and file systems without hard links,
+    // fall back to the checked rename above.
+    #[cfg(unix)]
+    if std::fs::symlink_metadata(a).is_ok_and(|m| m.is_file()) {
+        match std::fs::hard_link(a, b) {
+            Ok(()) => return std::fs::remove_file(a),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => {}
+        }
     }
     #[allow(unreachable_code)]
     std::fs::rename(a, b)
@@ -595,6 +606,7 @@ async fn download_all(c: &SftpConn, remotes: Vec<String>, local_dir: &str, overw
     if !base.is_dir() {
         return Err(AppError::invalid("The local folder does not exist."));
     }
+    let root = std::fs::canonicalize(&base).map_err(|_| AppError::invalid("The local folder does not exist."))?;
     for r in remotes {
         prog.check()?;
         let name = remote_basename(&r);
@@ -603,15 +615,25 @@ async fn download_all(c: &SftpConn, remotes: Vec<String>, local_dir: &str, overw
         }
         let meta = c.sftp.symlink_metadata(r.as_str()).await.map_err(|e| AppError::Other(format!("{r}: {e}")))?;
         prog.total += if meta.file_type().is_dir() { 0 } else { meta.size.unwrap_or(0) };
-        download_one(c, &r, &base.join(&name), overwrite, prog).await?;
+        download_one(c, &r, &base.join(&name), &root, overwrite, prog).await?;
     }
     Ok(())
+}
+
+/// `dst` still goes into the chosen local folder `root` (canonical): a folder swapped for a link
+/// during the transfer is not written through.
+fn still_inside(root: &Path, dst: &Path) -> AppResult<()> {
+    match dst.parent().and_then(|p| std::fs::canonicalize(p).ok()) {
+        Some(p) if p.starts_with(root) => Ok(()),
+        _ => Err(AppError::Other(format!("{}: the local folder changed during the transfer (a link?). Stopped.", dst.display()))),
+    }
 }
 
 fn download_one<'a>(
     c: &'a SftpConn,
     src: &'a str,
     dst: &'a Path,
+    root: &'a Path,
     overwrite: bool,
     prog: &'a mut Progress<'_>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + 'a>> {
@@ -634,7 +656,10 @@ fn download_one<'a>(
             match &local {
                 Some(m) if m.is_dir() => {} // merge into the existing folder
                 Some(_) => return Err(AppError::Other(format!("{} exists and is not a folder.", dst.display()))),
-                None => tokio::fs::create_dir(dst).await.map_err(|_| AppError::Other(format!("Cannot create {}", dst.display())))?,
+                None => {
+                    still_inside(root, dst)?;
+                    tokio::fs::create_dir(dst).await.map_err(|_| AppError::Other(format!("Cannot create {}", dst.display())))?
+                }
             }
             let rd = c.sftp.read_dir(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
             for e in rd {
@@ -646,7 +671,7 @@ fn download_one<'a>(
                 if !e.file_type().is_dir() {
                     prog.total += e.metadata().size.unwrap_or(0);
                 }
-                download_one(c, &remote_join(src, &name), &dst.join(&name), overwrite, prog).await?;
+                download_one(c, &remote_join(src, &name), &dst.join(&name), root, overwrite, prog).await?;
             }
             return Ok(());
         }
@@ -662,6 +687,7 @@ fn download_one<'a>(
         // existing file or link), then rename it into place once complete.
         let name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let tmp = dst.with_file_name(part_name(&name));
+        still_inside(root, dst)?;
         let mut out = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -687,11 +713,13 @@ fn download_one<'a>(
         drop(out);
         let placed = match copied {
             Ok(()) => {
-                let (t, d) = (tmp.clone(), dst.to_path_buf());
-                tokio::task::spawn_blocking(move || if overwrite { std::fs::rename(&t, &d) } else { rename_no_replace(&t, &d) })
-                    .await
-                    .unwrap_or_else(|_| Err(std::io::Error::other("internal error")))
-                    .map_err(|e| AppError::Other(format!("{}: {e}", dst.display())))
+                let (t, d, r) = (tmp.clone(), dst.to_path_buf(), root.to_path_buf());
+                tokio::task::spawn_blocking(move || {
+                    still_inside(&r, &d)?;
+                    if overwrite { std::fs::rename(&t, &d) } else { rename_no_replace(&t, &d) }.map_err(|e| AppError::Other(format!("{}: {e}", d.display())))
+                })
+                .await
+                .unwrap_or_else(|_| Err(AppError::Other("internal error".into())))
             }
             Err(e) => Err(e),
         };

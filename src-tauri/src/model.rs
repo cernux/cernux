@@ -23,6 +23,13 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// The user's home folder: on Windows the profile folder (a HOME set by Git or MSYS can point
+/// elsewhere), on other systems HOME.
+pub fn home_dir() -> Option<std::path::PathBuf> {
+    let (first, then) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    std::env::var_os(first).or_else(|| std::env::var_os(then)).filter(|h| !h.is_empty()).map(std::path::PathBuf::from)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
     pub schema_version: u32,
@@ -227,12 +234,15 @@ impl State {
     }
 
     /// Providers a context may query. Never silently widened: `None` means
-    /// "all configured" and is shown as such in the UI.
+    /// "all configured" and is shown as such in the UI; a context that no longer exists allows
+    /// none (its limits must not turn into "all").
     pub fn allowed_providers(&self, context_id: Option<&str>) -> Vec<String> {
         let enabled = self.providers.iter().filter(|p| p.enabled).map(|p| p.id.clone());
-        match context_id.and_then(|c| self.context(c)).and_then(|c| c.allowed_providers.clone()) {
-            Some(list) => enabled.filter(|id| list.contains(id)).collect(),
-            None => enabled.collect(),
+        let Some(id) = context_id else { return enabled.collect() };
+        match self.context(id).map(|c| c.allowed_providers.clone()) {
+            None => Vec::new(),
+            Some(Some(list)) => enabled.filter(|id| list.contains(id)).collect(),
+            Some(None) => enabled.collect(),
         }
     }
 
@@ -1125,6 +1135,8 @@ mod tests {
         s.contexts.push(Context { id: "b".into(), name: "B".into(), allowed_providers: None });
         assert_eq!(s.allowed_providers(Some("a")), vec!["kp".to_string()]);
         assert_eq!(s.allowed_providers(Some("b")).len(), 2);
+        assert_eq!(s.allowed_providers(None).len(), 2, "no context: all configured");
+        assert!(s.allowed_providers(Some("deleted")).is_empty(), "a missing context is never widened to all");
     }
 
     #[test]

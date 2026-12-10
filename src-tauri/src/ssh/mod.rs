@@ -44,11 +44,13 @@ pub enum TermEvent {
     /// acknowledge with `session_ack` once the view has processed it (flow control).
     Data { data: String, n: u32 },
     /// Scrollback replayed on attach. The view must not answer terminal queries found in it
-    /// (they were answered when they happened) and does not acknowledge it.
-    Replay { data: String },
+    /// (they were answered when they happened) and does not acknowledge it. `alt`: a full-screen
+    /// program is shown (its start may be before the replayed part): drawn on the alternate
+    /// screen.
+    Replay { data: String, alt: bool },
     /// The view fell too far behind heavy output: it is cleared and shows the end of it
     /// (written like a replay).
-    Resync { data: String },
+    Resync { data: String, alt: bool },
     Closed { reason: String },
     /// The app was locked: the view must hide the terminal and detach.
     Locked,
@@ -270,6 +272,9 @@ struct Shared {
     /// The user typed on the command line since the last Enter / Ctrl+C / Ctrl+U (an assistant never
     /// types after the user's own text), D43.
     line_dirty: bool,
+    /// "Become root" in this open tab was asked for (claimed before its first wait, so two
+    /// requests cannot both start).
+    elevating: bool,
     /// An AI assistant's consent or approval bar (D43).
     ai_ui: Option<crate::ai::AiUi>,
 }
@@ -356,11 +361,12 @@ impl Shared {
             alt_tail: Vec::new(),
             input_hold: false,
             line_dirty: false,
+            elevating: false,
             ai_ui: None,
         }
     }
 
-    /// See `Session::output_since`.
+    /// See `Session::output_since_concealed`.
     fn output_since(&self, from: u64, max: usize) -> (Vec<u8>, u64, u64) {
         let first = self.total - self.scrollback.len() as u64;
         let start = from.max(first).max(self.total.saturating_sub(max as u64)).min(self.total);
@@ -567,7 +573,7 @@ impl Session {
             sh.lagging = false;
             let data = Self::replay(sh);
             if let Some((ch, _)) = &sh.attached {
-                let _ = ch.send(TermEvent::Resync { data });
+                let _ = ch.send(TermEvent::Resync { data, alt: sh.alt_screen });
             }
         }
     }
@@ -669,9 +675,19 @@ impl Session {
 
     /// Output added to the scrollback from position `from` (at most the last `max` bytes), the
     /// position it starts at, and the end position. Older output may have left the scrollback:
-    /// the returned start is then later than `from`.
-    pub fn output_since(&self, from: u64, max: usize) -> (Vec<u8>, u64, u64) {
-        self.sh().output_since(from, max)
+    /// the returned start is then later than `from`. Also whether text is concealed (SGR 8)
+    /// where the bytes start, from the output before them (at most 256 KiB are looked at): a
+    /// slice must not show hidden text.
+    pub fn output_since_concealed(&self, from: u64, max: usize) -> (Vec<u8>, u64, u64, bool) {
+        let (bytes, start, total, before) = {
+            let sh = self.sh();
+            let (bytes, start, total) = sh.output_since(from, max);
+            let first = sh.total - sh.scrollback.len() as u64;
+            let a = start.saturating_sub(256 * 1024).max(first);
+            let before: Vec<u8> = sh.scrollback.range((a - first) as usize..(start - first) as usize).copied().collect();
+            (bytes, start, total, before)
+        };
+        (bytes, start, total, crate::ai::screen::concealed_after(&before))
     }
 
     /// Time since the last output.
@@ -684,10 +700,24 @@ impl Session {
         self.sh().alt_screen
     }
 
-    /// A "Become root" flow is running (output hidden or keys held back).
+    /// A "Become root" flow is running (output hidden or keys held back), or was just asked for.
     pub fn sudo_busy(&self) -> bool {
         let sh = self.sh();
-        sh.hold.is_some() || sh.sudo_input.is_some()
+        sh.hold.is_some() || sh.sudo_input.is_some() || sh.elevating
+    }
+
+    /// Claims "Become root" for this tab: false if one is already asked for or running.
+    pub fn claim_elevation(&self) -> bool {
+        let mut sh = self.sh();
+        if sh.elevating || sh.sudo.is_some() || sh.hold.is_some() || sh.sudo_input.is_some() {
+            return false;
+        }
+        sh.elevating = true;
+        true
+    }
+
+    pub fn end_elevation(&self) {
+        self.sh().elevating = false;
     }
 
     /// Hold the user's keys back while an AI assistant types (Ctrl+C goes through and ends it).
@@ -897,16 +927,28 @@ impl Session {
 
     /// Close the connection. Never waits on the input writer (it may be stuck behind a server
     /// that stopped reading) and never longer than a few seconds.
-    async fn disconnect(&self) {
+    async fn disconnect(self: &Arc<Self>) {
         if self.parent.is_some() {
             // An AI assistant's terminal closes its channel only (the connection is its parent's).
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, async { self.writer.lock().await.close().await }).await;
             self.mark_closed("Closed.".into());
             return;
         }
-        if let Ok(mut g) = tokio::time::timeout(CLOSE_TIMEOUT, self.handle.lock()).await {
-            if let Some(h) = g.take() {
-                let _ = tokio::time::timeout(CLOSE_TIMEOUT, h.disconnect(Disconnect::ByApplication, "", "en")).await;
+        match tokio::time::timeout(CLOSE_TIMEOUT, self.handle.lock()).await {
+            Ok(mut g) => {
+                if let Some(h) = g.take() {
+                    let _ = tokio::time::timeout(CLOSE_TIMEOUT, h.disconnect(Disconnect::ByApplication, "", "en")).await;
+                }
+            }
+            // Busy (a channel request the server does not answer, at most 20 s): the connection
+            // still ends, as soon as that request gives up.
+            Err(_) => {
+                let me = self.clone();
+                tokio::spawn(async move {
+                    if let Some(h) = me.handle.lock().await.take() {
+                        let _ = tokio::time::timeout(CLOSE_TIMEOUT, h.disconnect(Disconnect::ByApplication, "", "en")).await;
+                    }
+                });
             }
         }
         self.mark_closed("Disconnected.".into());
@@ -1037,7 +1079,7 @@ impl SessionManager {
         // sequence: from a line start).
         let text = Session::replay(&mut sh);
         if !text.is_empty() {
-            let _ = ch.send(TermEvent::Replay { data: text });
+            let _ = ch.send(TermEvent::Replay { data: text, alt: sh.alt_screen });
         }
         sh.unacked = 0;
         sh.lagging = false;

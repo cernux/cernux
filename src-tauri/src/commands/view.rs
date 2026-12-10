@@ -112,13 +112,28 @@ pub async fn ui_set_collapsed(w: WebviewWindow, st: S<'_>, ids: Vec<String>) -> 
     .await
 }
 
+/// Only the given settings change, over the latest ones (another window may have changed others
+/// meanwhile: a whole copy would put them back).
 #[tauri::command]
-pub async fn settings_update(w: WebviewWindow, st: S<'_>, settings: Settings) -> AppResult<()> {
+pub async fn settings_patch(w: WebviewWindow, st: S<'_>, patch: serde_json::Map<String, serde_json::Value>) -> AppResult<()> {
     data_window(&w)?;
-    settings.validate()?;
     st.mutate(|s| {
-        s.settings = settings;
+        s.settings = patched_settings(&s.settings, patch)?;
         Ok(())
     })
     .await
+}
+
+pub(super) fn patched_settings(cur: &Settings, patch: serde_json::Map<String, serde_json::Value>) -> AppResult<Settings> {
+    let mut v = serde_json::to_value(cur).map_err(|_| AppError::Other("internal error".into()))?;
+    let obj = v.as_object_mut().ok_or_else(|| AppError::Other("internal error".into()))?;
+    for (k, x) in patch {
+        if !obj.contains_key(&k) {
+            return Err(AppError::invalid("Unknown setting."));
+        }
+        obj.insert(k, x);
+    }
+    let new: Settings = serde_json::from_value(v).map_err(|_| AppError::invalid("Invalid value for a setting."))?;
+    new.validate()?;
+    Ok(new)
 }

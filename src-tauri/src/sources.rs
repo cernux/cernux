@@ -143,16 +143,23 @@ pub fn recompute_missing(s: &mut State, inventory_id: &str) -> usize {
         return 0;
     }
     let present: std::collections::HashSet<String> = inv.listed_addresses().cloned().chain(inv.kept.iter().cloned()).collect();
-    // A host belonging to several inventories is missing only if no inventory still lists it.
-    let all_listed: std::collections::HashSet<String> = s
+    // A host belonging to several inventories is missing only if none of ITS inventories still
+    // lists it (the same address in another list, or another context, is another host).
+    let listed: std::collections::HashMap<&str, std::collections::HashSet<&String>> = s
         .inventories
         .iter()
         .filter(|i| i.id != inventory_id)
-        .flat_map(|i| i.listed_addresses().cloned().chain(i.kept.iter().cloned()))
+        .map(|i| (i.id.as_str(), i.listed_addresses().chain(i.kept.iter()).collect()))
+        .collect();
+    let in_list = |h: &crate::model::Host| h.inventory_ids.iter().any(|i| i == inventory_id);
+    let flags: Vec<bool> = s
+        .hosts
+        .iter()
+        .filter(|h| in_list(h))
+        .map(|h| !present.contains(&h.address) && !h.inventory_ids.iter().any(|i| listed.get(i.as_str()).is_some_and(|a| a.contains(&h.address))))
         .collect();
     let mut n = 0;
-    for h in s.hosts.iter_mut().filter(|h| h.inventory_ids.iter().any(|i| i == inventory_id)) {
-        let missing = !present.contains(&h.address) && !all_listed.contains(&h.address);
+    for (h, missing) in s.hosts.iter_mut().filter(|h| in_list(h)).zip(flags) {
         if missing && !h.missing {
             n += 1;
         }
@@ -523,6 +530,24 @@ mod tests {
         let addrs: Vec<String> = hosts.into_iter().map(String::from).collect();
         add_hosts(&mut s, "c", "i", &addrs);
         s
+    }
+
+    #[test]
+    fn missing_ignores_the_same_address_in_lists_the_host_is_not_in() {
+        let mut s = state_with(vec![vec!["10.0.0.2"]], vec![], vec!["10.0.0.1", "10.0.0.2"]);
+        // Another list (another client's) lists 10.0.0.1: that is another host.
+        let mut other = s.inventories[0].clone();
+        other.id = "j".into();
+        other.context_id = "c2".into();
+        other.source_files[0].addresses = vec!["10.0.0.1".into()];
+        s.inventories.push(other);
+        assert_eq!(recompute_missing(&mut s, "i"), 1);
+        assert!(s.hosts.iter().any(|h| h.address == "10.0.0.1" && h.missing));
+        // The host itself in that list too: still listed, not missing.
+        let h = s.hosts.iter_mut().find(|h| h.address == "10.0.0.1").unwrap();
+        h.inventory_ids.push("j".into());
+        assert_eq!(recompute_missing(&mut s, "i"), 0);
+        assert!(!s.hosts.iter().any(|h| h.address == "10.0.0.1" && h.missing));
     }
 
     #[test]

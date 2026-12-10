@@ -210,14 +210,22 @@ pub async fn providers_detect(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<Prov
     main_only(&w)?;
     st.require_unlocked()?;
     use crate::providers::cli::installed;
-    let exe = |n: &str| if cfg!(windows) { format!("{n}.exe") } else { n.to_string() };
+    // On Windows the Bitwarden CLI installed with npm is bw.cmd.
+    let names = |n: &'static str| -> Vec<String> {
+        match (cfg!(windows), n) {
+            (true, "bw") => vec!["bw.exe".into(), "bw.cmd".into()],
+            (true, _) => vec![format!("{n}.exe")],
+            _ => vec![n.into()],
+        }
+    };
     let found = tokio::task::spawn_blocking(move || {
         let mut v = Vec::new();
         if crate::providers::keepass::running() {
             v.push(ProviderKind::Keepassxc);
         }
         for (kind, name) in [(ProviderKind::Bitwarden, "bw"), (ProviderKind::Onepassword, "op"), (ProviderKind::Passbolt, "passbolt")] {
-            if installed(&[&exe(name)]) {
+            let n = names(name);
+            if installed(&n.iter().map(String::as_str).collect::<Vec<_>>()) {
                 v.push(kind);
             }
         }

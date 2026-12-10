@@ -7,6 +7,47 @@
   the SSH key for key-only servers and what each AI assistant may do, set once for all its hosts
   and manual connections. Each field starts at "Keep each one's"; "Run without asking" stays a
   choice made host by host.
+* Quick connect: an address typed without a port finds its saved connection on any port; a name
+  the search already finds (a label, a host name) is an ordinary search; when several saved
+  connections go there, the list shows them.
+* The host list's menu (menu key or Shift+F10) can be used with the keyboard: ↑/↓ Home/End, Enter,
+  Esc gives the focus back to the row.
+
+**Fixed** (a second external read-only audit: Codex and two independent reviews)
+* sudo: the password saved in Cernux for a manual connection is typed only for that connection's
+  own server and account.
+* AI assistants: text hidden on screen (SGR 8) is never shown to them, also when the hiding began
+  before the part they read or uses 256-colour or RGB parameters.
+* AI assistants: changing a host's settings for an assistant (including back to "Ask me")
+  withdraws what that assistant was allowed before in its open sessions; restoring a backup ends
+  every assistant's connection (each one connects again with the key it has now).
+* AI assistants: servers set to "Ask me" no longer show their account and address to the
+  assistant, and you are asked before an assistant connects to one.
+* AI assistants: they cannot type in your tab while sudo waits for its password there; a tab that
+  became root by itself (sudo -i typed by you) is shown as root in their approval bar.
+* Replace key: the saved key is replaced in the same step as the new connection, and only if the
+  server presents exactly the key the warning showed (nothing is removed beforehand).
+* Become root: one at a time per tab, and nothing is typed if Cernux is locked meanwhile.
+* A context in use by a manual connection can no longer be deleted (its connection would have
+  been allowed every password manager).
+* SFTP downloads stop if a local folder is swapped for a link during the transfer; "don't replace"
+  is atomic on macOS too.
+* The assistant bundle (.mcpb) is written to a new private file with an unpredictable name.
+* Zabbix: an error message from the server never shows or keeps the API token.
+* "Missing" hosts: only the host's own lists count (the same address in another client's list is
+  another machine).
+* Settings changed in two windows no longer undo each other; a manual connection that remembers the
+  password-manager entry that worked keeps its list, sudo and assistants' settings.
+* Connect again closes the dropped session it replaces; after unlocking, assistants' tabs stay
+  marked as theirs; closing a tab while switching selects the right one.
+* Terminals: keys typed while old output is redrawn are no longer lost, keys are sent in order,
+  and a redrawn full-screen program stays on its own screen.
+* A connection's prompt left open no longer stays in memory after cancelling; closing a session
+  while the server ignores a channel request still disconnects it; terminal and SFTP windows keep
+  Cernux unlocked only while focused; the vault is not written again when a remembered entry is
+  confirmed again.
+* Windows: the home folder is the user's profile (not a HOME set by Git); the Bitwarden CLI
+  installed with npm (bw.cmd) is detected.
 
 ## 0.3.1 — 2026-12-10
 
@@ -46,8 +87,8 @@
   address, or a new manual connection filled in from it (connected once you save it).
 * Keyboard in the host list: ↓ from the search, ↑/↓ Home/End, Enter connects (or folds a list),
   the menu key opens a row's menu.
-* A dropped tab connects again in its place: press Enter in it, or right-click the tab › Connect
-  again. Right-click a tab also offers Become root (the host's way, as Connect as root), SFTP and
+* A dropped tab of the main window connects again in its place: press Enter in it, or right-click
+  the tab › Connect again (a separate terminal window comes back to the main window first). Right-click a tab also offers Become root (the host's way, as Connect as root), SFTP and
   the connection details.
 * A changed server key can be replaced from the warning itself (Cancel stays the default; the
   next connection accepts exactly the key the warning showed, and asks you to trust it once more).

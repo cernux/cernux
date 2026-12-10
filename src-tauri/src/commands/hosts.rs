@@ -68,8 +68,7 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         Some(k) => Some(clean_login_key(k)?),
         None => None,
     };
-    let forbidden = forbidden_ais(patch.ai.as_ref());
-    st.mutate(|s| {
+    let changes = st.mutate(|s| {
         let sudo = clean_sudo(s, patch.sudo)?;
         let h = s.host(&host_id)?.clone();
         if s.hosts.iter().any(|o| o.id != h.id && o.context_id == h.context_id && o.address == h.address && o.port == patch.port) {
@@ -85,13 +84,15 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         if let Some(k) = login_key {
             h.login_key = k;
         }
+        let mut changes = Vec::new();
         if let Some(m) = ai {
+            changes = ai_changes(&h.ai, &m);
             h.ai = m;
         }
-        Ok(())
+        Ok(changes)
     })
     .await?;
-    st.ai.forbid_on(&st, &host_id, &forbidden);
+    st.ai.settings_changed(&st, &host_id, &changes);
     Ok(())
 }
 
@@ -123,24 +124,24 @@ pub async fn inventory_apply(w: WebviewWindow, st: S<'_>, inventory_id: String, 
         Some(k) => Some(clean_login_key(k)?),
         None => None,
     };
-    let forbidden: Vec<String> = apply.ai.iter().filter(|(_, a)| **a == AiAccess::Forbidden).map(|(k, _)| k.clone()).collect();
-    let subjects = st.mutate(move |s| apply_to_list(s, &inventory_id, &apply)).await?;
-    for subject in &subjects {
-        st.ai.forbid_on(&st, subject, &forbidden);
+    let changed = st.mutate(move |s| apply_to_list(s, &inventory_id, &apply)).await?;
+    for (subject, changes) in &changed {
+        st.ai.settings_changed(&st, subject, changes);
     }
-    Ok(subjects.len())
+    Ok(changed.len())
 }
 
 /// The hosts and manual connections of a list get the chosen settings; returns their subjects
-/// ("<host id>" or "p:<profile id>").
-pub(super) fn apply_to_list(s: &mut crate::model::State, inventory_id: &str, a: &ListApply) -> AppResult<Vec<String>> {
+/// ("<host id>" or "p:<profile id>") with the assistants whose settings changed there.
+pub(super) fn apply_to_list(s: &mut crate::model::State, inventory_id: &str, a: &ListApply) -> AppResult<Vec<(String, Vec<(String, bool)>)>> {
     if !s.inventories.iter().any(|i| i.id == inventory_id) {
         return Err(AppError::invalid("This list no longer exists."));
     }
     if a.ai.keys().any(|k| !s.ai_clients.iter().any(|c| &c.id == k)) {
         return Err(AppError::invalid("Unknown AI assistant."));
     }
-    let one = |sudo: &mut SudoConfig, key: &mut Option<LoginKey>, m: &mut BTreeMap<String, AiConfig>| {
+    let one = |sudo: &mut SudoConfig, key: &mut Option<LoginKey>, m: &mut BTreeMap<String, AiConfig>| -> Vec<(String, bool)> {
+        let before = m.clone();
         if let Some(r) = a.root {
             sudo.enabled = r;
         }
@@ -156,22 +157,30 @@ pub(super) fn apply_to_list(s: &mut crate::model::State, inventory_id: &str, a: 
             c.root &= *access != AiAccess::Forbidden;
         }
         m.retain(|_, c| *c != AiConfig::default());
+        ai_changes(&before, m)
     };
     let mut subjects = Vec::new();
     for h in s.hosts.iter_mut().filter(|h| h.inventory_ids.iter().any(|i| i == inventory_id)) {
-        one(&mut h.sudo, &mut h.login_key, &mut h.ai);
-        subjects.push(h.id.clone());
+        let changes = one(&mut h.sudo, &mut h.login_key, &mut h.ai);
+        subjects.push((h.id.clone(), changes));
     }
     for p in s.profiles.iter_mut().filter(|p| p.list_id.as_deref() == Some(inventory_id)) {
-        one(&mut p.sudo, &mut p.login_key, &mut p.ai);
-        subjects.push(format!("p:{}", p.id));
+        let changes = one(&mut p.sudo, &mut p.login_key, &mut p.ai);
+        subjects.push((format!("p:{}", p.id), changes));
     }
     Ok(subjects)
 }
 
-/// Assistants a host's new AI settings forbid.
-pub(super) fn forbidden_ais(m: Option<&BTreeMap<String, AiConfig>>) -> Vec<String> {
-    m.map(|m| m.iter().filter(|(_, c)| c.access == AiAccess::Forbidden).map(|(k, _)| k.clone()).collect()).unwrap_or_default()
+/// Assistants whose settings differ between `old` and `new` (absent = default), with whether
+/// they are now Forbidden.
+pub(super) fn ai_changes(old: &BTreeMap<String, AiConfig>, new: &BTreeMap<String, AiConfig>) -> Vec<(String, bool)> {
+    let keys: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    keys.into_iter()
+        .filter_map(|k| {
+            let (a, b) = (old.get(k).copied().unwrap_or_default(), new.get(k).copied().unwrap_or_default());
+            (a != b).then(|| (k.clone(), b.access == AiAccess::Forbidden))
+        })
+        .collect()
 }
 
 /// Remember the sudo choice made in the connection dialog (explicit user opt-in): whether to
@@ -239,6 +248,28 @@ pub async fn association_confirm(
     let title = title
         .map(|t| t.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_string())
         .filter(|t| !t.is_empty());
+    let remember = remember.unwrap_or(true);
+    // Every connection with a remembered entry confirms it again: the vault is written only
+    // when something changes (or the confirmation is a day old).
+    let (h, p, r, t) = (host_id.clone(), provider_id.clone(), credential_ref.clone(), title.clone());
+    let unchanged = st
+        .read(move |s| {
+            let Ok(host) = s.host(&h) else { return false };
+            let pref = CredentialRef { provider_id: p.clone(), credential_ref: r.clone() };
+            s.allowed_providers(Some(&host.context_id)).contains(&p)
+                && host.associations.iter().any(|a| {
+                    a.provider_instance_id == p
+                        && a.credential_ref == r
+                        && a.status == AssociationStatus::Confirmed
+                        && a.last_verified_at.is_some_and(|v| now_secs().saturating_sub(v) < 86_400)
+                })
+                && (!remember || host.preferred_reference.as_ref() == Some(&pref))
+                && (t.is_none() || host.entry_title == t)
+        })
+        .await?;
+    if unchanged {
+        return Ok(());
+    }
     st.mutate(|s| {
         let allowed = s.allowed_providers(Some(&s.host(&host_id)?.context_id));
         if !allowed.contains(&provider_id) {
@@ -258,7 +289,7 @@ pub async fn association_confirm(
             }),
         }
         // Remembered choice: next connections use it directly (falls back to the search if it fails).
-        if remember.unwrap_or(true) {
+        if remember {
             h.preferred_reference = Some(CredentialRef { provider_id, credential_ref });
         }
         if title.is_some() {

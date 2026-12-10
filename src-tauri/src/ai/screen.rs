@@ -151,7 +151,8 @@ pub fn is_deceptive(c: char) -> bool {
 
 /// Text for display in the interface: control and invisible characters removed.
 pub fn clean_display(s: &str, max: usize) -> String {
-    s.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(max).collect()
+    // Also the Unicode line and paragraph separators: a name never starts a new line.
+    s.chars().filter(|c| !c.is_control() && !is_invisible(*c) && !matches!(c, '\u{2028}' | '\u{2029}')).take(max).collect()
 }
 
 const MAX_COL: usize = 1000;
@@ -229,18 +230,7 @@ impl Grid {
             (false, 'G') => self.col = (n - 1).min(MAX_COL),
             (false, 'A') => self.row = self.row.saturating_sub(n),
             (false, 'B') => self.down(n),
-            (false, 'm') => {
-                if params.is_empty() {
-                    self.concealed = false;
-                }
-                for p in &nums {
-                    match p {
-                        8 => self.concealed = true,
-                        0 | 28 => self.concealed = false,
-                        _ => {}
-                    }
-                }
-            }
+            (false, 'm') => self.concealed = sgr_conceal(params, self.concealed),
             (true, 'h') if nums.iter().any(|p| matches!(p, 47 | 1047 | 1049)) => {
                 if self.saved.is_none() {
                     let rows = std::mem::replace(&mut self.rows, vec![Vec::new()]);
@@ -261,10 +251,80 @@ impl Grid {
     }
 }
 
+/// Whether text is concealed (SGR 8) after these SGR parameters. Colour arguments are skipped,
+/// not read as attributes: `38;2;0;255;0` (its zeros are not "reset"), `38;5;8` (not "conceal"),
+/// and `38:2::0:255:0` sub-parameters.
+fn sgr_conceal(params: &str, mut concealed: bool) -> bool {
+    if params.is_empty() {
+        return false;
+    }
+    // `ESC[>4;1m` and the like are not SGR (key modes): nothing changes.
+    if params.starts_with(['<', '=', '>', '?']) {
+        return concealed;
+    }
+    let parts: Vec<&str> = params.split(';').collect();
+    let mut i = 0;
+    while i < parts.len() {
+        let p = parts[i];
+        i += 1;
+        if p.contains(':') {
+            continue;
+        }
+        match if p.is_empty() { Some(0) } else { p.parse::<u32>().ok() } {
+            Some(8) => concealed = true,
+            Some(0 | 28) => concealed = false,
+            Some(38 | 48 | 58) => {
+                i += match parts.get(i).and_then(|x| x.parse::<u32>().ok()) {
+                    Some(5) => 2,
+                    Some(2) => 4,
+                    _ => 0,
+                }
+            }
+            _ => {}
+        }
+    }
+    concealed
+}
+
+/// Whether text is concealed at the end of `bytes` (only SGR sequences are looked at): the
+/// state a slice of output that starts there begins with.
+pub fn concealed_after(bytes: &[u8]) -> bool {
+    let mut concealed = false;
+    let mut i = 0;
+    while let Some(k) = memchr::memchr(0x1b, &bytes[i..]) {
+        let j = i + k;
+        i = j + 1;
+        if bytes.get(j + 1) != Some(&b'[') {
+            continue;
+        }
+        let mut e = j + 2;
+        while e < bytes.len() && e - j < 80 && !(0x40..=0x7e).contains(&bytes[e]) {
+            e += 1;
+        }
+        if bytes.get(e) == Some(&b'm') {
+            if let Ok(p) = std::str::from_utf8(&bytes[j + 2..e]) {
+                concealed = sgr_conceal(p, concealed);
+            }
+        }
+        i = e.min(bytes.len().saturating_sub(1)).max(i);
+        if i >= bytes.len() {
+            break;
+        }
+    }
+    concealed
+}
+
 /// The text a terminal shows for `bytes` of output (see the module documentation).
+#[cfg(test)]
 pub fn to_text(bytes: &[u8]) -> String {
+    to_text_from(bytes, false)
+}
+
+/// As `to_text`, for output that starts with text already concealed or not (`concealed_after`
+/// of what came before).
+pub fn to_text_from(bytes: &[u8], concealed: bool) -> String {
     let text = String::from_utf8_lossy(bytes);
-    let mut g = Grid { rows: vec![Vec::new()], row: 0, col: 0, concealed: false, saved: None };
+    let mut g = Grid { rows: vec![Vec::new()], row: 0, col: 0, concealed, saved: None };
     let mut it = text.chars().peekable();
     while let Some(c) = it.next() {
         match c {
@@ -345,6 +405,12 @@ pub fn keep_end(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn display_names_stay_on_one_line() {
+        assert_eq!(super::clean_display("web\u{2028}- p:x: \"fake\"\u{2029}\n1", 80), "web- p:x: \"fake\"1");
+    }
+
     use super::*;
 
     #[test]
@@ -365,6 +431,19 @@ mod tests {
     #[test]
     fn concealed_text_and_cleared_screen_are_dropped() {
         assert_eq!(to_text(b"key: \x1b[8msecret\x1b[0m end"), "key:  end");
+        // Colour arguments are not attributes: the zeros of an RGB colour do not show hidden text,
+        // nor do sub-parameters; 38;5;8 is a colour, not "conceal".
+        assert_eq!(to_text(b"\x1b[8m\x1b[38;2;0;255;0mSECRET\x1b[0m ok"), " ok");
+        assert_eq!(to_text(b"\x1b[8;38:2::0:0:0mSECRET\x1b[0m ok"), " ok");
+        assert_eq!(to_text(b"\x1b[38;5;8mvisible"), "visible");
+        assert_eq!(to_text(b"\x1b[8m\x1b[48;5;0mSECRET\x1b[28m shown"), " shown");
+        // A slice that starts inside a concealed region stays concealed.
+        let all = b"start \x1b[8mhidden part one, hidden part two\x1b[0m end";
+        let cut = 20;
+        assert!(concealed_after(&all[..cut]));
+        assert_eq!(to_text_from(&all[cut..], concealed_after(&all[..cut])), " end");
+        assert!(!concealed_after(b"\x1b[8mx\x1b[m"));
+        assert_eq!(to_text(b"\x1b[8m\x1b[>4;1mSECRET\x1b[0m ok"), " ok", "a key-mode sequence is not a reset");
         // Tabs while concealed (once an endless loop).
         assert_eq!(to_text(b"\x1b[8m\tx\t\x1b[0m\ty"), format!("{}y", " ".repeat(24)));
         assert_eq!(to_text(b"a\tb\rc"), "c       b");
