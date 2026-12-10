@@ -73,7 +73,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         });
     // In the theme's colours (brand.rs); macOS: monochrome template that the menu bar tints.
     match brand::tray_initial(app.handle()) {
-        Some((icon, template)) => b = b.icon(icon).icon_as_template(template),
+        Some((icon, true)) => b = b.icon_templated(icon),
+        Some((icon, false)) => b = b.icon(icon),
         None => {
             if let Some(icon) = app.default_window_icon() {
                 b = b.icon(icon.clone());

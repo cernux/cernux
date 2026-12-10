@@ -6,7 +6,7 @@ not published), with deviations from the spec's *proposals*. Product requirement
 
 | # | Topic | Decision | Status |
 |---|---|---|---|
-| D01 | Desktop stack | **Tauri 2.12** + Rust backend + React 19/TypeScript + xterm.js 6 (spec §9 proposal kept). | Adopted |
+| D01 | Desktop stack | **Tauri 2.13** + Rust backend + React 19/TypeScript + xterm.js 6 (spec §9 proposal kept). | Adopted |
 | D02 | SSH implementation | **`russh` 0.65** (pure Rust, Apache-2.0, `ring` backend) instead of spawning system OpenSSH. | Adopted |
 | D03 | Local storage | **Single AEAD-encrypted JSON vault file** instead of SQLCipher. | Adopted (deviation) |
 | D04 | KDF / AEAD | Argon2id (m=64 MiB, t=3, p=4) → KEK; random DEK wrapped with XChaCha20-Poly1305; HKDF-SHA256 per-purpose key. | Adopted |

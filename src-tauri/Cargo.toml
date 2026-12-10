@@ -14,11 +14,11 @@ name = "cernux_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 # Default features minus "dynamic-acl" (capabilities are static, see capabilities/*.json).
-tauri = { version = "2.12", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus", "tray-icon"] }
+tauri = { version = "2.13", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus", "tray-icon"] }
 tauri-plugin-dialog = "2.8"
 tauri-plugin-clipboard-manager = "2.5"
 tauri-plugin-single-instance = "2"
@@ -106,7 +106,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [target.'cfg(target_os = "linux")'.dependencies]
 # GDK is used through gtk::gdk (windrag.rs).
 # Window icon list in the theme's colours (brand.rs); already in the tree through Tauri.
-gtk = "0.18"
+gtk = "0.19"
 
 # pkcs5/ssh-cipher are listed only to enable legacy-key features in russh's copies (no `use`).
 [package.metadata.cargo-machete]

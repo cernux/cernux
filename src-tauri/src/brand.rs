@@ -373,7 +373,7 @@ fn tray_icon<R: Runtime>(app: &AppHandle<R>, p: &Palette, cache: &mut Cache) {
 }
 
 /// Initial tray icon: in the remembered theme's colours, else the official ones; on macOS the
-/// monochrome template (`icon_as_template`), 22 pt at 2x.
+/// monochrome template (`icon_templated`), 22 pt at 2x.
 pub fn tray_initial<R: Runtime>(app: &AppHandle<R>) -> Option<(Image<'static>, bool)> {
     if cfg!(target_os = "macos") {
         let rgba = render(&optical(&template_svg(), 22), 44, 0.0)?;
