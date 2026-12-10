@@ -1,14 +1,15 @@
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
 import type { AiUi, PasswordCandidate, SudoUi } from "../types";
 import { AiBar } from "./Ai";
 import { Modal } from "./ui";
-import { getOsc52, getTermFontSize, setOsc52, terminalTheme, termFontFamily } from "../prefs";
+import { getGpuTerminal, getOsc52, getTermFontSize, setOsc52, terminalTheme, termFontFamily } from "../prefs";
 import { clipboardPreview, countChars, decodeOsc52, PASTE_END, PASTE_START, sanitizePaste, splitInput } from "../logic";
 
 const IS_MAC = navigator.platform.toUpperCase().includes("MAC");
@@ -50,7 +51,7 @@ type OscAsk = { text: string; preview: ReturnType<typeof clipboardPreview>; igno
  * Ctrl+Shift+P: choose a password-manager entry and type its password into the password prompt
  * shown in the terminal (sudo, su...). The backend refuses when no password prompt is shown.
  */
-export default function TerminalView(props: {
+type Props = {
   sessionId: string;
   visible: boolean;
   onClosed?: (reason: string) => void;
@@ -59,9 +60,25 @@ export default function TerminalView(props: {
   tabKeys?: () => boolean;
   /** Input could not be sent (shown as an error; a note in the terminal otherwise). */
   onError?: (message: string) => void;
-  /** An AI assistant waits for an approval in its own tab (D43): a notice with a button to show it. */
-  aiWaiting?: { name: string; show: () => void };
-}) {
+  /** An AI assistant waits for an approval in its own tab (D43): a notice with a button to show
+   * it (`sessionId`: that tab). */
+  aiWaiting?: { name: string; sessionId: string; show: () => void };
+};
+
+/** Re-rendered only when what it shows changes (not on every render of the window: a splitter
+ * drag or a notice). The callbacks are read through a ref, so a new closure doing the same
+ * thing does not count. */
+const same = (a: Props, b: Props) =>
+  a.sessionId === b.sessionId &&
+  a.visible === b.visible &&
+  a.tabKeys === b.tabKeys &&
+  a.onError === b.onError &&
+  a.aiWaiting?.name === b.aiWaiting?.name &&
+  a.aiWaiting?.sessionId === b.aiWaiting?.sessionId;
+
+export default memo(TerminalView, same);
+
+function TerminalView(props: Props) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -130,6 +147,32 @@ export default function TerminalView(props: {
     };
     window.addEventListener("ui-term-font", onFont);
     term.open(hostEl);
+    // Drawn by the graphics card when possible; the plain renderer stays when WebGL is off, not
+    // available, or its context is lost (the GPU reset).
+    hostEl.dataset.renderer = "dom";
+    if (getGpuTerminal()) {
+      try {
+        const gl = new WebglAddon();
+        gl.onContextLoss(() => {
+          gl.dispose();
+          hostEl.dataset.renderer = "dom";
+        });
+        term.loadAddon(gl);
+        hostEl.dataset.renderer = "webgl";
+      } catch {
+        /* the plain renderer */
+      }
+    }
+    // The lines on screen as text and the font in use, whatever the renderer (read by the
+    // end-to-end tests).
+    const probe = hostEl as HTMLElement & { cernuxLines?: () => string[]; cernuxFont?: () => [string, string] };
+    probe.cernuxLines = () => {
+      const b = term.buffer.active;
+      const out: string[] = [];
+      for (let i = b.viewportY; i < b.viewportY + term.rows; i++) out.push(b.getLine(i)?.translateToString(true) ?? "");
+      return out;
+    };
+    probe.cernuxFont = () => [`${term.options.fontSize}px`, term.options.fontFamily ?? ""];
     termRef.current = term;
     fitRef.current = fit;
 
@@ -305,7 +348,10 @@ export default function TerminalView(props: {
         const size = `${cols}x${rows}`;
         if (disposed || size === sentSize) return;
         sentSize = size;
-        api.sessionResize(sid, cols, rows).catch(() => {});
+        // Not applied (the server's channel was busy): sent again with the next size change.
+        api.sessionResize(sid, cols, rows).catch(() => {
+          if (sentSize === size) sentSize = "";
+        });
       }, RESIZE_DELAY_MS);
     });
     let fitFrame = 0;
@@ -347,7 +393,10 @@ export default function TerminalView(props: {
       .sessionAttach(sid, (ev) => {
         if (disposed || (ended && ev.type !== "locked")) return;
         switch (ev.type) {
+          case "resync":
           case "replay":
+            // Terminal queries in it are not answered (they were when they happened).
+            if (ev.type === "resync") term.reset();
             replaying++;
             term.write(ev.data, () => {
               replaying--;

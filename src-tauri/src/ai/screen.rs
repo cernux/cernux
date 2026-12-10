@@ -17,25 +17,31 @@ const ALT: [(&[u8], bool); 6] = [
     (b"\x1b[?47l", false),
 ];
 
-/// Follow the alternate screen in displayed output (sequences may be split across chunks).
+/// The state set by the last alternate-screen sequence in `hay`.
+fn last_alt(hay: &[u8]) -> Option<bool> {
+    memchr::memmem::rfind_iter(hay, b"\x1b[?").find_map(|p| ALT.iter().find(|(seq, _)| hay[p..].starts_with(seq)).map(|(_, s)| *s))
+}
+
+/// Follow the alternate screen in displayed output (sequences may be split across chunks). Runs
+/// on every chunk of every session: the chunk is searched in place, not copied.
 pub fn track_alt_screen(tail: &mut Vec<u8>, data: &[u8], on: &mut bool) {
     if data.is_empty() {
         return;
     }
-    let mut window = std::mem::take(tail);
-    window.extend_from_slice(data);
-    let mut last: Option<(usize, bool)> = None;
-    for (seq, state) in ALT {
-        if let Some(p) = window.windows(seq.len()).rposition(|w| w == seq) {
-            if last.is_none_or(|(q, _)| p > q) {
-                last = Some((p, state));
-            }
+    // The last one in the new data; else one split across the end of the previous chunk (one
+    // entirely in that end was the state already).
+    let found = last_alt(data).or_else(|| {
+        if tail.is_empty() {
+            return None;
         }
-    }
-    if let Some((_, state)) = last {
+        let mut edge = tail.clone();
+        edge.extend_from_slice(&data[..data.len().min(8)]);
+        last_alt(&edge)
+    });
+    if let Some(state) = found {
         *on = state;
     }
-    *tail = window[window.len().saturating_sub(8)..].to_vec();
+    *tail = crate::ssh::keep_tail(std::mem::take(tail), data, 8);
 }
 
 /// Whether the shell's command line holds text after the user sent `data` (keys), starting

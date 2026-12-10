@@ -409,6 +409,8 @@ export type TermEvent =
   /** Scrollback replayed on attach, before any live data: not acknowledged; answers xterm.js
    * would give to old queries in it are never sent to the server. */
   | { type: "replay"; data: string }
+  /** The view fell too far behind heavy output: what it shows is replaced by the end of it. */
+  | { type: "resync"; data: string }
   /** Live output; `n` (bytes) is acknowledged with session_ack once the terminal processed it. */
   | { type: "data"; data: string; n: number }
   | { type: "closed"; reason: string }

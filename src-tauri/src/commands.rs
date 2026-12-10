@@ -257,22 +257,7 @@ pub async fn state_get(w: WebviewWindow, st: S<'_>) -> AppResult<StateView> {
     st.read(|s| StateView {
         contexts: s.contexts.clone(),
         // The UI gets counts, not the address lists of source files.
-        inventories: s
-            .inventories
-            .iter()
-            .map(|i| {
-                let mut i = i.clone();
-                i.source_files.iter_mut().for_each(|f| f.addresses.clear());
-                i.kept.clear();
-                for l in &mut i.live_sources {
-                    l.addresses.clear();
-                    l.names.clear();
-                    l.known.clear();
-                    l.has_token = s.source_secrets.get(&l.id).is_some_and(|t| !t.is_empty());
-                }
-                i
-            })
-            .collect(),
+        inventories: s.inventories.iter().map(|i| i.view(|id| s.source_secrets.get(id).is_some_and(|t| !t.is_empty()))).collect(),
         hosts: s.hosts.clone(),
         profiles: s
             .profiles
@@ -1945,13 +1930,9 @@ pub async fn session_input(w: WebviewWindow, st: S<'_>, session_id: String, data
         return Err(AppError::invalid("Paste too large."));
     }
     let s = st.sessions.get(&session_id)?;
-    let ai_typing = s.input_held();
     match s.filter_input(data.as_bytes()) {
-        crate::ssh::InputGate::Send => {
-            s.note_user_input(data.as_bytes());
-            s.send(data.as_bytes()).await
-        }
-        crate::ssh::InputGate::Dropped if ai_typing => Err(AppError::invalid("An AI assistant is typing in this terminal: press Ctrl+C to stop it.")),
+        crate::ssh::InputGate::Send => s.send(data.as_bytes()).await,
+        crate::ssh::InputGate::AiTyping => Err(AppError::invalid("An AI assistant is typing in this terminal: press Ctrl+C to stop it.")),
         crate::ssh::InputGate::Dropped => Err(AppError::invalid("sudo is waiting for its password: press Ctrl+C to cancel.")),
     }
 }

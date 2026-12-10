@@ -556,10 +556,6 @@ fn entry_str(e: &Value, k: &str) -> Option<String> {
 
 #[async_trait]
 impl CredentialProvider for KeePassProvider {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities { search_by_host: true, needs_external_app: true, lockable: false, returns_secrets_with_metadata: true }
-    }
-
     fn validate_config(&self) -> Result<(), String> {
         if let Some(p) = self.endpoint.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
             if p.len() > 512 || p.chars().any(|c| c.is_control()) {

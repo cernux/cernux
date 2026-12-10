@@ -23,12 +23,16 @@ use crate::error::{AppError, AppResult};
 
 /// In-memory scrollback per session (never written to disk).
 const SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
-/// Flow control: reading from the server pauses while the view has more than this many bytes
-/// it has not processed yet (acknowledged with `session_ack`), and resumes below `ACK_LOW`.
+/// Flow control: a view with more than this many bytes it has not processed yet (acknowledged
+/// with `session_ack`) gets no more output; below `ACK_LOW` it gets the end of the scrollback at
+/// once. Reading from the server never waits for a view: on a shared connection that would stall
+/// every channel (the assistants' terminals, SFTP).
 const ACK_HIGH: usize = 1024 * 1024;
 const ACK_LOW: usize = 256 * 1024;
-/// A view that stops acknowledging (window reloaded, bug) never stalls a session for longer.
-const ACK_STALL: std::time::Duration = std::time::Duration::from_secs(30);
+/// Lines replayed to a view (attach, catching up): what xterm.js keeps, and a screen.
+const REPLAY_LINES: usize = 5000 + 300;
+/// Output read from the server and shown at once (one message to the view).
+const BATCH_BYTES: usize = 64 * 1024;
 /// Input to a server that stopped reading (no SSH window space) fails instead of hanging.
 const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -42,6 +46,9 @@ pub enum TermEvent {
     /// Scrollback replayed on attach. The view must not answer terminal queries found in it
     /// (they were answered when they happened) and does not acknowledge it.
     Replay { data: String },
+    /// The view fell too far behind heavy output: it is cleared and shows the end of it
+    /// (written like a replay).
+    Resync { data: String },
     Closed { reason: String },
     /// The app was locked: the view must hide the terminal and detach.
     Locked,
@@ -108,6 +115,12 @@ pub struct Utf8Stream {
 
 impl Utf8Stream {
     pub fn push(&mut self, data: &[u8]) -> String {
+        // Most output is whole characters: decoded straight from it, without a copy.
+        if self.pending.is_empty() {
+            if let Ok(s) = std::str::from_utf8(data) {
+                return s.to_string();
+            }
+        }
         self.pending.extend_from_slice(data);
         let mut out = String::with_capacity(self.pending.len());
         // Walk with an index and drain once at the end (draining per invalid sequence was
@@ -170,32 +183,54 @@ impl SudoWatch {
     /// Scan output (handles markers split across chunks). Returns whether the end marker was
     /// seen.
     pub fn feed(&mut self, data: &[u8]) -> bool {
-        let mut window = std::mem::take(&mut self.tail);
-        let old = window.len();
-        window.extend_from_slice(data);
+        let tail = std::mem::take(&mut self.tail);
         // Only matches that end in the new data count: a marker entirely inside the kept tail
         // was already reported by the previous call.
-        let count = |hay: &[u8], needle: &[u8]| {
-            hay.windows(needle.len()).enumerate().filter(|(i, w)| *w == needle && i + needle.len() > old).count()
-        };
+        let count = |needle: &[u8]| new_matches(&tail, data, needle);
         if let Some(pm) = &self.prompt_marker {
-            for _ in 0..count(&window, pm) {
+            for _ in 0..count(pm) {
                 let _ = self.tx.send(SudoSignal::PromptSeen);
             }
         }
-        if count(&window, &self.start_marker) > 0 {
+        if count(&self.start_marker) > 0 {
             self.start_seen = true;
         }
-        let ended = count(&window, &self.end_marker) > 0;
+        let ended = count(&self.end_marker) > 0;
         if ended {
             let _ = self.tx.send(SudoSignal::Ended);
         }
         // Keep enough to find a marker split across chunks.
         let pm_len = self.prompt_marker.as_ref().map_or(0, Vec::len);
         let keep = pm_len.max(self.end_marker.len()).max(self.start_marker.len()).saturating_sub(1);
-        self.tail = window[window.len().saturating_sub(keep)..].to_vec();
+        self.tail = keep_tail(tail, data, keep);
         ended
     }
+}
+
+/// Occurrences of `needle` that end in `data`, `tail` being the end of the previous chunk (one
+/// entirely inside `tail` was counted then). The chunk is not copied.
+pub(crate) fn new_matches(tail: &[u8], data: &[u8], needle: &[u8]) -> usize {
+    if needle.is_empty() {
+        return 0;
+    }
+    let mut n = memchr::memmem::find_iter(data, needle).count();
+    if !tail.is_empty() && needle.len() > 1 {
+        let mut edge = tail.to_vec();
+        edge.extend_from_slice(&data[..data.len().min(needle.len() - 1)]);
+        n += memchr::memmem::find_iter(&edge, needle).filter(|&i| i < tail.len() && i + needle.len() > tail.len()).count();
+    }
+    n
+}
+
+/// The last `keep` bytes of `tail` followed by `data`.
+pub(crate) fn keep_tail(mut tail: Vec<u8>, data: &[u8], keep: usize) -> Vec<u8> {
+    if data.len() >= keep {
+        return data[data.len() - keep..].to_vec();
+    }
+    tail.extend_from_slice(data);
+    let cut = tail.len().saturating_sub(keep);
+    tail.drain(..cut);
+    tail
 }
 
 struct Shared {
@@ -211,6 +246,8 @@ struct Shared {
     sudo: Option<SudoWatch>,
     /// Bytes sent to the view and not acknowledged yet (flow control).
     unacked: usize,
+    /// The view fell behind: no output is sent to it until it caught up (see `Session::ack`).
+    lagging: bool,
     /// The scrollback lost its beginning (a replay then starts at a line boundary).
     trimmed: bool,
     /// A sudo flow is waiting for its prompt: user input is held back (it would answer the
@@ -235,6 +272,44 @@ struct Shared {
     line_dirty: bool,
     /// An AI assistant's consent or approval bar (D43).
     ai_ui: Option<crate::ai::AiUi>,
+}
+
+/// Why the server did not open a channel, for the user (a refusal says why).
+pub(crate) fn channel_error(e: &russh::Error) -> String {
+    use russh::ChannelOpenFailure as F;
+    match e {
+        russh::Error::ChannelOpenFailure(F::ResourceShortage) => "the server has no room for another one (its MaxSessions limit).".into(),
+        russh::Error::ChannelOpenFailure(F::AdministrativelyProhibited) => "the server does not allow it.".into(),
+        russh::Error::ChannelOpenFailure(F::Other { reason, .. }) if !reason.trim().is_empty() => {
+            let reason: String = reason.chars().filter(|c| !c.is_control()).take(200).collect();
+            format!("the server refused it ({}).", reason.trim())
+        }
+        russh::Error::ChannelOpenFailure(_) => "the server refused it.".into(),
+        russh::Error::Disconnect | russh::Error::SendError => "the connection was closed.".into(),
+        e => e.to_string(),
+    }
+}
+
+/// See `Session::snapshot`; `end` is also the total output so far.
+pub struct Snapshot {
+    pub bytes: Vec<u8>,
+    pub start: u64,
+    pub end: u64,
+    pub quiet: std::time::Duration,
+    pub last_line: Option<String>,
+}
+
+/// The scrollback from byte `from` to its end.
+fn copy_from(q: &VecDeque<u8>, from: usize) -> Vec<u8> {
+    let (a, b) = q.as_slices();
+    let mut v = Vec::with_capacity(q.len().saturating_sub(from));
+    if from < a.len() {
+        v.extend_from_slice(&a[from..]);
+        v.extend_from_slice(b);
+    } else {
+        v.extend_from_slice(&b[(from - a.len()).min(b.len())..]);
+    }
+    v
 }
 
 /// The last non-blank line of `out` contains `marker`.
@@ -271,6 +346,7 @@ impl Shared {
             closed: None,
             sudo: None,
             unacked: 0,
+            lagging: false,
             trimmed: false,
             sudo_input: None,
             sudo_ui: None,
@@ -284,6 +360,13 @@ impl Shared {
         }
     }
 
+    /// See `Session::output_since`.
+    fn output_since(&self, from: u64, max: usize) -> (Vec<u8>, u64, u64) {
+        let first = self.total - self.scrollback.len() as u64;
+        let start = from.max(first).max(self.total.saturating_sub(max as u64)).min(self.total);
+        (copy_from(&self.scrollback, (start - first) as usize), start, self.total)
+    }
+
     fn prompt_pending(&self, marker: &[u8]) -> bool {
         self.hold.as_ref().is_some_and(|held| last_line_has(held, marker))
     }
@@ -291,18 +374,22 @@ impl Shared {
     fn filter_input(&mut self, data: &[u8]) -> InputGate {
         if self.input_hold {
             if !data.contains(&0x03) {
-                return InputGate::Dropped;
+                return InputGate::AiTyping;
             }
             self.input_hold = false;
         }
-        match self.sudo_input.as_mut() {
+        let gate = match self.sudo_input.as_mut() {
             None => InputGate::Send,
             Some(g) if data.iter().any(|&b| b == 0x03 || b == 0x04) => {
                 g.aborted = true;
                 InputGate::Send
             }
             Some(_) => InputGate::Dropped,
+        };
+        if let InputGate::Send = gate {
+            self.line_dirty = crate::ai::screen::line_dirty_after(self.line_dirty, data);
         }
+        gate
     }
 }
 
@@ -313,9 +400,12 @@ pub struct SudoInput {
 
 /// What `Session::filter_input` decided.
 pub enum InputGate {
+    /// To send (noted as typed on the command line, see `line_dirty`).
     Send,
     /// Held back during the sudo flow.
     Dropped,
+    /// Held back while an AI assistant types in the user's tab (until Ctrl+C).
+    AiTyping,
 }
 
 /// What a session needs for user-requested password sending (Ctrl+Shift+P). No secrets.
@@ -380,8 +470,6 @@ pub struct Session {
     /// AI assistant's terminal (D43): the user session whose connection this channel belongs to.
     pub parent: Option<Arc<Session>>,
     shared: std::sync::Mutex<Shared>,
-    /// Woken when the view acknowledges output (flow control).
-    acked: tokio::sync::Notify,
 }
 
 impl Session {
@@ -418,49 +506,68 @@ impl Session {
     fn display(sh: &mut Shared, data: &[u8], unlocked: bool) {
         sh.total += data.len() as u64;
         crate::ai::screen::track_alt_screen(&mut sh.alt_tail, data, &mut sh.alt_screen);
-        sh.scrollback.extend(data.iter().copied());
-        let excess = sh.scrollback.len().saturating_sub(SCROLLBACK_BYTES);
-        if excess > 0 {
-            sh.scrollback.drain(..excess);
+        // Room is made first: the scrollback never grows past its limit.
+        let kept = &data[data.len().saturating_sub(SCROLLBACK_BYTES)..];
+        let excess = (sh.scrollback.len() + kept.len()).saturating_sub(SCROLLBACK_BYTES);
+        if excess > 0 || kept.len() < data.len() {
+            sh.scrollback.drain(..excess.min(sh.scrollback.len()));
             sh.trimmed = true;
         }
-        if unlocked && sh.attached.is_some() {
-            let text = sh.decoder.push(data);
-            if !text.is_empty() {
-                let n = data.len().min(u32::MAX as usize) as u32;
-                let failed = sh.attached.as_ref().map(|(ch, _)| ch.send(TermEvent::Data { data: text, n }).is_err()).unwrap_or(false);
-                if failed {
-                    sh.attached = None;
-                    sh.unacked = 0;
-                } else {
-                    sh.unacked += n as usize;
-                }
+        // Grown by doubling, but never past the limit (it is never shrunk).
+        let need = sh.scrollback.len() + kept.len();
+        if need > sh.scrollback.capacity() {
+            let target = (sh.scrollback.capacity() * 2).min(SCROLLBACK_BYTES).max(need);
+            let len = sh.scrollback.len();
+            sh.scrollback.reserve_exact(target - len);
+        }
+        sh.scrollback.extend(kept.iter().copied());
+        // A view that fell behind gets nothing until it caught up (`ack`).
+        if !unlocked || sh.attached.is_none() || sh.lagging {
+            return;
+        }
+        let text = sh.decoder.push(data);
+        if !text.is_empty() {
+            let n = data.len().min(u32::MAX as usize) as u32;
+            let failed = sh.attached.as_ref().map(|(ch, _)| ch.send(TermEvent::Data { data: text, n }).is_err()).unwrap_or(false);
+            if failed {
+                sh.attached = None;
+                sh.unacked = 0;
+            } else {
+                sh.unacked += n as usize;
+                sh.lagging = sh.unacked > ACK_HIGH;
             }
         }
     }
 
-    /// The view processed `n` bytes of output.
+    /// The end of the scrollback for a view (the last `REPLAY_LINES` lines, from a line start
+    /// when the beginning was trimmed), decoded with a fresh decoder that keeps an incomplete
+    /// last character for the next output.
+    fn replay(sh: &mut Shared) -> String {
+        let buf = sh.scrollback.make_contiguous();
+        let from = match memchr::memrchr_iter(b'\n', buf).nth(REPLAY_LINES) {
+            Some(i) => i + 1,
+            None if sh.trimmed => buf.iter().position(|&b| b == b'\n').map(|i| i + 1).unwrap_or(0),
+            None => 0,
+        };
+        sh.decoder = Utf8Stream::default();
+        let buf = &sh.scrollback.as_slices().0[from..];
+        sh.decoder.push(buf)
+    }
+
+    /// The view processed `n` bytes of output. A view that fell behind and caught up gets the
+    /// end of the scrollback at once, in place of what it shows (the output in between is skipped
+    /// on screen; it stays in the scrollback).
     pub fn ack(&self, n: u32) {
-        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        sh.unacked = sh.unacked.saturating_sub(n as usize);
-        if sh.unacked <= ACK_LOW {
-            self.acked.notify_one();
-        }
+        Self::acked(&mut self.shared.lock().unwrap_or_else(|e| e.into_inner()), n);
     }
 
-    /// Wait while the attached view is too far behind (pauses reading from the server, so the
-    /// SSH/TCP flow control slows the sender down instead of memory filling up).
-    async fn wait_for_view(&self) {
-        loop {
-            {
-                let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-                if sh.attached.is_none() || sh.unacked <= ACK_HIGH {
-                    return;
-                }
-            }
-            if tokio::time::timeout(ACK_STALL, self.acked.notified()).await.is_err() {
-                self.shared.lock().unwrap_or_else(|e| e.into_inner()).unacked = 0;
-                return;
+    fn acked(sh: &mut Shared, n: u32) {
+        sh.unacked = sh.unacked.saturating_sub(n as usize);
+        if sh.lagging && sh.unacked <= ACK_LOW && sh.attached.is_some() {
+            sh.lagging = false;
+            let data = Self::replay(sh);
+            if let Some((ch, _)) = &sh.attached {
+                let _ = ch.send(TermEvent::Resync { data });
             }
         }
     }
@@ -534,9 +641,25 @@ impl Session {
         Self::display(&mut sh, &shown, unlocked);
     }
 
-    /// A copy of the retained output (None when nothing is retained).
-    pub fn held(&self) -> Option<Vec<u8>> {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).hold.clone()
+    /// The output held back contains `needle` (no copy of it).
+    pub fn held_contains(&self, needle: &[u8]) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).hold.as_deref().is_some_and(|h| memchr::memmem::find(h, needle).is_some())
+    }
+
+    /// A root shell started by "Become root" runs (without cloning the summary).
+    pub fn elevated(&self) -> bool {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).summary.elevated
+    }
+
+    /// What an AI assistant's command follower needs, read at once: output from `from` (at most
+    /// `max` bytes, see `output_since`), the time since the last output and the last line.
+    pub fn snapshot(&self, from: u64, max: usize) -> Snapshot {
+        let (bytes, start, end, quiet, tail) = {
+            let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let (bytes, start, end) = sh.output_since(from, max);
+            (bytes, start, end, sh.last_output.elapsed(), copy_from(&sh.scrollback, sh.scrollback.len().saturating_sub(4096)))
+        };
+        Snapshot { bytes, start, end, quiet, last_line: sudo::unfinished_line(&tail) }
     }
 
     /// Position after the last byte added to the scrollback.
@@ -548,12 +671,7 @@ impl Session {
     /// position it starts at, and the end position. Older output may have left the scrollback:
     /// the returned start is then later than `from`.
     pub fn output_since(&self, from: u64, max: usize) -> (Vec<u8>, u64, u64) {
-        let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        let len = sh.scrollback.len() as u64;
-        let first = sh.total - len;
-        let start = from.max(first).max(sh.total.saturating_sub(max as u64)).min(sh.total);
-        let bytes = sh.scrollback.iter().skip((start - first) as usize).copied().collect();
-        (bytes, start, sh.total)
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).output_since(from, max)
     }
 
     /// Time since the last output.
@@ -584,12 +702,6 @@ impl Session {
     /// The user typed on the command line since the last Enter / Ctrl+C / Ctrl+U.
     pub fn line_dirty(&self) -> bool {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).line_dirty
-    }
-
-    /// Keys the user sent to the server (after the input gates).
-    pub fn note_user_input(&self, data: &[u8]) {
-        let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        sh.line_dirty = crate::ai::screen::line_dirty_after(sh.line_dirty, data);
     }
 
     /// Show, change or remove an AI assistant's bar (sent to the attached view).
@@ -719,8 +831,7 @@ impl Session {
     /// Last bytes of the terminal output (for the password-prompt safety check).
     pub fn tail(&self, n: usize) -> Vec<u8> {
         let sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        let len = sh.scrollback.len();
-        sh.scrollback.iter().skip(len.saturating_sub(n)).copied().collect()
+        copy_from(&sh.scrollback, sh.scrollback.len().saturating_sub(n))
     }
 
     /// A new channel on this session's authenticated connection (e.g. for SFTP).
@@ -735,7 +846,7 @@ impl Session {
         tokio::time::timeout(std::time::Duration::from_secs(20), h.channel_open_session())
             .await
             .map_err(|_| AppError::Other("The server did not answer the channel request.".into()))?
-            .map_err(|_| AppError::Other("Could not open a channel on this connection.".into()))
+            .map_err(|e| AppError::Other(format!("Could not open a channel on this connection: {}", channel_error(&e))))
     }
 
     pub fn summary(&self) -> ConnSummary {
@@ -862,7 +973,6 @@ impl SessionManager {
             handle: AsyncMutex::new(handle),
             parent,
             shared: std::sync::Mutex::new(Shared::new(summary)),
-            acked: tokio::sync::Notify::new(),
         });
         self.map().insert(s.id.clone(), s.clone());
         let unlocked = self.unlocked.clone();
@@ -870,11 +980,32 @@ impl SessionManager {
         tokio::spawn(async move {
             let mut read = read;
             let mut exit: Option<u32> = None;
+            // A message read while gathering output, handled next (None inside: the channel ended).
+            let mut next: Option<Option<ChannelMsg>> = None;
             loop {
-                sess.wait_for_view().await;
-                match read.wait().await {
-                    Some(ChannelMsg::Data { data }) => sess.on_output(&data, unlocked.load(Ordering::SeqCst)),
-                    Some(ChannelMsg::ExtendedData { data, .. }) => sess.on_output(&data, unlocked.load(Ordering::SeqCst)),
+                let msg = match next.take() {
+                    Some(m) => m,
+                    None => read.wait().await,
+                };
+                match msg {
+                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        // What is already waiting is shown with it (one message to the view
+                        // instead of one per SSH packet); never waits for more.
+                        let mut batch: Option<Vec<u8>> = None;
+                        while batch.as_ref().map_or(data.len(), Vec::len) < BATCH_BYTES {
+                            match tokio::time::timeout(std::time::Duration::ZERO, read.wait()).await {
+                                Ok(Some(ChannelMsg::Data { data: more })) | Ok(Some(ChannelMsg::ExtendedData { data: more, .. })) => {
+                                    batch.get_or_insert_with(|| data.to_vec()).extend_from_slice(&more)
+                                }
+                                Ok(other) => {
+                                    next = Some(other);
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        sess.on_output(batch.as_deref().unwrap_or(&data[..]), unlocked.load(Ordering::SeqCst));
+                    }
                     Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
                     Some(ChannelMsg::Close) | None => break,
                     _ => {}
@@ -897,20 +1028,14 @@ impl SessionManager {
         if let Some((old, _)) = sh.attached.take() {
             let _ = old.send(TermEvent::Closed { reason: "Moved to another window.".into() });
         }
-        let (a, b) = sh.scrollback.as_slices();
-        let mut replay = Vec::with_capacity(a.len() + b.len());
-        replay.extend_from_slice(a);
-        replay.extend_from_slice(b);
-        // A trimmed scrollback starts anywhere (mid-character or escape sequence): start at the
-        // first line instead.
-        let from = if sh.trimmed { replay.iter().position(|&b| b == b'\n').map(|i| i + 1).unwrap_or(0) } else { 0 };
-        sh.decoder = Utf8Stream::default();
-        let text = String::from_utf8_lossy(&replay[from..]).to_string();
+        // The end of the scrollback (a trimmed one starts anywhere, mid-character or escape
+        // sequence: from a line start).
+        let text = Session::replay(&mut sh);
         if !text.is_empty() {
             let _ = ch.send(TermEvent::Replay { data: text });
         }
         sh.unacked = 0;
-        s.acked.notify_one();
+        sh.lagging = false;
         if let Some(reason) = &sh.closed {
             let _ = ch.send(TermEvent::Closed { reason: reason.clone() });
         }
@@ -934,7 +1059,7 @@ impl SessionManager {
             if sh.attached.as_ref().is_some_and(|(_, w)| w == window) {
                 sh.attached = None;
                 sh.unacked = 0;
-                s.acked.notify_one();
+                sh.lagging = false;
             }
         }
     }
@@ -952,8 +1077,10 @@ impl SessionManager {
         let s = self.get(id)?;
         let cols = cols.clamp(2, 1000);
         let rows = rows.clamp(2, 500);
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, async { s.writer.lock().await.window_change(cols, rows, 0, 0).await }).await;
-        Ok(())
+        match tokio::time::timeout(CLOSE_TIMEOUT, async { s.writer.lock().await.window_change(cols, rows, 0, 0).await }).await {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(AppError::Other("The terminal size could not be sent to the server.".into())),
+        }
     }
 
     pub async fn close(&self, id: &str) -> AppResult<()> {
@@ -989,7 +1116,7 @@ impl SessionManager {
                 let _ = ch.send(TermEvent::Locked);
             }
             sh.unacked = 0;
-            s.acked.notify_one();
+            sh.lagging = false;
             // An elevation flow still hiding output is interrupted (it hands the terminal over);
             // watching a root shell for the user leaving it goes on.
             if sh.hold.is_some() || sh.sudo_input.is_some() {
@@ -1175,11 +1302,12 @@ mod tests {
     fn ai_input_hold_lets_ctrl_c_through() {
         let mut sh = test_shared();
         sh.input_hold = true;
-        assert!(matches!(sh.filter_input(b"typed"), InputGate::Dropped));
-        assert!(sh.input_hold);
+        assert!(matches!(sh.filter_input(b"typed"), InputGate::AiTyping));
+        assert!(sh.input_hold && !sh.line_dirty, "dropped keys are not on the command line");
         assert!(matches!(sh.filter_input(b"\x03"), InputGate::Send));
         assert!(!sh.input_hold, "Ctrl+C ends the hold");
         assert!(matches!(sh.filter_input(b"ls"), InputGate::Send));
+        assert!(sh.line_dirty, "keys sent are");
     }
 
     #[test]
@@ -1192,6 +1320,68 @@ mod tests {
         Session::display(&mut sh, b"\x1b[?10", true);
         Session::display(&mut sh, b"49l$ ", true);
         assert!(!sh.alt_screen, "sequence split across chunks");
+        // Past the limit: trimmed before appending, positions still count every byte.
+        let line = [b'x'; 99].iter().chain(b"\n").copied().collect::<Vec<u8>>();
+        let before = sh.total;
+        for _ in 0..30_000 {
+            Session::display(&mut sh, &line, true);
+        }
+        let total = sh.total;
+        assert_eq!(total, before + 30_000 * 100);
+        assert!(sh.trimmed && sh.scrollback.len() <= SCROLLBACK_BYTES);
+        assert!(sh.scrollback.capacity() <= SCROLLBACK_BYTES, "capacity {}", sh.scrollback.capacity());
+        // Asked from a position that left the scrollback: from its first byte.
+        let (bytes, start, end) = sh.output_since(0, usize::MAX);
+        assert_eq!((start, end), (total - sh.scrollback.len() as u64, total));
+        assert_eq!(bytes.len(), sh.scrollback.len());
+        let (bytes, start, _) = sh.output_since(total - 150, 1000);
+        assert_eq!((bytes.len(), start), (150, total - 150));
+        assert_eq!(&bytes[bytes.len() - 100..], &line[..]);
+        // The replay is the last lines, from a line start.
+        let r = Session::replay(&mut sh);
+        assert!(r.starts_with('x') && r.lines().count() == REPLAY_LINES, "{}", r.lines().count());
+    }
+
+    #[test]
+    fn a_view_that_falls_behind_catches_up_with_the_end() {
+        let events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = events.clone();
+        let ch: Channel<TermEvent> = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(j) = body {
+                seen.lock().unwrap().push(j);
+            }
+            Ok(())
+        });
+        let mut sh = test_shared();
+        sh.attached = Some((ch, "main".into()));
+        let chunk = vec![b'y'; 64 * 1024];
+        for _ in 0..40 {
+            Session::display(&mut sh, &chunk, true);
+        }
+        let sent = events.lock().unwrap().len();
+        assert!(sh.lagging && sent == ACK_HIGH / chunk.len() + 1, "{sent} sent");
+        // Nothing more while it lags; reading from the server goes on into the scrollback.
+        Session::display(&mut sh, b"\nlast line\n", true);
+        assert_eq!(events.lock().unwrap().len(), sent);
+        // Caught up: one message with the end of the scrollback.
+        let n = (sh.unacked - ACK_LOW) as u32;
+        Session::acked(&mut sh, n);
+        let ev = events.lock().unwrap();
+        assert_eq!(ev.len(), sent + 1);
+        assert!(ev[sent].contains("\"resync\"") && ev[sent].contains("last line"));
+        assert!(!sh.lagging && sh.unacked == ACK_LOW);
+    }
+
+    #[test]
+    fn marker_matches_count_once_across_chunks() {
+        let m = b"\x1b]5379;tag\x07";
+        assert_eq!(new_matches(b"", b"a\x1b]5379;tag\x07b\x1b]5379;tag\x07", m), 2);
+        // Split: counted in the chunk where it ends, not again.
+        let t = keep_tail(Vec::new(), b"xx\x1b]53", m.len() - 1);
+        assert_eq!(new_matches(b"", b"xx\x1b]53", m), 0);
+        assert_eq!(new_matches(&t, b"79;tag\x07yy", m), 1);
+        let t2 = keep_tail(t, b"79;tag\x07yy", m.len() - 1);
+        assert_eq!(new_matches(&t2, b"zz", m), 0);
     }
 
 }

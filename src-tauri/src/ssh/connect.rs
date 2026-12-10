@@ -436,6 +436,14 @@ fn has(methods: &MethodSet, m: MethodKind) -> bool {
     methods.iter().any(|x| *x == m)
 }
 
+/// The entry worked for this host.
+fn confirm_association(h: &mut crate::model::Host, provider_id: &str, cref: &str) {
+    for a in h.associations.iter_mut().filter(|a| a.provider_instance_id == provider_id && a.credential_ref == cref) {
+        a.status = AssociationStatus::Confirmed;
+        a.last_verified_at = Some(now_secs());
+    }
+}
+
 async fn mark_association(app: &AppState, host_id: &Option<String>, provider_id: &str, cref: &str, status: AssociationStatus) {
     if let Some(hid) = host_id {
         let _ = app
@@ -803,20 +811,31 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
             Some("rejected".into()),
         ));
     }
-    if let CredentialChoice::ProviderRef { provider_id, credential_ref } = &plan.credential {
-        mark_association(&app, &plan.host_id, provider_id, credential_ref, AssociationStatus::Confirmed).await;
-    }
-    ctx.alive().map_err(fail)?;
-
     let subject = match (&plan.host_id, &plan.profile_id) {
         (Some(h), _) => h.clone(),
         (None, Some(p)) => format!("p:{p}"),
         _ => String::new(),
     };
+    // One write of the vault: the entry worked for this host, and the host is recent.
     {
-        let subject = subject.clone();
-        let _ = app.mutate(move |s| Ok(s.mark_recent(&subject))).await;
+        let (subject, host_id) = (subject.clone(), plan.host_id.clone());
+        let entry = match &plan.credential {
+            CredentialChoice::ProviderRef { provider_id, credential_ref } => Some((provider_id.clone(), credential_ref.clone())),
+            _ => None,
+        };
+        let _ = app
+            .mutate(move |s| {
+                if let (Some(hid), Some((pid, cref))) = (&host_id, &entry) {
+                    if let Ok(h) = s.host_mut(hid) {
+                        confirm_association(h, pid, cref);
+                    }
+                }
+                s.mark_recent(&subject);
+                Ok(())
+            })
+            .await;
     }
+    ctx.alive().map_err(fail)?;
 
     // ---- Offer to save a password the user typed (manual connections, D34).
     if typed && plan.offer_save {
@@ -834,7 +853,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     // ---- 4a. SFTP only: no terminal, no sudo.
     if req.purpose == Purpose::Sftp {
         ctx.emit(ConnectEvent::Stage { stage: "opening_sftp".into() });
-        let channel = handle.channel_open_session().await.map_err(|e| (format!("Could not open a channel: {e}"), None))?;
+        let channel = handle.channel_open_session().await.map_err(|e| (format!("Could not open a channel: {}", super::channel_error(&e)), None))?;
         let title = format!("{}@{}", username, plan.title);
         let c = app.sftp.register(title.clone(), subject.clone(), channel, Some(handle)).await.map_err(fail)?;
         ctx.emit(ConnectEvent::SftpReady { sftp_id: c.id.clone(), title });
@@ -844,7 +863,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
 
     // ---- 4. PTY + shell
     ctx.emit(ConnectEvent::Stage { stage: "opening_shell".into() });
-    let channel = handle.channel_open_session().await.map_err(|e| (format!("Could not open a session: {e}"), None))?;
+    let channel = handle.channel_open_session().await.map_err(|e| (format!("Could not open a session: {}", super::channel_error(&e)), None))?;
     channel
         .request_pty(false, "xterm-256color", req.cols.clamp(2, 1000), req.rows.clamp(2, 500), 0, 0, &[])
         .await
@@ -1873,5 +1892,4 @@ fn watch_handover(
         }
     });
 }
-
 

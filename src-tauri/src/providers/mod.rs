@@ -51,15 +51,6 @@ pub enum ProviderAction {
 }
 
 /// Part of the stable connector contract (spec §4.3); used by tests and future UI.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Serialize)]
-pub struct Capabilities {
-    pub search_by_host: bool,
-    pub needs_external_app: bool,
-    pub lockable: bool,
-    pub returns_secrets_with_metadata: bool,
-}
-
 #[derive(Debug, Clone)]
 pub struct HostQuery {
     /// Normalized IP or hostname.
@@ -147,8 +138,6 @@ pub struct AuthOutcome {
 
 #[async_trait]
 pub trait CredentialProvider: Send + Sync {
-    #[allow(dead_code)]
-    fn capabilities(&self) -> Capabilities;
     /// Validate static configuration (no network).
     fn validate_config(&self) -> Result<(), String>;
     async fn status(&self) -> (ProviderState, Option<String>, Option<ProviderAction>);

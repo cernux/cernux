@@ -33,6 +33,22 @@
 * SFTP: a slow listing no longer replaces the folder you went to meanwhile.
 * Secrets are serialized into buffers of exactly the right size (no unwiped copies freed).
 
+**Faster**
+* A terminal flooded with output no longer slows the others on the same connection (an
+  assistant's tab, SFTP): reading from the server never waits for a view; a view that falls
+  behind skips to the end of the output once it caught up (the rest stays in its scrollback).
+* Output is shown in fewer, larger pieces, searched without copies, and the memory of each
+  terminal stays at its limit; reopening a tab replays only what the terminal keeps.
+* Terminals are drawn with the graphics card (WebGL), falling back to the usual drawing when it
+  is not available; Settings › General can turn it off. Moving the split between panes no longer
+  redraws every terminal.
+* One save of the vault per connection instead of two; fewer refreshes of the assistants' state
+  while they work; a big SFTP copy of small files sends fewer progress updates.
+
+**Also**
+* A terminal size the server did not get is sent again; a channel the server refuses says why
+  (for example its MaxSessions limit).
+
 ## 0.3.0 — 2026-12-09
 
 **New**

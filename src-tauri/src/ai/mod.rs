@@ -302,6 +302,8 @@ pub struct AiHub {
     open_conn: tokio::sync::Mutex<()>,
     /// Connections asked by assistants whose flow ended in the main window (connected or not).
     open_done: Mutex<HashSet<u64>>,
+    /// An "ai-state" event is scheduled (see `changed`).
+    emit_pending: AtomicBool,
 }
 
 impl Default for AiHub {
@@ -317,6 +319,7 @@ impl Default for AiHub {
             open_lock: tokio::sync::Mutex::new(()),
             open_conn: tokio::sync::Mutex::new(()),
             open_done: Mutex::new(HashSet::new()),
+            emit_pending: AtomicBool::new(false),
         }
     }
 }
@@ -380,11 +383,30 @@ impl AiHub {
     }
 
     /// Tell the windows that the assistants' state changed (no data in the event: any window may
-    /// listen; they ask with `ai_status`).
+    /// listen; they ask with `ai_status`). Changes within 50 ms make one event (a tool call
+    /// changes it several times, and each event makes every window ask again).
     fn changed(&self) {
-        if let Some(app) = self.app().and_then(|st| st.app.get().cloned()) {
-            let _ = app.emit("ai-state", ());
+        if self.emit_pending.swap(true, Ordering::SeqCst) {
+            return;
         }
+        let Some(st) = self.app() else {
+            self.emit_pending.store(false, Ordering::SeqCst);
+            return;
+        };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            self.emit_pending.store(false, Ordering::SeqCst);
+            if let Some(app) = st.app.get() {
+                let _ = app.emit("ai-state", ());
+            }
+            return;
+        };
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            st.ai.emit_pending.store(false, Ordering::SeqCst);
+            if let Some(app) = st.app.get() {
+                let _ = app.emit("ai-state", ());
+            }
+        });
     }
 
     /// A bar above `on` waits for the user: its window flashes if it is not focused.

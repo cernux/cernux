@@ -658,10 +658,6 @@ impl BitwardenProvider {
 
 #[async_trait]
 impl CredentialProvider for BitwardenProvider {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities { search_by_host: true, needs_external_app: false, lockable: true, returns_secrets_with_metadata: true }
-    }
-
     fn validate_config(&self) -> Result<(), String> {
         self.check_paths()?;
         if let Some(p) = &self.ca_cert_path {

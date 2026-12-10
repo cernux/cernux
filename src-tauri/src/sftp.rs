@@ -341,9 +341,10 @@ impl Progress<'_> {
         }
     }
 
-    fn tick(&mut self, file: &str, n: u64, force: bool) {
+    /// Progress, at most one event per 150 ms (the end is reported by `finish`).
+    fn tick(&mut self, file: &str, n: u64) {
         self.done += n;
-        if force || self.last.elapsed() > Duration::from_millis(150) {
+        if self.last.elapsed() > Duration::from_millis(150) {
             self.last = Instant::now();
             let _ = self.ch.send(TransferEvent::Progress { file: file.to_string(), done: self.done, total: self.total, files_done: self.files });
         }
@@ -525,7 +526,7 @@ fn upload_one<'a>(
                     break;
                 }
                 out.write_all(&buf[..n]).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
-                prog.tick(dst, n as u64, false);
+                prog.tick(dst, n as u64);
             }
             out.shutdown().await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
             // Keep the permissions of the file being replaced (e.g. an executable script).
@@ -562,7 +563,7 @@ fn upload_one<'a>(
             return Err(e);
         }
         prog.files += 1;
-        prog.tick(dst, 0, true);
+        prog.tick(dst, 0);
         Ok(())
     })
 }
@@ -668,7 +669,7 @@ fn download_one<'a>(
                     break;
                 }
                 out.write_all(&buf[..n]).await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
-                prog.tick(src, n as u64, false);
+                prog.tick(src, n as u64);
             }
             out.flush().await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
             out.sync_all().await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
@@ -692,7 +693,7 @@ fn download_one<'a>(
             return Err(e);
         }
         prog.files += 1;
-        prog.tick(src, 0, true);
+        prog.tick(src, 0);
         Ok(())
     })
 }
@@ -750,7 +751,6 @@ pub fn remove_remote<'a>(c: &'a SftpConn, path: &'a str) -> std::pin::Pin<Box<dy
         }
     })
 }
-
 
 #[cfg(test)]
 mod tests {

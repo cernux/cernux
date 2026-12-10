@@ -27,6 +27,8 @@ use super::screen;
 pub const MAX_TEXT: usize = 30_000;
 /// Output read from the terminal's memory to build that text.
 pub const MAX_READ: usize = 512 * 1024;
+/// Output looked through per poll for a command's markers.
+const POLL_READ: usize = 8 << 20;
 
 pub(crate) struct Job {
     pub nonce: String,
@@ -54,10 +56,10 @@ pub(crate) struct Done {
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
+    if needle.is_empty() {
         return None;
     }
-    hay.windows(needle.len()).position(|w| w == needle)
+    memchr::memmem::find(hay, needle)
 }
 
 fn start_marker(nonce: &str) -> Vec<u8> {
@@ -128,7 +130,7 @@ pub(crate) async fn define_helper(st: &AppState, s: &Arc<Session>) -> bool {
     let ok = if s.send(setup_line(&tag).as_bytes()).await.is_ok() {
         let t0 = Instant::now();
         loop {
-            if s.held().is_some_and(|h| find(&h, &ready).is_some()) {
+            if s.held_contains(&ready) {
                 break true;
             }
             if t0.elapsed() > Duration::from_secs(8) || s.is_closed() {
@@ -171,10 +173,22 @@ impl Job {
     /// Look for the markers in new output; without an end marker, an interrupted command (the
     /// shell drops the rest of the line on Ctrl+C) has ended once its prompt is back.
     pub fn poll(&mut self, t: &Session) {
+        if self.done.is_none() {
+            self.apply(&t.snapshot(self.scan, POLL_READ));
+        }
+    }
+
+    /// Where the next poll reads from (None: finished).
+    pub fn poll_from(&self) -> Option<u64> {
+        self.done.is_none().then_some(self.scan)
+    }
+
+    /// `poll` with what was read from the terminal (read without holding the assistants' lock).
+    pub fn apply(&mut self, snap: &crate::ssh::Snapshot) {
         if self.done.is_some() {
             return;
         }
-        let (bytes, start, end) = t.output_since(self.scan, 8 << 20);
+        let (bytes, start, end) = (&snap.bytes, snap.start, snap.end);
         let sm = start_marker(&self.nonce);
         let em = end_prefix(&self.nonce);
         if self.out_start.is_none() {
@@ -203,10 +217,10 @@ impl Job {
         }
         let keep = (em.len().max(sm.len()) + 40) as u64;
         self.scan = self.scan.max(end.saturating_sub(keep));
-        let quiet = t.quiet_for();
-        let back = t.last_line().is_some_and(|l| Some(&l) == self.prompt.as_ref());
-        if t.total() > self.sent && ((back && quiet >= Duration::from_millis(1500)) || (self.interrupted && quiet >= Duration::from_secs(3) && t.last_line().is_some())) {
-            self.done = Some(Done { status: None, uid: None, end: t.total() });
+        let quiet = snap.quiet;
+        let back = snap.last_line.is_some() && snap.last_line == self.prompt;
+        if end > self.sent && ((back && quiet >= Duration::from_millis(1500)) || (self.interrupted && quiet >= Duration::from_secs(3) && snap.last_line.is_some())) {
+            self.done = Some(Done { status: None, uid: None, end });
         }
     }
 

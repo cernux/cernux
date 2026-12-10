@@ -182,10 +182,6 @@ impl OnePasswordProvider {
 
 #[async_trait]
 impl CredentialProvider for OnePasswordProvider {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities { search_by_host: true, needs_external_app: true, lockable: true, returns_secrets_with_metadata: false }
-    }
-
     fn validate_config(&self) -> Result<(), String> {
         if let Some(p) = &self.cli_path {
             cli::check_cli_path(p, "op")?;

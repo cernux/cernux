@@ -266,6 +266,35 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    /// For the interface: no address lists (it gets the counts); `has_token` per live source.
+    pub fn view(&self, has_token: impl Fn(&str) -> bool) -> Inventory {
+        Inventory {
+            id: self.id.clone(),
+            context_id: self.context_id.clone(),
+            name: self.name.clone(),
+            sources: self.sources.clone(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            source_files: self
+                .source_files
+                .iter()
+                .map(|f| SourceFile {
+                    id: f.id.clone(),
+                    path: f.path.clone(),
+                    name: f.name.clone(),
+                    addresses: Vec::new(),
+                    last_sync: f.last_sync,
+                    mtime: f.mtime,
+                    size: f.size,
+                    error: f.error.clone(),
+                    ip_count: f.ip_count,
+                })
+                .collect(),
+            kept: Vec::new(),
+            live_sources: self.live_sources.iter().map(|l| l.view(has_token(&l.id))).collect(),
+        }
+    }
+
     /// Every address a synced source (file or server) currently lists.
     pub fn listed_addresses(&self) -> impl Iterator<Item = &String> {
         self.source_files.iter().flat_map(|f| f.addresses.iter()).chain(self.live_sources.iter().flat_map(|l| l.addresses.iter()))
@@ -339,6 +368,29 @@ pub fn default_sync_minutes() -> u32 {
 }
 
 impl LiveSource {
+    /// For the interface: everything but the address lists (it gets the counts).
+    pub fn view(&self, has_token: bool) -> LiveSource {
+        LiveSource {
+            id: self.id.clone(),
+            kind: self.kind.clone(),
+            name: self.name.clone(),
+            url: self.url.clone(),
+            token_id: self.token_id.clone(),
+            filter: self.filter.clone(),
+            ca_cert_path: self.ca_cert_path.clone(),
+            cert_sha256: self.cert_sha256.clone(),
+            sync_minutes: self.sync_minutes,
+            addresses: Vec::new(),
+            names: BTreeMap::new(),
+            last_sync: self.last_sync,
+            error: self.error.clone(),
+            ip_count: self.ip_count,
+            skipped: self.skipped,
+            has_token,
+            known: BTreeMap::new(),
+        }
+    }
+
     /// The token belongs to this exact server: a change of address, token id or trust settings
     /// must not carry it over (it would be sent to another server).
     pub fn same_secret_scope(&self, o: &LiveSource) -> bool {

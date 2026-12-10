@@ -239,7 +239,7 @@ impl Call<'_> {
     fn describe(&self, s: &Session, g: &Grant) -> String {
         let hub = &self.st.ai;
         let (term, job, root) = hub.with_sess(&s.id, |ss| match ss.terms.get(&self.ai) {
-            Some(x) => (!x.term.is_closed(), x.job.as_ref().map(|j| !j.finished()), x.uid == Some(0) || x.term.summary().elevated),
+            Some(x) => (!x.term.is_closed(), x.job.as_ref().map(|j| !j.finished()), x.uid == Some(0) || x.term.elevated()),
             None => (false, None, false),
         });
         let mode = match g.access {
@@ -256,7 +256,8 @@ impl Call<'_> {
             (true, Some(true)) => "a command is running",
             _ => "ready",
         };
-        let user_root = s.summary().elevated || s.summary().user == "root";
+        let sum = s.summary();
+        let user_root = sum.elevated || sum.user == "root";
         format!(
             "session {}: tab \"{}\", {}{}. Commands in your own terminal: {mode}; your terminal: {termst}{}. The user's own tab: {tab}{}.",
             short(&s.id),
@@ -343,7 +344,7 @@ impl Call<'_> {
     async fn ensure_helper(&self, s: &Session, t: &Arc<Session>) -> Result<bool, String> {
         let hub = &self.st.ai;
         let state = || hub.with_sess(&s.id, |ss| ss.terms.get(&self.ai).map(|x| (x.helper_root, x.markers, x.elevating)));
-        let elevated = t.summary().elevated;
+        let elevated = t.elevated();
         let Some((helper_root, markers, elevating)) = state() else { return Err("Your terminal was closed.".into()) };
         if elevating || t.sudo_busy() || (t.sudo_watching() && !elevated) {
             return Err(ROOT_WAIT.into());
@@ -460,12 +461,19 @@ impl Call<'_> {
             if !self.granted_now(&s.id) {
                 return Err(format!("{WITHDRAWN}: no output is returned."));
             }
+            // The terminal is read without holding the assistants' lock (every other call,
+            // approvals and the lock wait on it).
+            let from = hub.with_sess(&s.id, |ss| ss.terms.get(&self.ai).and_then(|x| x.job.as_ref()).and_then(|j| j.poll_from()));
+            let snap = from.map(|f| t.snapshot(f, 8 << 20));
+            let elevated = t.elevated();
             let (done, changed) = hub.with_sess(&s.id, |ss| {
                 let Some(x) = ss.terms.get_mut(&self.ai) else { return (true, false) };
-                let changed = x.helper_root.is_some_and(|h| h != t.summary().elevated);
+                let changed = x.helper_root.is_some_and(|h| h != elevated);
                 match x.job.as_mut() {
                     Some(j) => {
-                        j.poll(t);
+                        if let Some(snap) = &snap {
+                            j.apply(snap);
+                        }
                         (j.finished(), changed)
                     }
                     None => (true, changed),
@@ -712,7 +720,7 @@ impl Call<'_> {
         let (t, _) = self.terminal(&s).await?;
         let hub = &self.st.ai;
         let (root, busy) = hub.with_sess(&s.id, |ss| (ss.terms.get(&self.ai).is_some_and(|x| x.uid == Some(0)), ss.job_running(&self.ai)));
-        if root || t.summary().elevated {
+        if root || t.elevated() {
             return Ok("Your terminal already runs as root.".into());
         }
         if busy {

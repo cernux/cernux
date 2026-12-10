@@ -19,7 +19,7 @@ Declared licenses
 -----------------
 
   247  MIT OR Apache-2.0
-  138  MIT
+  139  MIT
    99  Apache-2.0 OR MIT
    18  Unicode-3.0
    14  MIT/Apache-2.0
@@ -62,10 +62,10 @@ adler2 2.0.1 | 0BSD OR MIT OR Apache-2.0
     LICENSE-0BSD [T280], LICENSE-APACHE [T162], LICENSE-MIT [T5]
 aead 0.5.2 | MIT OR Apache-2.0
     https://github.com/RustCrypto/traits
-    LICENSE-APACHE [T1], LICENSE-MIT [T48]
+    LICENSE-APACHE [T1], LICENSE-MIT [T51]
 aead 0.6.1 | MIT OR Apache-2.0
     https://github.com/RustCrypto/traits
-    LICENSE-APACHE [T1], LICENSE-MIT [T46]
+    LICENSE-APACHE [T1], LICENSE-MIT [T49]
 aes 0.9.4 | MIT OR Apache-2.0
     https://github.com/RustCrypto/block-ciphers
     LICENSE-APACHE [T1], LICENSE-MIT [T2]
@@ -74,7 +74,7 @@ aes-gcm 0.11.1 | Apache-2.0 OR MIT
     LICENSE-APACHE [T1], LICENSE-MIT [T8]
 aho-corasick 1.1.5 | Unlicense OR MIT
     https://github.com/BurntSushi/aho-corasick
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 alloc-no-stdlib 3.0.0 | BSD-3-Clause
     https://github.com/dropbox/rust-alloc-no-stdlib
     LICENSE [T200]
@@ -134,7 +134,7 @@ atk-sys 0.18.2 | MIT | only on Linux
     LICENSE [T5]
 atomic-waker 1.1.2 | Apache-2.0 OR MIT
     https://github.com/smol-rs/atomic-waker
-    LICENSE-APACHE [T1], LICENSE-MIT [T5], LICENSE-THIRD-PARTY [T64]
+    LICENSE-APACHE [T1], LICENSE-MIT [T5], LICENSE-THIRD-PARTY [T67]
 autocfg 1.5.1 | Apache-2.0 OR MIT
     https://github.com/cuviper/autocfg
     LICENSE-APACHE [T1], LICENSE-MIT [T245]
@@ -149,7 +149,7 @@ base64 0.23.1 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T6]
 base64ct 1.8.3 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/formats
-    LICENSE-APACHE [T1], LICENSE-MIT [T43]
+    LICENSE-APACHE [T1], LICENSE-MIT [T46]
 bcrypt-pbkdf 0.11.0 | MIT OR Apache-2.0
     https://github.com/RustCrypto/password-hashes
     LICENSE-APACHE [T1], LICENSE-MIT [T190]
@@ -161,22 +161,22 @@ bit-vec 0.8.0 | Apache-2.0 OR MIT
     LICENSE-APACHE [T1], LICENSE-MIT [T259]
 bitflags 1.3.2 | MIT/Apache-2.0 | only on Linux
     https://github.com/bitflags/bitflags
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 bitflags 2.13.2 | MIT OR Apache-2.0
     https://github.com/bitflags/bitflags
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 blake2 0.11.0 | MIT OR Apache-2.0
     https://github.com/RustCrypto/hashes
-    LICENSE-APACHE [T1], LICENSE-MIT [T44]
+    LICENSE-APACHE [T1], LICENSE-MIT [T47]
 block-buffer 0.10.4 | MIT OR Apache-2.0
     https://github.com/RustCrypto/utils
     LICENSE-APACHE [T1], LICENSE-MIT [T167]
 block-buffer 0.12.1 | MIT OR Apache-2.0
     https://github.com/RustCrypto/utils
-    LICENSE-APACHE [T1], LICENSE-MIT [T80]
+    LICENSE-APACHE [T1], LICENSE-MIT [T83]
 block-padding 0.4.2 | MIT OR Apache-2.0
     https://github.com/RustCrypto/utils
-    LICENSE-APACHE [T1], LICENSE-MIT [T80]
+    LICENSE-APACHE [T1], LICENSE-MIT [T83]
 block2 0.6.2 | MIT | only on macOS
     https://github.com/madsmtm/objc2
     no license file in the package; standard text: MIT [T5]
@@ -197,16 +197,16 @@ bs58 0.5.1 | MIT/Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T266]
 bytemuck 1.25.2 | Zlib OR Apache-2.0 OR MIT
     https://github.com/Lokathor/bytemuck
-    LICENSE-APACHE [T1], LICENSE-MIT [T73], LICENSE-ZLIB [T74]
+    LICENSE-APACHE [T1], LICENSE-MIT [T76], LICENSE-ZLIB [T77]
 byteorder 1.5.0 | Unlicense OR MIT
     https://github.com/BurntSushi/byteorder
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 byteorder-lite 0.1.0 | Unlicense OR MIT
     https://github.com/image-rs/byteorder-lite
-    LICENSE-MIT [T82], UNLICENSE [T83]
+    LICENSE-MIT [T26], UNLICENSE [T27]
 bytes 1.12.2 | MIT
     https://github.com/tokio-rs/bytes
-    LICENSE [T61]
+    LICENSE [T64]
 cairo-rs 0.18.5 | MIT | only on Linux
     https://github.com/gtk-rs/gtk-rs-core
     COPYRIGHT [T16], LICENSE [T5]
@@ -230,7 +230,7 @@ cbc 0.2.1 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T7]
 cc 1.11.3 | MIT OR Apache-2.0
     https://github.com/rust-lang/cc-rs
-    LICENSE-APACHE [T1], LICENSE-MIT [T53]
+    LICENSE-APACHE [T1], LICENSE-MIT [T56]
 cfb 0.14.0 | MIT
     https://github.com/mdsteele/rust-cfb
     LICENSE [T231]
@@ -239,7 +239,7 @@ cfg-expr 0.15.8 | MIT OR Apache-2.0 | only on Linux
     LICENSE-APACHE [T1], LICENSE-MIT [T246]
 cfg-if 1.0.5 | MIT OR Apache-2.0
     https://github.com/rust-lang/cfg-if
-    LICENSE-APACHE [T1], LICENSE-MIT [T53]
+    LICENSE-APACHE [T1], LICENSE-MIT [T56]
 cfg_aliases 0.2.2 | MIT | only on Linux, macOS
     https://github.com/katharostech/cfg_aliases
     LICENSE [T254]
@@ -257,7 +257,7 @@ cipher 0.4.4 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T156]
 cipher 0.5.2 | MIT OR Apache-2.0
     https://github.com/RustCrypto/traits
-    LICENSE-APACHE [T1], LICENSE-MIT [T41]
+    LICENSE-APACHE [T1], LICENSE-MIT [T44]
 clipboard-win 5.4.3 | BSL-1.0 | only on Windows
     https://github.com/DoumanAsh/clipboard-win
     no license file in the package; standard text: BSL-1.0 [T316]
@@ -269,7 +269,7 @@ concurrent-queue 2.5.0 | Apache-2.0 OR MIT | only on Linux
     LICENSE-APACHE [T1], LICENSE-MIT [T5]
 const-oid 0.10.3 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/formats
-    LICENSE-APACHE [T1], LICENSE-MIT [T42]
+    LICENSE-APACHE [T1], LICENSE-MIT [T45]
 constant_time_eq 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | only on Windows
     https://codeberg.org/cesarb/constant_time_eq
     LICENSE-APACHE [T4], LICENSE-CC0 [T116], LICENSE-MIT0 [T313]
@@ -293,13 +293,13 @@ core-graphics-types 0.2.0 | MIT OR Apache-2.0 | only on macOS
     LICENSE-APACHE [T1], LICENSE-MIT [T249]
 cpubits 0.1.1 | MIT OR Apache-2.0
     https://github.com/RustCrypto/utils
-    LICENSE-APACHE [T1], LICENSE-MIT [T30]
+    LICENSE-APACHE [T1], LICENSE-MIT [T33]
 cpufeatures 0.2.17 | MIT OR Apache-2.0
     https://github.com/RustCrypto/utils
     LICENSE-APACHE [T1], LICENSE-MIT [T158]
 cpufeatures 0.3.1 | MIT OR Apache-2.0
     https://github.com/RustCrypto/utils
-    LICENSE-APACHE [T1], LICENSE-MIT [T42]
+    LICENSE-APACHE [T1], LICENSE-MIT [T45]
 crc32fast 1.5.6 | MIT OR Apache-2.0
     https://github.com/srijs/rust-crc32fast
     LICENSE-APACHE [T17], LICENSE-MIT [T227]
@@ -326,7 +326,7 @@ crypto_box 0.9.1 | Apache-2.0 OR MIT
     LICENSE-APACHE [T1], LICENSE-MIT [T9]
 crypto_secretbox 0.1.1 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/nacl-compat/tree/master/crypto_secretbox
-    LICENSE-APACHE [T1], LICENSE-MIT [T49]
+    LICENSE-APACHE [T1], LICENSE-MIT [T52]
 cssparser 0.37.0 | MPL-2.0
     https://github.com/servo/rust-cssparser
     LICENSE [T260]
@@ -344,7 +344,7 @@ ctutils 0.4.8 | Apache-2.0 OR MIT
     LICENSE-APACHE [T1], LICENSE-MIT [T113]
 curve25519-dalek 4.1.3 | BSD-3-Clause
     https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
-    LICENSE [T50]
+    LICENSE [T53]
 curve25519-dalek 5.1.0 | BSD-3-Clause
     https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
     LICENSE [T84]
@@ -368,7 +368,7 @@ data-encoding 2.11.1 | MIT
     LICENSE [T85]
 data-url 0.3.2 | MIT OR Apache-2.0
     https://github.com/servo/rust-url
-    LICENSE-APACHE [T1], LICENSE-MIT [T38]
+    LICENSE-APACHE [T1], LICENSE-MIT [T41]
 dbus 0.9.12 | Apache-2.0/MIT | only on Linux
     https://github.com/diwic/dbus-rs
     LICENSE-APACHE [T257], LICENSE-MIT [T258]
@@ -377,7 +377,7 @@ delegate 0.13.5 | MIT OR Apache-2.0
     no license file in the package; standard text: MIT [T5], Apache-2.0 [T4]
 der 0.8.3 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/formats
-    LICENSE-APACHE [T1], LICENSE-MIT [T42]
+    LICENSE-APACHE [T1], LICENSE-MIT [T45]
 deranged 0.5.9 | MIT OR Apache-2.0
     https://github.com/jhpratt/deranged
     LICENSE-Apache [T233], LICENSE-MIT [T234]
@@ -392,7 +392,7 @@ des 0.9.0 | MIT OR Apache-2.0
     LICENSE-APACHE [T10], LICENSE-MIT [T11]
 digest 0.10.7 | MIT OR Apache-2.0
     https://github.com/RustCrypto/traits
-    LICENSE-APACHE [T1], LICENSE-MIT [T60]
+    LICENSE-APACHE [T1], LICENSE-MIT [T63]
 digest 0.11.3 | MIT OR Apache-2.0
     https://github.com/RustCrypto/traits
     LICENSE-APACHE [T1], LICENSE-MIT [T86]
@@ -446,7 +446,7 @@ ed25519-dalek 3.0.0 | BSD-3-Clause
     LICENSE [T89]
 elliptic-curve 0.14.3 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/traits
-    LICENSE-APACHE [T1], LICENSE-MIT [T45]
+    LICENSE-APACHE [T1], LICENSE-MIT [T48]
 embed-resource 3.0.12 | MIT
     https://github.com/nabijaczleweli/rust-embed-resource
     LICENSE [T216]
@@ -500,13 +500,13 @@ ff 0.14.0 | MIT/Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T181]
 field-offset 0.3.6 | MIT OR Apache-2.0 | only on Linux
     https://github.com/Diggsey/rust-field-offset
-    LICENSE-APACHE [T4], LICENSE-MIT [T57]
+    LICENSE-APACHE [T4], LICENSE-MIT [T60]
 filetime 0.2.30 | MIT/Apache-2.0 | only on Linux, macOS
     https://github.com/alexcrichton/filetime
-    LICENSE-APACHE [T1], LICENSE-MIT [T53]
+    LICENSE-APACHE [T1], LICENSE-MIT [T56]
 find-msvc-tools 0.1.15 | MIT OR Apache-2.0
     https://github.com/rust-lang/cc-rs
-    LICENSE-APACHE [T1], LICENSE-MIT [T53]
+    LICENSE-APACHE [T1], LICENSE-MIT [T56]
 fixedbitset 0.5.9 | MIT OR Apache-2.0 | only on Linux
     https://github.com/petgraph/fixedbitset
     LICENSE-APACHE [T1], LICENSE-MIT [T304]
@@ -539,34 +539,34 @@ form_urlencoded 1.2.3 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T151]
 futures 0.3.34 | MIT OR Apache-2.0
     https://github.com/rust-lang/futures-rs
-    LICENSE-APACHE [T58], LICENSE-MIT [T59]
+    LICENSE-APACHE [T61], LICENSE-MIT [T62]
 futures-channel 0.3.34 | MIT OR Apache-2.0
     https://github.com/rust-lang/futures-rs
-    LICENSE-APACHE [T58], LICENSE-MIT [T59]
+    LICENSE-APACHE [T61], LICENSE-MIT [T62]
 futures-core 0.3.34 | MIT OR Apache-2.0
     https://github.com/rust-lang/futures-rs
-    LICENSE-APACHE [T58], LICENSE-MIT [T59]
+    LICENSE-APACHE [T61], LICENSE-MIT [T62]
 futures-executor 0.3.34 | MIT OR Apache-2.0
     https://github.com/rust-lang/futures-rs
-    LICENSE-APACHE [T58], LICENSE-MIT [T59]
+    LICENSE-APACHE [T61], LICENSE-MIT [T62]
 futures-io 0.3.34 | MIT OR Apache-2.0
     https://github.com/rust-lang/futures-rs
-    LICENSE-APACHE [T58], LICENSE-MIT [T59]
+    LICENSE-APACHE [T61], LICENSE-MIT [T62]
 futures-lite 2.6.1 | Apache-2.0 OR MIT | only on Linux
     https://github.com/smol-rs/futures-lite
-    LICENSE-APACHE [T1], LICENSE-MIT [T5], LICENSE-THIRD-PARTY [T64]
+    LICENSE-APACHE [T1], LICENSE-MIT [T5], LICENSE-THIRD-PARTY [T67]
 futures-macro 0.3.34 | MIT OR Apache-2.0
     https://github.com/rust-lang/futures-rs
-    LICENSE-APACHE [T58], LICENSE-MIT [T59]
+    LICENSE-APACHE [T61], LICENSE-MIT [T62]
 futures-sink 0.3.34 | MIT OR Apache-2.0
     https://github.com/rust-lang/futures-rs
-    LICENSE-APACHE [T58], LICENSE-MIT [T59]
+    LICENSE-APACHE [T61], LICENSE-MIT [T62]
 futures-task 0.3.34 | MIT OR Apache-2.0
     https://github.com/rust-lang/futures-rs
-    LICENSE-APACHE [T58], LICENSE-MIT [T59]
+    LICENSE-APACHE [T61], LICENSE-MIT [T62]
 futures-util 0.3.34 | MIT OR Apache-2.0
     https://github.com/rust-lang/futures-rs
-    LICENSE-APACHE [T58], LICENSE-MIT [T59]
+    LICENSE-APACHE [T61], LICENSE-MIT [T62]
 gdk 0.18.2 | MIT | only on Linux
     https://github.com/gtk-rs/gtk3-rs
     COPYRIGHT [T16], LICENSE [T5]
@@ -623,7 +623,7 @@ glib-sys 0.18.1 | MIT | only on Linux
     LICENSE [T5]
 glob 0.3.4 | MIT OR Apache-2.0
     https://github.com/rust-lang/glob
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 gobject-sys 0.18.0 | MIT | only on Linux
     https://github.com/gtk-rs/gtk-rs-core
     LICENSE [T5]
@@ -671,13 +671,13 @@ hkdf 0.13.0 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T19]
 hmac 0.13.0 | MIT OR Apache-2.0
     https://github.com/RustCrypto/MACs
-    LICENSE-APACHE [T1], LICENSE-MIT [T60]
+    LICENSE-APACHE [T1], LICENSE-MIT [T63]
 html5ever 0.39.0 | MIT OR Apache-2.0
     https://github.com/servo/html5ever
     LICENSE-APACHE [T1], LICENSE-MIT [T262]
 http 1.5.0 | MIT OR Apache-2.0
     https://github.com/hyperium/http
-    LICENSE-APACHE [T62], LICENSE-MIT [T63]
+    LICENSE-APACHE [T65], LICENSE-MIT [T66]
 http-body 1.1.0 | MIT
     https://github.com/hyperium/http-body
     LICENSE [T20]
@@ -686,7 +686,7 @@ http-body-util 0.1.5 | MIT
     LICENSE [T20]
 httparse 1.10.1 | MIT OR Apache-2.0
     https://github.com/seanmonstar/httparse
-    LICENSE-APACHE [T1], LICENSE-MIT [T65]
+    LICENSE-APACHE [T1], LICENSE-MIT [T68]
 hybrid-array 0.4.15 | MIT OR Apache-2.0
     https://github.com/RustCrypto/hybrid-array
     LICENSE-APACHE [T1], LICENSE-MIT [T178]
@@ -695,7 +695,7 @@ hyper 1.13.0 | MIT
     LICENSE [T21]
 hyper-rustls 0.27.10 | Apache-2.0 OR ISC OR MIT
     https://github.com/rustls/hyper-rustls
-    LICENSE-APACHE [T1], LICENSE-ISC [T26], LICENSE-MIT [T27]
+    LICENSE-APACHE [T1], LICENSE-ISC [T29], LICENSE-MIT [T30]
 hyper-util 0.1.21 | MIT
     https://github.com/hyperium/hyper-util
     LICENSE [T22]
@@ -731,7 +731,7 @@ ident_case 1.0.1 | MIT/Apache-2.0
     LICENSE [T218]
 idna 1.1.0 | MIT OR Apache-2.0
     https://github.com/servo/rust-url/
-    LICENSE-APACHE [T1], LICENSE-MIT [T38]
+    LICENSE-APACHE [T1], LICENSE-MIT [T41]
 idna_adapter 1.2.2 | Apache-2.0 OR MIT
     https://github.com/hsivonen/idna_adapter
     LICENSE-APACHE [T1], LICENSE-MIT [T239]
@@ -758,7 +758,7 @@ inout 0.2.6 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T92]
 ipnet 2.12.2 | MIT OR Apache-2.0
     https://github.com/krisprice/ipnet
-    LICENSE-APACHE [T68], LICENSE-MIT [T69]
+    LICENSE-APACHE [T71], LICENSE-MIT [T72]
 itoa 1.0.19 | MIT OR Apache-2.0
     https://github.com/dtolnay/itoa
     LICENSE-APACHE [T4], LICENSE-MIT [T5]
@@ -770,28 +770,28 @@ javascriptcore-rs-sys 1.1.1 | MIT | only on Linux
     LICENSE [T211]
 jiff 0.2.46 | Unlicense OR MIT
     https://github.com/BurntSushi/jiff
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 jiff 1.0.3 | Unlicense OR MIT
     https://github.com/BurntSushi/jiff
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 jiff-core 0.1.8 | Unlicense OR MIT
     https://github.com/BurntSushi/jiff
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 jiff-core 1.0.2 | Unlicense OR MIT
     https://github.com/BurntSushi/jiff
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 jiff-tzdb 0.1.10 | Unlicense OR MIT | only on Windows
     https://github.com/BurntSushi/jiff
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 jiff-tzdb 1.0.0 | Unlicense OR MIT | only on Windows
     https://github.com/BurntSushi/jiff
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 jiff-tzdb-platform 0.1.3 | Unlicense OR MIT | only on Windows
     https://github.com/BurntSushi/jiff
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 jiff-tzdb-platform 1.0.0 | Unlicense OR MIT | only on Windows
     https://github.com/BurntSushi/jiff
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 json-patch 4.2.0 | MIT/Apache-2.0
     https://github.com/idubrov/json-patch
     LICENSE-APACHE [T17], LICENSE-MIT [T128]
@@ -800,7 +800,7 @@ jsonptr 0.7.1 | MIT OR Apache-2.0
     LICENSE-APACHE [T213], LICENSE-MIT [T214]
 keccak 0.2.2 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/sponges
-    LICENSE-APACHE [T1], LICENSE-MIT [T40]
+    LICENSE-APACHE [T1], LICENSE-MIT [T43]
 kem 0.3.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/traits
     LICENSE-APACHE [T183], LICENSE-MIT [T152]
@@ -834,7 +834,7 @@ lock_api 0.4.14 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T159]
 log 0.4.35 | MIT OR Apache-2.0
     https://github.com/rust-lang/log
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 markup5ever 0.39.0 | MIT OR Apache-2.0
     https://github.com/servo/html5ever
     LICENSE-APACHE [T1], LICENSE-MIT [T262]
@@ -846,7 +846,7 @@ md5 0.8.1 | Apache-2.0 OR MIT
     LICENSE.md [T93]
 memchr 2.8.3 | Unlicense OR MIT
     https://github.com/BurntSushi/memchr
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 memoffset 0.9.1 | MIT | only on Linux
     https://github.com/Gilnaa/memoffset
     LICENSE [T161]
@@ -888,16 +888,16 @@ nom 8.0.0 | MIT | only on Linux
     LICENSE [T298]
 num-bigint 0.5.1 | MIT OR Apache-2.0
     https://github.com/rust-num/num-bigint
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 num-conv 0.2.2 | MIT OR Apache-2.0
     https://github.com/jhpratt/num-conv
     LICENSE-Apache [T4], LICENSE-MIT [T235]
 num-integer 0.1.47 | MIT OR Apache-2.0
     https://github.com/rust-num/num-integer
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 num-traits 0.2.19 | MIT OR Apache-2.0
     https://github.com/rust-num/num-traits
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 objc2 0.6.5 | MIT | only on macOS
     https://github.com/madsmtm/objc2
     no license file in the package; standard text: MIT [T5]
@@ -939,7 +939,7 @@ opaque-debug 0.3.1 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T243]
 openssl-probe 0.2.2 | MIT OR Apache-2.0 | only on Linux
     https://github.com/rustls/openssl-probe
-    LICENSE-APACHE [T1], LICENSE-MIT [T53]
+    LICENSE-APACHE [T1], LICENSE-MIT [T56]
 option-ext 0.2.0 | MPL-2.0
     https://github.com/soc/option-ext.git
     LICENSE.txt [T160]
@@ -954,13 +954,13 @@ osakit 0.3.1 | MIT OR Apache-2.0 | only on macOS
     LICENSE-APACHE [T4], LICENSE-MIT [T320]
 p256 0.14.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/elliptic-curves
-    LICENSE-APACHE [T1], LICENSE-MIT [T45]
+    LICENSE-APACHE [T1], LICENSE-MIT [T48]
 p384 0.14.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/elliptic-curves
     LICENSE-APACHE [T1], LICENSE-MIT [T95]
 p521 0.14.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/elliptic-curves
-    LICENSE-APACHE [T1], LICENSE-MIT [T45]
+    LICENSE-APACHE [T1], LICENSE-MIT [T48]
 pageant 0.2.5 | Apache-2.0 | only on Windows
     https://github.com/warp-tech/russh
     no license file in the package; standard text: Apache-2.0 [T4]
@@ -981,16 +981,16 @@ parking_lot_core 0.9.12 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T159]
 password-hash 0.6.1 | MIT OR Apache-2.0
     https://github.com/RustCrypto/traits
-    LICENSE-APACHE [T1], LICENSE-MIT [T45]
+    LICENSE-APACHE [T1], LICENSE-MIT [T48]
 pbkdf2 0.13.0 | MIT OR Apache-2.0
     https://github.com/RustCrypto/password-hashes
-    LICENSE-APACHE [T1], LICENSE-MIT [T72]
+    LICENSE-APACHE [T1], LICENSE-MIT [T75]
 pem-rfc7468 1.0.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/formats
     LICENSE-APACHE [T1], LICENSE-MIT [T168]
 percent-encoding 2.3.2 | MIT OR Apache-2.0
     https://github.com/servo/rust-url/
-    LICENSE-APACHE [T1], LICENSE-MIT [T38]
+    LICENSE-APACHE [T1], LICENSE-MIT [T41]
 petgraph 0.8.3 | MIT OR Apache-2.0 | only on Linux
     https://github.com/petgraph/petgraph
     LICENSE-APACHE [T1], LICENSE-MIT [T205]
@@ -1014,7 +1014,7 @@ phf_shared 0.13.1 | MIT
     LICENSE [T203]
 pico-args 0.5.0 | MIT
     https://github.com/RazrFalcon/pico-args
-    LICENSE [T76]
+    LICENSE [T79]
 pin-project-lite 0.2.19 | Apache-2.0 OR MIT
     https://github.com/taiki-e/pin-project-lite
     LICENSE-APACHE [T4], LICENSE-MIT [T5]
@@ -1029,10 +1029,10 @@ pkcs5 0.8.1 | Apache-2.0 OR MIT
     LICENSE-APACHE [T1], LICENSE-MIT [T3]
 pkcs8 0.11.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/formats
-    LICENSE-APACHE [T1], LICENSE-MIT [T42]
+    LICENSE-APACHE [T1], LICENSE-MIT [T45]
 pkg-config 0.3.34 | MIT OR Apache-2.0 | only on Linux
     https://github.com/rust-lang/pkg-config-rs
-    LICENSE-APACHE [T1], LICENSE-MIT [T53]
+    LICENSE-APACHE [T1], LICENSE-MIT [T56]
 plist 1.10.4 | MIT
     https://github.com/ebarnard/rust-plist/
     LICENCE [T204]
@@ -1047,7 +1047,7 @@ poly1305 0.8.0 | Apache-2.0 OR MIT
     LICENSE-APACHE [T1], LICENSE-MIT [T157]
 poly1305 0.9.1 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/universal-hashes
-    LICENSE-APACHE [T1], LICENSE-MIT [T47]
+    LICENSE-APACHE [T1], LICENSE-MIT [T50]
 polycool 0.4.0 | MIT OR Apache-2.0
     https://github.com/linebender/kurbo
     LICENSE-APACHE [T1], LICENSE-MIT [T169]
@@ -1107,10 +1107,10 @@ rand 0.10.4 | MIT OR Apache-2.0
     COPYRIGHT [T96], LICENSE-APACHE [T97], LICENSE-MIT [T98]
 rand_core 0.6.4 | MIT OR Apache-2.0
     https://github.com/rust-random/rand
-    COPYRIGHT [T96], LICENSE-APACHE [T55], LICENSE-MIT [T98]
+    COPYRIGHT [T96], LICENSE-APACHE [T58], LICENSE-MIT [T98]
 rand_core 0.10.1 | MIT OR Apache-2.0
     https://github.com/rust-random/rand_core
-    COPYRIGHT [T54], LICENSE-APACHE [T55], LICENSE-MIT [T56]
+    COPYRIGHT [T57], LICENSE-APACHE [T58], LICENSE-MIT [T59]
 raw-window-handle 0.6.2 | MIT OR Apache-2.0 OR Zlib
     https://github.com/rust-windowing/raw-window-handle
     LICENSE-APACHE.md [T4], LICENSE-MIT.md [T122], LICENSE-ZLIB.md [T123]
@@ -1122,19 +1122,19 @@ ref-cast-impl 1.0.27 | MIT OR Apache-2.0
     LICENSE-APACHE [T4], LICENSE-MIT [T5]
 regex 1.13.2 | MIT OR Apache-2.0
     https://github.com/rust-lang/regex
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 regex-automata 0.4.19 | MIT OR Apache-2.0
     https://github.com/rust-lang/regex
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 regex-syntax 0.8.12 | MIT OR Apache-2.0
     https://github.com/rust-lang/regex
-    LICENSE-APACHE [T1], LICENSE-MIT [T75]
+    LICENSE-APACHE [T1], LICENSE-MIT [T78]
 reqwest 0.13.5 | MIT OR Apache-2.0
     https://github.com/seanmonstar/reqwest
     LICENSE-APACHE [T141], LICENSE-MIT [T142]
 resvg 0.50.0 | Apache-2.0 OR MIT
     https://github.com/linebender/resvg
-    LICENSE-APACHE [T4], LICENSE-MIT [T25]
+    LICENSE-APACHE [T4], LICENSE-MIT [T28]
 rfc6979 0.6.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/signatures
     LICENSE-APACHE [T87], LICENSE-MIT [T88]
@@ -1143,7 +1143,7 @@ rfd 0.17.2 | MIT
     LICENSE [T136]
 rgb 0.8.53 | MIT
     https://github.com/kornelski/rust-rgb
-    LICENSE [T77]
+    LICENSE [T80]
 ring 0.17.14 | Apache-2.0 AND ISC
     https://github.com/briansmith/ring
     LICENSE [T99], LICENSE-BoringSSL [T100], LICENSE-other-bits [T101]
@@ -1176,16 +1176,16 @@ rustix 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | only on Lin
     COPYRIGHT [T225], LICENSE-APACHE [T1], LICENSE-Apache-2.0_WITH_LLVM-exception [T226], LICENSE-MIT [T5]
 rustls 0.23.46 | Apache-2.0 OR ISC OR MIT
     https://github.com/rustls/rustls
-    LICENSE-APACHE [T1], LICENSE-ISC [T26], LICENSE-MIT [T27]
+    LICENSE-APACHE [T1], LICENSE-ISC [T29], LICENSE-MIT [T30]
 rustls-native-certs 0.8.5 | Apache-2.0 OR ISC OR MIT | only on Linux
     https://github.com/rustls/rustls-native-certs
-    LICENSE [T112], LICENSE-APACHE [T1], LICENSE-ISC [T26], LICENSE-MIT [T27]
+    LICENSE [T112], LICENSE-APACHE [T1], LICENSE-ISC [T29], LICENSE-MIT [T30]
 rustls-pki-types 1.16.0 | MIT OR Apache-2.0
     https://github.com/rustls/pki-types
     LICENSE-APACHE [T109], LICENSE-MIT [T110]
 rustls-platform-verifier 0.7.1 | MIT OR Apache-2.0
     https://github.com/rustls/rustls-platform-verifier
-    LICENSE-APACHE [T1], LICENSE-MIT [T28]
+    LICENSE-APACHE [T1], LICENSE-MIT [T31]
 rustls-webpki 0.103.17 | ISC
     https://github.com/rustls/webpki
     LICENSE [T111]
@@ -1194,13 +1194,13 @@ rustversion 1.0.23 | MIT OR Apache-2.0 | only on Windows
     LICENSE-APACHE [T4], LICENSE-MIT [T5]
 salsa20 0.10.2 | MIT OR Apache-2.0
     https://github.com/RustCrypto/stream-ciphers
-    LICENSE-APACHE [T1], LICENSE-MIT [T51]
+    LICENSE-APACHE [T1], LICENSE-MIT [T54]
 salsa20 0.11.0 | MIT OR Apache-2.0
     https://github.com/RustCrypto/stream-ciphers
     LICENSE-APACHE [T1], LICENSE-MIT [T102]
 same-file 1.0.6 | Unlicense/MIT
     https://github.com/BurntSushi/same-file
-    COPYING [T81], LICENSE-MIT [T217], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T217], UNLICENSE [T27]
 schemars 0.8.22 | MIT
     https://github.com/GREsau/schemars
     LICENSE [T129]
@@ -1284,10 +1284,10 @@ servo_arc 0.4.3 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T5]
 sha1 0.11.0 | MIT OR Apache-2.0
     https://github.com/RustCrypto/hashes
-    LICENSE-APACHE [T1], LICENSE-MIT [T29]
+    LICENSE-APACHE [T1], LICENSE-MIT [T32]
 sha2 0.11.1 | MIT OR Apache-2.0
     https://github.com/RustCrypto/hashes
-    LICENSE-APACHE [T1], LICENSE-MIT [T29]
+    LICENSE-APACHE [T1], LICENSE-MIT [T32]
 sha3 0.12.0 | MIT OR Apache-2.0
     https://github.com/RustCrypto/hashes
     LICENSE-APACHE [T1], LICENSE-MIT [T103]
@@ -1317,10 +1317,10 @@ slab 0.4.12 | MIT
     LICENSE [T166]
 smallvec 1.16.6 | MIT OR Apache-2.0
     https://github.com/smallvec/smallvec
-    LICENSE-APACHE [T1], LICENSE-MIT [T66]
+    LICENSE-APACHE [T1], LICENSE-MIT [T69]
 socket2 0.6.5 | MIT OR Apache-2.0
     https://github.com/rust-lang/socket2
-    LICENSE-APACHE [T1], LICENSE-MIT [T53]
+    LICENSE-APACHE [T1], LICENSE-MIT [T56]
 softbuffer 0.4.8 | MIT OR Apache-2.0 | only on Windows
     https://github.com/rust-windowing/softbuffer
     LICENSE-APACHE [T311], LICENSE-MIT [T312]
@@ -1338,7 +1338,7 @@ sponge-cursor 0.1.0 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T184]
 ssh-cipher 0.3.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/SSH
-    LICENSE-APACHE [T1], LICENSE-MIT [T30]
+    LICENSE-APACHE [T1], LICENSE-MIT [T33]
 ssh-encoding 0.3.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/SSH
     LICENSE-APACHE [T1], LICENSE-MIT [T3]
@@ -1365,10 +1365,10 @@ strsim 0.11.1 | MIT
     LICENSE [T133]
 subtle 2.6.1 | BSD-3-Clause
     https://github.com/dalek-cryptography/subtle
-    LICENSE [T52]
+    LICENSE [T55]
 svgtypes 0.16.2 | Apache-2.0 OR MIT
     https://github.com/linebender/svgtypes
-    LICENSE-APACHE [T1], LICENSE-MIT [T78]
+    LICENSE-APACHE [T1], LICENSE-MIT [T81]
 swift-rs 1.0.9 | MIT OR Apache-2.0 | only on macOS
     https://github.com/Brendonovich/swift-rs
     LICENSE-APACHE [T321], LICENSE-MIT [T322]
@@ -1407,43 +1407,43 @@ target-lexicon 0.12.16 | Apache-2.0 WITH LLVM-exception | only on Linux
     LICENSE [T226]
 tauri 2.12.7 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/tauri
-    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T31]
+    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T34]
 tauri-build 2.7.6 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/tauri
-    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T31]
+    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T34]
 tauri-codegen 2.7.6 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/tauri
-    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T31]
+    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T34]
 tauri-macros 2.7.6 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/tauri
-    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T31]
+    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T34]
 tauri-plugin 2.7.4 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/tauri
     no license file in the package; standard text: Apache-2.0 [T4], MIT [T5]
 tauri-plugin-clipboard-manager 2.5.0 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/plugins-workspace
-    LICENSE.spdx [T32], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T31]
+    LICENSE.spdx [T35], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T34]
 tauri-plugin-dialog 2.8.4 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/plugins-workspace
-    LICENSE.spdx [T32], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T31]
+    LICENSE.spdx [T35], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T34]
 tauri-plugin-fs 2.7.1 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/plugins-workspace
-    LICENSE.spdx [T32], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T31]
+    LICENSE.spdx [T35], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T34]
 tauri-plugin-single-instance 2.5.5 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/plugins-workspace
-    LICENSE.spdx [T32], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T33]
+    LICENSE.spdx [T35], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T36]
 tauri-plugin-updater 2.14.1 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/plugins-workspace
-    LICENSE.spdx [T32], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T31]
+    LICENSE.spdx [T35], LICENSE_APACHE-2.0 [T4], LICENSE_MIT [T34]
 tauri-runtime 2.12.4 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/tauri
-    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T31]
+    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T34]
 tauri-runtime-wry 2.12.5 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/tauri
-    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T31]
+    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T34]
 tauri-utils 2.10.4 | Apache-2.0 OR MIT
     https://github.com/tauri-apps/tauri
-    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T31]
+    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T34]
 tauri-winres 0.3.7 | MIT
     https://github.com/tauri-apps/winres
     LICENSE [T134]
@@ -1479,28 +1479,28 @@ time-macros 0.2.32 | MIT OR Apache-2.0
     LICENSE-Apache [T4], LICENSE-MIT [T145]
 tiny-skia 0.12.0 | BSD-3-Clause
     https://github.com/linebender/tiny-skia
-    LICENSE [T79]
+    LICENSE [T82]
 tiny-skia-path 0.12.0 | BSD-3-Clause
     https://github.com/linebender/tiny-skia/tree/master/path
-    LICENSE [T79]
+    LICENSE [T82]
 tinystr 0.8.5 | Unicode-3.0
     https://github.com/unicode-org/icu4x
     LICENSE [T268]
 tinyvec 1.13.3 | Zlib OR Apache-2.0 OR MIT
     https://github.com/Lokathor/tinyvec
-    LICENSE-APACHE.md [T1], LICENSE-MIT.md [T5], LICENSE-ZLIB.md [T74]
+    LICENSE-APACHE.md [T1], LICENSE-MIT.md [T5], LICENSE-ZLIB.md [T77]
 tokio 1.54.1 | MIT
     https://github.com/tokio-rs/tokio
-    LICENSE [T34]
+    LICENSE [T37]
 tokio-macros 2.7.2 | MIT
     https://github.com/tokio-rs/tokio
     LICENSE [T148]
 tokio-rustls 0.26.6 | MIT OR Apache-2.0
     https://github.com/rustls/tokio-rustls
-    LICENSE-APACHE [T35], LICENSE-MIT [T36]
+    LICENSE-APACHE [T38], LICENSE-MIT [T39]
 tokio-util 0.7.20 | MIT
     https://github.com/tokio-rs/tokio
-    LICENSE [T34]
+    LICENSE [T37]
 toml 0.8.2 | MIT OR Apache-2.0 | only on Linux
     https://github.com/toml-rs/toml
     LICENSE-APACHE [T17], LICENSE-MIT [T207]
@@ -1509,7 +1509,7 @@ toml 1.2.3+spec-1.1.0 | MIT OR Apache-2.0
     LICENSE-APACHE [T206], LICENSE-MIT [T207]
 toml_datetime 0.6.3 | MIT OR Apache-2.0 | only on Linux
     https://github.com/toml-rs/toml
-    LICENSE-APACHE [T1], LICENSE-MIT [T53]
+    LICENSE-APACHE [T1], LICENSE-MIT [T56]
 toml_datetime 1.1.3+spec-1.1.0 | MIT OR Apache-2.0
     https://github.com/toml-rs/toml
     LICENSE-APACHE [T206], LICENSE-MIT [T207]
@@ -1530,28 +1530,28 @@ toml_writer 1.2.0+spec-1.1.0 | MIT OR Apache-2.0
     LICENSE-APACHE [T206], LICENSE-MIT [T207]
 tower 0.5.3 | MIT
     https://github.com/tower-rs/tower
-    LICENSE [T70]
+    LICENSE [T73]
 tower-http 0.6.11 | MIT
     https://github.com/tower-rs/tower-http
     LICENSE [T232]
 tower-layer 0.3.3 | MIT
     https://github.com/tower-rs/tower
-    LICENSE [T70]
+    LICENSE [T73]
 tower-service 0.3.3 | MIT
     https://github.com/tower-rs/tower
-    LICENSE [T70]
+    LICENSE [T73]
 tracing 0.1.44 | MIT
     https://github.com/tokio-rs/tracing
-    LICENSE [T71]
+    LICENSE [T74]
 tracing-attributes 0.1.31 | MIT
     https://github.com/tokio-rs/tracing
-    LICENSE [T71]
+    LICENSE [T74]
 tracing-core 0.1.36 | MIT
     https://github.com/tokio-rs/tracing
-    LICENSE [T71]
+    LICENSE [T74]
 trash 5.4.0 | MIT
     https://github.com/ArturKovacs/trash
-    LICENSE.txt [T37]
+    LICENSE.txt [T40]
 tray-icon 0.25.1 | MIT OR Apache-2.0
     https://github.com/tauri-apps/tray-icon
     LICENSE-APACHE [T1], LICENSE-MIT [T120], LICENSE.spdx [T125]
@@ -1587,7 +1587,7 @@ untrusted 0.9.0 | ISC
     LICENSE.txt [T187]
 url 2.5.9 | MIT OR Apache-2.0
     https://github.com/servo/rust-url
-    LICENSE-APACHE [T1], LICENSE-MIT [T38]
+    LICENSE-APACHE [T1], LICENSE-MIT [T41]
 urlencoding 2.1.3 | MIT | only on Linux
     https://github.com/kornelski/rust_urlencoding
     LICENSE [T150]
@@ -1596,7 +1596,7 @@ urlpattern 0.6.0 | MIT
     LICENSE [T208]
 usvg 0.50.0 | Apache-2.0 OR MIT
     https://github.com/linebender/resvg
-    LICENSE-APACHE [T4], LICENSE-MIT [T25]
+    LICENSE-APACHE [T4], LICENSE-MIT [T28]
 utf8_iter 1.1.0 | Apache-2.0 OR MIT
     https://github.com/hsivonen/utf8_iter
     COPYRIGHT [T240], LICENSE-APACHE [T1], LICENSE-MIT [T241]
@@ -1605,7 +1605,7 @@ utf_types 1.0.0 | Apache-2.0 OR MIT
     COPYRIGHT [T285], LICENSE-APACHE [T1], LICENSE-MIT [T241]
 uuid 1.29.3 | Apache-2.0 OR MIT
     https://github.com/uuid-rs/uuid
-    LICENSE-APACHE [T1], LICENSE-MIT [T39]
+    LICENSE-APACHE [T1], LICENSE-MIT [T42]
 version-compare 0.2.1 | MIT | only on Linux
     https://gitlab.com/timvisee/version-compare
     LICENSE [T247]
@@ -1620,10 +1620,10 @@ vswhom-sys 0.1.3 | MIT | only on Windows
     LICENSE [T314]
 walkdir 2.5.1 | Unlicense/MIT
     https://github.com/BurntSushi/walkdir
-    COPYING [T81], LICENSE-MIT [T82], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T26], UNLICENSE [T27]
 want 0.3.2 | MIT
     https://github.com/seanmonstar/want
-    LICENSE [T67]
+    LICENSE [T70]
 wayland-backend 0.3.17 | MIT | only on Linux
     https://github.com/smithay/wayland-rs
     LICENSE.txt [T274]
@@ -1668,7 +1668,7 @@ weezl 0.1.12 | MIT OR Apache-2.0
     LICENSE-APACHE [T1], LICENSE-MIT [T295]
 winapi-util 0.1.11 | Unlicense OR MIT | only on Windows
     https://github.com/BurntSushi/winapi-util
-    COPYING [T81], LICENSE-MIT [T217], UNLICENSE [T83]
+    COPYING [T25], LICENSE-MIT [T217], UNLICENSE [T27]
 window-vibrancy 0.8.1 | Apache-2.0 OR MIT | only on Windows, macOS
     https://github.com/tauri-apps/tauri-plugin-vibrancy
     LICENSE-APACHE [T1], LICENSE-MIT [T308], LICENSE.spdx [T309]
@@ -1782,7 +1782,7 @@ zerofrom-derive 0.1.8 | Unicode-3.0
     LICENSE [T268]
 zeroize 1.9.2 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/utils
-    LICENSE-APACHE [T1], LICENSE-MIT [T40]
+    LICENSE-APACHE [T1], LICENSE-MIT [T43]
 zeroize_derive 1.5.0 | Apache-2.0 OR MIT
     https://github.com/RustCrypto/utils
     LICENSE-APACHE [T1], LICENSE-MIT [T8]
@@ -1820,7 +1820,7 @@ zvariant_utils 4.2.0 | MIT | only on Linux
     https://github.com/z-galaxy/zbus/
     LICENSE [T5]
 
-npm packages (16)
+npm packages (17)
 -----------------
 
 @fontsource/cascadia-mono 5.3.0 | OFL-1.1
@@ -1840,37 +1840,40 @@ npm packages (16)
     LICENSE [T325]
 @tauri-apps/api 2.12.5 | Apache-2.0 OR MIT
     git+https://github.com/tauri-apps/tauri.git
-    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T31]
+    LICENSE-APACHE-2.0 [T4], LICENSE-MIT [T34]
 @tauri-apps/plugin-clipboard-manager 2.5.0 | MIT OR Apache-2.0
     https://github.com/tauri-apps/plugins-workspace
-    LICENSE.spdx [T32]
+    LICENSE.spdx [T35]
 @tauri-apps/plugin-dialog 2.8.4 | MIT OR Apache-2.0
     https://github.com/tauri-apps/plugins-workspace
-    LICENSE.spdx [T32]
+    LICENSE.spdx [T35]
 @xterm/addon-fit 0.11.0 | MIT
     https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit
     LICENSE [T329]
 @xterm/addon-search 0.16.0 | MIT
     https://github.com/xtermjs/xterm.js/tree/master/addons/addon-search
     LICENSE [T330]
+@xterm/addon-webgl 0.19.0 | MIT
+    https://github.com/xtermjs/xterm.js/tree/master/addons/addon-webgl
+    LICENSE [T331]
 @xterm/xterm 6.0.0 | MIT
     https://github.com/xtermjs/xterm.js
-    LICENSE [T331]
+    LICENSE [T332]
 react 19.3.1 | MIT
     https://github.com/react/react.git
-    LICENSE [T332]
+    LICENSE [T333]
 react-dom 19.3.1 | MIT
     https://github.com/react/react.git
-    LICENSE [T332]
+    LICENSE [T333]
 rolldown 1.2.19 | MIT | build tool; its runtime helpers are emitted into the bundle
     git+https://github.com/rolldown/rolldown.git
-    LICENSE [T333]
+    LICENSE [T334]
 scheduler 0.28.0 | MIT
     https://github.com/react/react.git
-    LICENSE [T332]
+    LICENSE [T333]
 vite 8.3.8 | MIT | build tool; its runtime helpers are emitted into the bundle
     git+https://github.com/vitejs/vite.git
-    LICENSE.md [T334]
+    LICENSE.md [T335]
 
 PART 2: LICENSE AND NOTICE TEXTS
 ================================
@@ -3545,6 +3548,66 @@ DEALINGS IN THE SOFTWARE.
 [T25]
 -----
 
+This project is dual-licensed under the Unlicense and MIT licenses.
+
+You may use this code under the terms of either license.
+
+[T26]
+-----
+
+The MIT License (MIT)
+
+Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+[T27]
+-----
+
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
+
+[T28]
+-----
+
 Copyright 2017 the Resvg Authors
 
 Permission is hereby granted, free of charge, to any
@@ -3571,7 +3634,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T26]
+[T29]
 -----
 
 ISC License (ISC)
@@ -3590,7 +3653,7 @@ PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS
 ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
-[T27]
+[T30]
 -----
 
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
@@ -3619,7 +3682,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T28]
+[T31]
 -----
 
 MIT License
@@ -3644,7 +3707,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[T29]
+[T32]
 -----
 
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -3676,7 +3739,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T30]
+[T33]
 -----
 
 Copyright (c) 2023-2026 The RustCrypto Project Developers
@@ -3705,7 +3768,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T31]
+[T34]
 -----
 
 MIT License
@@ -3730,7 +3793,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[T32]
+[T35]
 -----
 
 SPDXVersion: SPDX-2.1
@@ -3754,7 +3817,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
-[T33]
+[T36]
 -----
 
 MIT License
@@ -3779,7 +3842,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[T34]
+[T37]
 -----
 
 MIT License
@@ -3804,7 +3867,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[T35]
+[T38]
 -----
 
                               Apache License
@@ -4009,7 +4072,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-[T36]
+[T39]
 -----
 
 Copyright (c) 2017 quininer kel
@@ -4038,7 +4101,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T37]
+[T40]
 -----
 
 Copyright 2019 Artúr Barnabás Kovács
@@ -4058,7 +4121,7 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FO
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[T38]
+[T41]
 -----
 
 Copyright (c) 2013-2025 The rust-url developers
@@ -4087,7 +4150,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T39]
+[T42]
 -----
 
 Copyright (c) 2014 The Rust Project Developers
@@ -4117,7 +4180,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T40]
+[T43]
 -----
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
@@ -4146,7 +4209,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T41]
+[T44]
 -----
 
 Copyright (c) 2016-2025 RustCrypto Developers
@@ -4175,7 +4238,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T42]
+[T45]
 -----
 
 Copyright (c) 2020-2026 The RustCrypto Project Developers
@@ -4204,7 +4267,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T43]
+[T46]
 -----
 
 Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
@@ -4234,7 +4297,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T44]
+[T47]
 -----
 
 Copyright (c) 2017-2026 The RustCrypto Project Developers
@@ -4265,7 +4328,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T45]
+[T48]
 -----
 
 Copyright (c) 2020-2026 RustCrypto Developers
@@ -4294,7 +4357,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T46]
+[T49]
 -----
 
 Copyright (c) 2019-2026 The RustCrypto Project Developers
@@ -4324,7 +4387,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T47]
+[T50]
 -----
 
 Copyright (c) 2015-2026 The RustCrypto Project Developers
@@ -4353,7 +4416,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T48]
+[T51]
 -----
 
 Copyright (c) 2019 The RustCrypto Project Developers
@@ -4383,7 +4446,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T49]
+[T52]
 -----
 
 Copyright (c) 2019-2023 The RustCrypto Project Developers
@@ -4412,7 +4475,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T50]
+[T53]
 -----
 
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
@@ -4481,7 +4544,7 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-[T51]
+[T54]
 -----
 
 Copyright (c) 2019 Eric McCorkle
@@ -4510,7 +4573,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T52]
+[T55]
 -----
 
 Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
@@ -4543,7 +4606,7 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-[T53]
+[T56]
 -----
 
 Copyright (c) 2014 Alex Crichton
@@ -4572,7 +4635,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T54]
+[T57]
 -----
 
 Copyrights in the Rand project are retained by their contributors. No
@@ -4585,7 +4648,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
-[T55]
+[T58]
 -----
 
                               Apache License
@@ -4776,7 +4839,7 @@ APPENDIX: How to apply the Apache License to your work.
    same "printed page" as the copyright notice for easier
    identification within third-party archives.
 
-[T56]
+[T59]
 -----
 
 Copyright (c) 2018-2026 The Rand Project Developers
@@ -4805,7 +4868,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T57]
+[T60]
 -----
 
 MIT License
@@ -4830,7 +4893,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[T58]
+[T61]
 -----
 
                               Apache License
@@ -5036,7 +5099,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-[T59]
+[T62]
 -----
 
 Copyright (c) 2016 Alex Crichton
@@ -5066,7 +5129,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T60]
+[T63]
 -----
 
 Copyright (c) 2017 Artyom Pavlov
@@ -5095,7 +5158,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T61]
+[T64]
 -----
 
 Copyright (c) 2018 Carl Lerche
@@ -5124,7 +5187,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T62]
+[T65]
 -----
 
                               Apache License
@@ -5329,7 +5392,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-[T63]
+[T66]
 -----
 
 Copyright (c) 2017 http-rs authors
@@ -5358,7 +5421,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T64]
+[T67]
 -----
 
 ===============================================================================
@@ -5407,7 +5470,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T65]
+[T68]
 -----
 
 Copyright (c) 2015-2025 Sean McArthur
@@ -5430,7 +5493,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-[T66]
+[T69]
 -----
 
 Copyright (c) 2018 The Servo Project Developers
@@ -5459,7 +5522,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T67]
+[T70]
 -----
 
 Copyright (c) 2018-2019 Sean McArthur
@@ -5482,7 +5545,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-[T68]
+[T71]
 -----
 
                                  Apache License
@@ -5687,7 +5750,7 @@ THE SOFTWARE.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-[T69]
+[T72]
 -----
 
 Copyright 2017 Juniper Networks, Inc.
@@ -5698,7 +5761,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[T70]
+[T73]
 -----
 
 Copyright (c) 2019 Tower Contributors
@@ -5727,7 +5790,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T71]
+[T74]
 -----
 
 Copyright (c) 2019 Tokio Contributors
@@ -5756,7 +5819,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T72]
+[T75]
 -----
 
 Copyright (c) 2017 Artyom Pavlov
@@ -5786,7 +5849,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T73]
+[T76]
 -----
 
 MIT License
@@ -5799,7 +5862,7 @@ The above copyright notice and this permission notice (including the next paragr
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-[T74]
+[T77]
 -----
 
 Copyright (c) 2019 Daniel "Lokathor" Gee.
@@ -5814,7 +5877,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 3. This notice may not be removed or altered from any source distribution.
 
-[T75]
+[T78]
 -----
 
 Copyright (c) 2014 The Rust Project Developers
@@ -5843,7 +5906,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-[T76]
+[T79]
 -----
 
 Copyright (c) 2019 Yevhenii Reizner
@@ -5866,7 +5929,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-[T77]
+[T80]
 -----
 
 MIT License
@@ -5891,7 +5954,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[T78]
+[T81]
 -----
 
 Copyright (c) 2018 Yevhenii Reizner
@@ -5914,7 +5977,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-[T79]
+[T82]
 -----
 
 Copyright (c) 2011 Google Inc. All rights reserved.
@@ -5948,7 +6011,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-[T80]
+[T83]
 -----
 
 Copyright (c) 2018-2025 The RustCrypto Project Developers
@@ -5976,66 +6039,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-[T81]
------
-
-This project is dual-licensed under the Unlicense and MIT licenses.
-
-You may use this code under the terms of either license.
-
-[T82]
------
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Andrew Gallant
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-[T83]
------
-
-This is free and unencumbered software released into the public domain.
-
-Anyone is free to copy, modify, publish, use, compile, sell, or
-distribute this software, either in source code form or as a compiled
-binary, for any purpose, commercial or non-commercial, and by any
-means.
-
-In jurisdictions that recognize copyright laws, the author or authors
-of this software dedicate any and all copyright interest in the
-software to the public domain. We make this dedication for the benefit
-of the public at large and to the detriment of our heirs and
-successors. We intend this dedication to be an overt act of
-relinquishment in perpetuity of all present and future rights to this
-software under copyright law.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
-OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
-ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
-
-For more information, please refer to <http://unlicense.org/>
 
 [T84]
 -----
@@ -18747,6 +18750,29 @@ THE SOFTWARE.
 [T331]
 ------
 
+Copyright (c) 2018, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+[T332]
+------
+
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
 Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
 Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
@@ -18769,7 +18795,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-[T332]
+[T333]
 ------
 
 MIT License
@@ -18794,7 +18820,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-[T333]
+[T334]
 ------
 
 MIT License
@@ -18823,7 +18849,7 @@ end of terms and conditions
 
 The licenses of externally maintained libraries from which parts of the Software is derived are listed [here](https://github.com/rolldown/rolldown/blob/main/THIRD-PARTY-LICENSE).
 
-[T334]
+[T335]
 ------
 
 # Vite core license

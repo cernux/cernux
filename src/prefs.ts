@@ -385,6 +385,16 @@ export function setOsc52(on: boolean) {
   write("ui.osc52", on ? "on" : "off");
 }
 
+/** The graphics card draws the terminals (WebGL: much faster with heavy output); the plain
+ * renderer is used when it is off or not available. On by default. */
+export function getGpuTerminal(): boolean {
+  return read("ui.gpuTerm") !== "off";
+}
+
+export function setGpuTerminal(on: boolean) {
+  write("ui.gpuTerm", on ? "on" : "off");
+}
+
 /** Terminal font size (px). */
 export const TERM_FONT_MIN = 9;
 export const TERM_FONT_MAX = 24;

@@ -554,9 +554,6 @@ struct TestVault;
 
 #[async_trait::async_trait]
 impl crate::providers::CredentialProvider for TestVault {
-    fn capabilities(&self) -> crate::providers::Capabilities {
-        crate::providers::Capabilities { search_by_host: true, needs_external_app: false, lockable: false, returns_secrets_with_metadata: false }
-    }
     fn validate_config(&self) -> Result<(), String> {
         Ok(())
     }
@@ -1115,10 +1112,10 @@ async fn ssh_it_ai_tools() {
     let (t, _) = call("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
     assert!(t.contains("FROM_AI"), "{t}");
     // Never after the user's own text on the line.
-    user.note_user_input(b"ls -");
+    let _ = user.filter_input(b"ls -");
     let (t, err) = call("run_in_user_tab", json!({"session": short, "command": "id", "reason": "t"})).await.unwrap();
     assert!(err && t.contains("typed text"), "{t}");
-    user.note_user_input(b"\x15");
+    let _ = user.filter_input(b"\x15");
 
     // A second assistant: asked on its own, its own terminal, each command approved there.
     let (t, _) = call_b("list_sessions", json!({})).await.unwrap();

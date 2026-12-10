@@ -174,10 +174,6 @@ impl PassboltProvider {
 
 #[async_trait]
 impl CredentialProvider for PassboltProvider {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities { search_by_host: true, needs_external_app: false, lockable: true, returns_secrets_with_metadata: false }
-    }
-
     fn validate_config(&self) -> Result<(), String> {
         match &self.server_url {
             Some(u) if crate::providers::bitwarden::valid_server_url(u) => {}
