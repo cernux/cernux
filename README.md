@@ -143,7 +143,7 @@ password manager first.
   [1Password](docs/integrations/ONEPASSWORD.md) · [Passbolt](docs/integrations/PASSBOLT.md) ·
   [Zabbix](docs/integrations/ZABBIX.md) · [Proxmox VE](docs/integrations/PROXMOX.md)
 * For developers: [Building](docs/BUILDING.md) · [Contributing](CONTRIBUTING.md) ·
-  [Plan and status](docs/PLAN.md) · [Technical decisions](DECISIONS.md) ·
+  [Plan and status](docs/PLAN.md) · [Ideas](docs/IDEAS.md) · [Technical decisions](DECISIONS.md) ·
   [Vault format](docs/VAULT_FORMAT.md) · [Changelog](CHANGELOG.md)
 * Brand: [`brand/`](brand/), the official logo, icons and palette.
 

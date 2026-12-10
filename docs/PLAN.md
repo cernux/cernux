@@ -56,6 +56,8 @@ HashiCorp Vault, Azure Key Vault, AWS Secrets Manager — not started.
 SSH certificates/OTP via Vault. RDP/VNC/mass execution remain out of scope. (Added on the way at
 the owner's request: a simple SFTP window, D22, and an encrypted backup, D23.)
 
+Features that could come next are listed in [`IDEAS.md`](IDEAS.md).
+
 ## Acceptance criteria status (spec §11)
 
 | ID | Status | Evidence |
