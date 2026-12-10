@@ -113,6 +113,57 @@ pub use files::*;
 mod tests {
     use super::*;
 
+    #[test]
+    fn apply_to_list_changes_only_its_hosts_and_connections() {
+        let mut s: crate::model::State = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "inventories": [
+                {"id": "L", "context_id": "c", "name": "Web", "created_at": 0, "updated_at": 0},
+                {"id": "M", "context_id": "c", "name": "Db", "created_at": 0, "updated_at": 0}
+            ],
+            "hosts": [
+                {"id": "h1", "context_id": "c", "address": "10.0.0.1", "port": 22, "inventory_ids": ["L"],
+                 "ai": {"a1": {"access": "free", "tab": "read", "root": true}}},
+                {"id": "h2", "context_id": "c", "address": "10.0.0.2", "port": 22, "inventory_ids": ["M"]}
+            ],
+            "profiles": [
+                {"id": "p1", "name": "p", "address": "10.0.0.3", "port": 22, "auth": {"type": "ask_password"}, "list_id": "L"},
+                {"id": "p2", "name": "q", "address": "10.0.0.4", "port": 22, "auth": {"type": "ask_password"}}
+            ],
+            "ai_clients": [{"id": "a1", "name": "A", "kind": "claude_code"}, {"id": "a2", "name": "B", "kind": "cursor"}]
+        }))
+        .unwrap();
+        let apply: ListApply = serde_json::from_value(serde_json::json!({
+            "root": true, "method": "sudo_s", "login_key": null,
+            "ai": {"a1": "forbidden", "a2": "approve"}
+        }))
+        .unwrap();
+        assert_eq!(apply.login_key, Some(None), "null = automatic, not \"keep\"");
+        let subjects = apply_to_list(&mut s, "L", &apply).unwrap();
+        assert_eq!(subjects, vec!["h1".to_string(), "p:p1".to_string()]);
+        let h1 = s.hosts.iter().find(|h| h.id == "h1").unwrap();
+        assert!(h1.sudo.enabled && h1.sudo.method == SudoMethod::SudoS);
+        // Forbidden drops "opens as root"; the other fields of the assistant stay.
+        assert_eq!(h1.ai["a1"], AiConfig { access: AiAccess::Forbidden, tab: AiTab::Read, root: false });
+        assert_eq!(h1.ai["a2"].access, AiAccess::Approve);
+        let p1 = s.profiles.iter().find(|p| p.id == "p1").unwrap();
+        assert!(p1.sudo.enabled && p1.ai["a2"].access == AiAccess::Approve);
+        // Not in the list: unchanged.
+        let h2 = s.hosts.iter().find(|h| h.id == "h2").unwrap();
+        assert!(!h2.sudo.enabled && h2.ai.is_empty());
+        assert!(!s.profiles.iter().find(|p| p.id == "p2").unwrap().sudo.enabled);
+        // Nothing chosen = nothing changed; "Ask me" back to the default removes the entry.
+        let keep: ListApply = serde_json::from_value(serde_json::json!({"ai": {"a2": "ask"}})).unwrap();
+        assert_eq!(keep.login_key, None);
+        apply_to_list(&mut s, "L", &keep).unwrap();
+        let p1 = s.profiles.iter().find(|p| p.id == "p1").unwrap();
+        assert!(p1.sudo.enabled && !p1.ai.contains_key("a2"));
+        // Unknown list or assistant: refused.
+        assert!(apply_to_list(&mut s, "X", &keep).is_err());
+        let bad: ListApply = serde_json::from_value(serde_json::json!({"ai": {"zz": "ask"}})).unwrap();
+        assert!(apply_to_list(&mut s, "L", &bad).is_err());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn import_by_path_then_sync_adds_new_and_flags_missing() {
         let d = tempfile::tempdir().unwrap();

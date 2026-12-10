@@ -477,10 +477,13 @@ try {
     await keys(ENTER);
     await login("keyboard");
     await closeActive("keyboard");
-    // Esc in the search clears it.
-    await js("arguments[0].focus();", search);
-    await keys("\uE00C");
-    await waitFor(async () => (await js(`return document.querySelector(".sidebar .search").value`)) === "", "search cleared by Esc");
+    // Esc in the search clears it (sent to the field itself; WebDriver sometimes drops a key).
+    const searchValue = () => js(`return document.querySelector(".sidebar .search").value`);
+    for (let i = 0; i < 3 && (await searchValue()) !== ""; i++) {
+      await type(search[ELEM], "\uE00C");
+      await waitFor(async () => (await searchValue()) === "", "search cleared by Esc", 2000).catch(() => {});
+    }
+    assert.equal(await searchValue(), "", "search cleared by Esc");
   });
 
   await step("Ctrl+Shift+F searches the terminal (match found and highlighted; the clipboard is left alone)", async () => {
@@ -1114,6 +1117,37 @@ try {
     assert.ok((await windowTitles()).some((t) => String(t).startsWith("Settings")), "Settings window still open");
     await inDialog("Settings", escClose);
     await windowGone("Settings");
+  });
+
+  await step("a list's menu applies the same settings to all its hosts and connections (D44)", async () => {
+    const state = () =>
+      wd("POST", s("/execute/async"), {
+        script: `const done = arguments[arguments.length - 1]; window.__TAURI_INTERNALS__.invoke("state_get").then(done, (e) => done("ERR " + e));`,
+        args: [],
+      });
+    const listSrv = async () => (await state()).profiles.find((p) => p.name === "list-srv");
+    assert.equal((await listSrv()).sudo.enabled, false, "not root before");
+    await js(`const h=[...document.querySelectorAll(".sidebar .group-head")].find(x=>x.textContent.includes("List B")); const r=h.getBoundingClientRect(); h.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:r.x+10,clientY:r.y+10}));`);
+    await clickText(".context-menu button", "Apply to all in this list");
+    await waitFor(() => byText(".modal", "All in List B"), "dialog");
+    const choose = async (label, value) =>
+      js(
+        `Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], arguments[1]); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`,
+        { [ELEM]: await inputByLabel(label) },
+        value,
+      );
+    const applyBtn = async () => byText(".modal button", "Apply to");
+    assert.equal(await js("return arguments[0].disabled", { [ELEM]: await applyBtn() }), true, "nothing chosen yet");
+    await choose("Become root after login", "on");
+    await choose("How to become root", "sudo_s");
+    assert.match(await text(await applyBtn()), /Apply to 1$/);
+    await click(await applyBtn());
+    await waitFor(() => byText(".toast", "Applied to 1 in List B"), "applied");
+    assert.equal((await find(".modal")).length, 0, "dialog closed");
+    const p = await listSrv();
+    assert.ok(p.sudo.enabled && p.sudo.method === "sudo_s", JSON.stringify(p.sudo));
+    // Only that list: test-srv (manual connections) keeps its own settings.
+    assert.equal((await state()).profiles.find((x) => x.name === "test-srv").sudo.method, "sudo_i", "other connections unchanged");
   });
 
   await step("Settings opens once: a second click brings the same window to the front", async () => {

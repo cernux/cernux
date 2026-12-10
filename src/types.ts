@@ -507,6 +507,14 @@ export interface BackupSummary {
 
 /** What an AI assistant may do in a host's sessions (D43). */
 export type AiAccess = "ask" | "forbidden" | "approve" | "free";
+/** Settings applied once to a list's hosts and manual connections; absent = keep (D44). */
+export interface ListApply {
+  root?: boolean;
+  method?: SudoMethod;
+  /** null = automatic. */
+  login_key?: LoginKey | null;
+  ai: Record<string, AiAccess>;
+}
 /** Access to the user's own tab (typing is always approved). */
 export type AiTabAccess = "none" | "read" | "read_write";
 export interface AiConfig {

@@ -250,6 +250,7 @@ pub fn run() {
             commands::session_close,
             commands::session_become_root,
             commands::providers_detect,
+            commands::inventory_apply,
             commands::session_list,
             commands::window_detach,
             commands::window_session,

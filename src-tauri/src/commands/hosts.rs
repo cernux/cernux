@@ -95,6 +95,80 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
     Ok(())
 }
 
+/// Settings applied once to every host and manual connection of a list (D44). Absent = keep
+/// each one's own. Hosts added to the list later are not changed.
+#[derive(Deserialize)]
+pub struct ListApply {
+    /// Become root after login: on or off.
+    #[serde(default)]
+    pub(super) root: Option<bool>,
+    #[serde(default)]
+    pub(super) method: Option<SudoMethod>,
+    /// Key for key-only servers: null = automatic, value = this key.
+    #[serde(default, deserialize_with = "double_option")]
+    pub(super) login_key: Option<Option<LoginKey>>,
+    /// What each AI assistant may do. "Run without asking" is only set host by host.
+    #[serde(default)]
+    pub(super) ai: BTreeMap<String, AiAccess>,
+}
+
+/// Apply settings to all hosts and manual connections of a list; returns how many changed.
+#[tauri::command]
+pub async fn inventory_apply(w: WebviewWindow, st: S<'_>, inventory_id: String, mut apply: ListApply) -> AppResult<usize> {
+    data_window(&w)?;
+    if apply.ai.values().any(|a| *a == AiAccess::Free) {
+        return Err(AppError::invalid("\"Run without asking\" is set host by host."));
+    }
+    apply.login_key = match apply.login_key.take() {
+        Some(k) => Some(clean_login_key(k)?),
+        None => None,
+    };
+    let forbidden: Vec<String> = apply.ai.iter().filter(|(_, a)| **a == AiAccess::Forbidden).map(|(k, _)| k.clone()).collect();
+    let subjects = st.mutate(move |s| apply_to_list(s, &inventory_id, &apply)).await?;
+    for subject in &subjects {
+        st.ai.forbid_on(&st, subject, &forbidden);
+    }
+    Ok(subjects.len())
+}
+
+/// The hosts and manual connections of a list get the chosen settings; returns their subjects
+/// ("<host id>" or "p:<profile id>").
+pub(super) fn apply_to_list(s: &mut crate::model::State, inventory_id: &str, a: &ListApply) -> AppResult<Vec<String>> {
+    if !s.inventories.iter().any(|i| i.id == inventory_id) {
+        return Err(AppError::invalid("This list no longer exists."));
+    }
+    if a.ai.keys().any(|k| !s.ai_clients.iter().any(|c| &c.id == k)) {
+        return Err(AppError::invalid("Unknown AI assistant."));
+    }
+    let one = |sudo: &mut SudoConfig, key: &mut Option<LoginKey>, m: &mut BTreeMap<String, AiConfig>| {
+        if let Some(r) = a.root {
+            sudo.enabled = r;
+        }
+        if let Some(x) = a.method {
+            sudo.method = x;
+        }
+        if let Some(k) = &a.login_key {
+            *key = k.clone();
+        }
+        for (id, access) in &a.ai {
+            let c = m.entry(id.clone()).or_default();
+            c.access = *access;
+            c.root &= *access != AiAccess::Forbidden;
+        }
+        m.retain(|_, c| *c != AiConfig::default());
+    };
+    let mut subjects = Vec::new();
+    for h in s.hosts.iter_mut().filter(|h| h.inventory_ids.iter().any(|i| i == inventory_id)) {
+        one(&mut h.sudo, &mut h.login_key, &mut h.ai);
+        subjects.push(h.id.clone());
+    }
+    for p in s.profiles.iter_mut().filter(|p| p.list_id.as_deref() == Some(inventory_id)) {
+        one(&mut p.sudo, &mut p.login_key, &mut p.ai);
+        subjects.push(format!("p:{}", p.id));
+    }
+    Ok(subjects)
+}
+
 /// Assistants a host's new AI settings forbid.
 pub(super) fn forbidden_ais(m: Option<&BTreeMap<String, AiConfig>>) -> Vec<String> {
     m.map(|m| m.iter().filter(|(_, c)| c.access == AiAccess::Forbidden).map(|(k, _)| k.clone()).collect()).unwrap_or_default()

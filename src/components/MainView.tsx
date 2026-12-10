@@ -6,7 +6,7 @@ import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import { t } from "../i18n";
 import { filterHosts, parseQuickTarget, sortByAddress } from "../logic";
-import type { AiOpenRequest, Host, Profile, SessionInfo, StateView, SyncReport, SaveOffer } from "../types";
+import type { AiOpenRequest, Host, Inventory, Profile, SessionInfo, StateView, SyncReport, SaveOffer } from "../types";
 import ConnectFlow, { FlowSpec } from "./ConnectFlow";
 import SavePasswordDialog from "./SavePasswordDialog";
 import TerminalView from "./LazyTerminal";
@@ -18,6 +18,7 @@ import UpdateCard from "./UpdateCard";
 import { clearLegacyCollapsed, getSidebarWidth, getZoom, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN, takeLegacyCollapsed, terminalTheme } from "../prefs";
 import { HostTree } from "./HostTree";
 import { FirstRun } from "./FirstRun";
+import { ListApplyDialog } from "./ListApply";
 
 interface Tab {
   sessionId: string;
@@ -40,7 +41,7 @@ function nextNum(ts: Tab[], title: string): number {
   return n;
 }
 
-type Menu = { x: number; y: number; host?: Host; profile?: Profile; tab?: Tab };
+type Menu = { x: number; y: number; host?: Host; profile?: Profile; tab?: Tab; list?: Inventory };
 
 export default function MainView() {
   const [st, setSt] = useState<StateView | null>(null);
@@ -49,6 +50,8 @@ export default function MainView() {
   const [active, setActive] = useState<string | null>(null);
   const [flows, setFlows] = useState<FlowSpec[]>([]);
   const [menu, setMenu] = useState<Menu | null>(null);
+  // "Apply to all in this list" (list header menu).
+  const [listApply, setListApply] = useState<Inventory | null>(null);
   // "Separate windows" mode: every terminal in its own window, this window shows the sidebar.
   const [windowMode, setWindowMode] = useState(false);
   // Hosts / manual connections with an open session in any window (sidebar dots).
@@ -689,7 +692,7 @@ export default function MainView() {
   const onHostClick = useCallback((h: Host) => rowActions.current.connectHost(h), []);
   const onProfileClick = useCallback((p: Profile) => rowActions.current.connectProfile(p), []);
   const onToggleGroup = useCallback((id: string) => rowActions.current.toggleGroup(id), []);
-  const onRowMenu = useCallback((e: React.MouseEvent, target: { host?: Host; profile?: Profile }) => {
+  const onRowMenu = useCallback((e: React.MouseEvent, target: { host?: Host; profile?: Profile; list?: Inventory }) => {
     e.preventDefault();
     setMenu({ x: e.clientX, y: e.clientY, ...target });
   }, []);
@@ -919,6 +922,9 @@ export default function MainView() {
               </>
             );
           })()}
+          {menu.list && (
+            <button onClick={() => (setMenu(null), setListApply(menu.list!))}>Apply to all in this list…</button>
+          )}
           {menu.host && (
             <>
               <button onClick={() => (setMenu(null), connectHost(menu.host!))}>{t("menu.connect")}</button>
@@ -1011,6 +1017,10 @@ export default function MainView() {
           }}
         />
       ))}
+
+      {listApply && st && (
+        <ListApplyDialog inv={listApply} state={st} toast={toast} onClose={() => setListApply(null)} />
+      )}
 
       {info && (
         <Modal title="Connection details" onClose={() => setInfo(null)}>

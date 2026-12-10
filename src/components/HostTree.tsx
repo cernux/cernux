@@ -1,11 +1,11 @@
 import { memo } from "react";
 import { t } from "../i18n";
 import { hostBadge, type HostBadge } from "../logic";
-import type { Host, Profile, StateView } from "../types";
+import type { Host, Inventory, Profile, StateView } from "../types";
 
 const NO_HOSTS: Host[] = [];
 const NO_PROFILES: Profile[] = [];
-type RowMenu = (e: React.MouseEvent, target: { host?: Host; profile?: Profile }) => void;
+type RowMenu = (e: React.MouseEvent, target: { host?: Host; profile?: Profile; list?: Inventory }) => void;
 
 /**
  * Keyboard in the list: ↑/↓ Home/End move, Enter opens (a row connects, a list header folds),
@@ -72,7 +72,14 @@ export const HostTree = memo(function HostTree(props: {
             const c = collapsed[inv.id];
             return (
               <div key={inv.id} className="group">
-                <div className="group-head" role="button" tabIndex={-1} onClick={() => props.onToggle(inv.id)} title={inv.sources.join(", ")}>
+                <div
+                  className="group-head"
+                  role="button"
+                  tabIndex={-1}
+                  onClick={() => props.onToggle(inv.id)}
+                  onContextMenu={(e) => props.onMenu(e, { list: inv })}
+                  title={inv.sources.join(", ")}
+                >
                   <span className="caret">{c ? "▸" : "▾"}</span> <b>{inv.name}</b>
                   {st.contexts.length > 1 && <span className="muted small"> · {ctx.name}</span>}
                 </div>

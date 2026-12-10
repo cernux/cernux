@@ -37,6 +37,7 @@ import type {
   UpdateInfo,
   VaultStatus,
   AppErrorT,
+  ListApply,
 } from "./types";
 
 export function errorMessage(e: unknown): string {
@@ -116,6 +117,8 @@ export const api = {
   inventoryDelete: (id: string) => invoke<void>("inventory_delete", { id }),
   inventoryRemoveHosts: (inventoryId: string, hostIds: string[]) =>
     invoke<void>("inventory_remove_hosts", { inventoryId, hostIds }),
+  /** The same settings for every host and manual connection of a list; returns how many. */
+  inventoryApply: (inventoryId: string, apply: ListApply) => invoke<number>("inventory_apply", { inventoryId, apply }),
 
   hostUpdate: (
     hostId: string,
