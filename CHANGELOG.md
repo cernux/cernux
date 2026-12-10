@@ -2,99 +2,39 @@
 
 ## Unreleased
 
-## 0.3.2 — 2026-12-10
+## 0.3.3 — 2026-12-10
 
-**Easier**
+**New**
+* AI assistants on this computer (Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI, Codex
+  or any MCP client) can work in your SSH sessions through Cernux. Each one runs commands in a tab
+  of its own on the same connection and, only if you allow it, reads your tab or types in it
+  (always with your approval). Nothing listens until you register an assistant in Settings › AI
+  assistants: each one gets its own key and is shown how to set it up; unregistered programs are
+  refused. Each host can be set, per assistant, to ask you, to allow it (each command approved by
+  you, or without asking) or to forbid it. A host left on "Ask me" asks in a bar above the tab the
+  first time; your answer is saved for that host. The tab's Stop and Revoke buttons end it at once
+  (DECISIONS D43, docs/integrations/AI_ASSISTANTS.md).
+* AI assistants can become root in their own tab, as "Connect as root" does (Cernux types the
+  password; the assistant never sees it), always approved by you. They can list the servers saved
+  in Cernux and open a connection, as if you had clicked it; on a server still on "Ask me" they see
+  only its name, and you are asked before they connect.
+* The window flashes in the taskbar when an assistant's bar, a connection's question or the sudo
+  password bar waits for you.
 * Right-click a list's name in the sidebar › Apply to all in this list: become root (and how),
   the SSH key for key-only servers and what each AI assistant may do, set once for all its hosts
-  and manual connections. Each field starts at "Keep each one's"; "Run without asking" stays a
-  choice made host by host.
-* Quick connect: an address typed without a port finds its saved connection on any port; a name
-  the search already finds (a label, a host name) is an ordinary search; when several saved
-  connections go there, the list shows them.
-* The host list's menu (menu key or Shift+F10) can be used with the keyboard: ↑/↓ Home/End, Enter,
-  Esc gives the focus back to the row.
-
-**Fixed** (a second external read-only audit: Codex and two independent reviews)
-* sudo: the password saved in Cernux for a manual connection is typed only for that connection's
-  own server and account.
-* AI assistants: text hidden on screen (SGR 8) is never shown to them, also when the hiding began
-  before the part they read or uses 256-colour or RGB parameters.
-* AI assistants: changing a host's settings for an assistant (including back to "Ask me")
-  withdraws what that assistant was allowed before in its open sessions; restoring a backup ends
-  every assistant's connection (each one connects again with the key it has now).
-* AI assistants: servers set to "Ask me" no longer show their account and address to the
-  assistant, and you are asked before an assistant connects to one.
-* AI assistants: they cannot type in your tab while sudo waits for its password there; a tab that
-  became root by itself (sudo -i typed by you) is shown as root in their approval bar.
-* Replace key: the saved key is replaced in the same step as the new connection, and only if the
-  server presents exactly the key the warning showed (nothing is removed beforehand).
-* Become root: one at a time per tab, and nothing is typed if Cernux is locked meanwhile.
-* A context in use by a manual connection can no longer be deleted (its connection would have
-  been allowed every password manager).
-* SFTP downloads stop if a local folder is swapped for a link during the transfer; "don't replace"
-  is atomic on macOS too.
-* The assistant bundle (.mcpb) is written to a new private file with an unpredictable name.
-* Zabbix: an error message from the server never shows or keeps the API token.
-* "Missing" hosts: only the host's own lists count (the same address in another client's list is
-  another machine).
-* Settings changed in two windows no longer undo each other; a manual connection that remembers the
-  password-manager entry that worked keeps its list, sudo and assistants' settings.
-* Connect again closes the dropped session it replaces; after unlocking, assistants' tabs stay
-  marked as theirs; closing a tab while switching selects the right one.
-* Terminals: keys typed while old output is redrawn are no longer lost, keys are sent in order,
-  and a redrawn full-screen program stays on its own screen.
-* A connection's prompt left open no longer stays in memory after cancelling; closing a session
-  while the server ignores a channel request still disconnects it; terminal and SFTP windows keep
-  Cernux unlocked only while focused; the vault is not written again when a remembered entry is
-  confirmed again.
-* The first steps look for the Bitwarden CLI where its connector finds it (npm, including bw.cmd
-  on Windows, nvm, Volta...). On Windows the home folder is the user's profile (not a HOME set by
-  Git).
-
-## 0.3.1 — 2026-12-10
-
-**Changed** (after trying 0.3.0, which was a local test build)
-* AI assistants: once a host's settings for an assistant are decided, its sessions and new
-  conversations use them without asking again (the bar only appears while the host is "Ask me",
-  or after Revoke in that session). Locking no longer withdraws their access by default.
-* AI assistants can become root in their own tab, as "Connect as root" does (Cernux types the
-  password; the assistant never sees it), always approved by you; a host can be set to open an
-  assistant's tab as root.
-* AI assistants can list the servers saved in Cernux and open a connection, as if you had clicked
-  it.
-* The window flashes in the taskbar when an assistant's bar, a connection's question or the sudo
-  password bar waits for you; approval buttons react almost at once (0.3 s instead of 1.5 s).
-
-**Fixed** (an external read-only audit)
-* AI assistants: hidden text followed by a tab in the output could hang Cernux's assistants
-  (approvals, Revoke, lock).
-* AI assistants: "Become root" in a terminal the assistant already used now runs in a new shell,
-  so nothing it defined there can read the password Cernux types.
-* AI assistants: Revoke, the lock and a host set to Forbidden also stop a command's output from
-  reaching the assistant; changed host settings apply to a command about to be sent.
-* Proxmox VE / Zabbix: a confirmed certificate is the only one accepted for that server; another
-  one is refused even when a trusted authority issued it.
-* A saved SSH password is forgotten when its connection moves to another context (the same
-  address there can be another machine), also while the "save it?" offer waits.
-* Locking hides everything at once; slow password managers or connections no longer keep the
-  windows visible. SFTP sessions and transfers are all stopped, even when one is slow to close.
-* SFTP: replacing a file on a server without atomic rename could lose the original if the final
-  rename failed; the original now waits aside and comes back.
-* Importing a huge file that repeats one address no longer uses gigabytes of memory.
-* SFTP: a slow listing no longer replaces the folder you went to meanwhile.
-* Secrets are serialized into buffers of exactly the right size (no unwiped copies freed).
+  and manual connections.
 
 **Easier**
-* Quick connect: type `user@host:port` in the search and press Enter: the saved connection to that
-  address, or a new manual connection filled in from it (connected once you save it).
+* Quick connect: type `user@host:port` (or just the address) in the search and press Enter: the
+  saved connection to that address, or a new manual connection filled in from it, connected once
+  you save it. A name the search already finds stays an ordinary search.
 * Keyboard in the host list: ↓ from the search, ↑/↓ Home/End, Enter connects (or folds a list),
-  the menu key opens a row's menu.
-* A dropped tab of the main window connects again in its place: press Enter in it, or right-click
-  the tab › Connect again (a separate terminal window comes back to the main window first). Right-click a tab also offers Become root (the host's way, as Connect as root), SFTP and
+  the menu key or Shift+F10 opens a row's menu, which works with the arrows and Esc.
+* A dropped tab connects again in its place: press Enter in it, or right-click the tab › Connect
+  again. Right-click a tab also offers Become root (the host's way, as Connect as root), SFTP and
   the connection details.
-* A changed server key can be replaced from the warning itself (Cancel stays the default; the
-  next connection accepts exactly the key the warning showed, and asks you to trust it once more).
+* A changed server key can be replaced from the warning itself: Cancel stays the default, and the
+  saved key is replaced only if the next connection presents exactly the key the warning showed.
 * The connect dialog selects the only entry found (still used only when you click Connect) and
   folds the other ways of logging in under "Other way".
 * Settings: six tabs instead of nine (Lists holds contexts, lists, sources and known hosts;
@@ -103,41 +43,47 @@
 * First steps on the empty screen: a password manager (KeePassXC, bw, op or passbolt found on
   this computer is pointed out), your servers, a first connection. When KeePassXC finds no entry,
   the connect dialog shows the `ssh://<address>` to give it, with Copy.
-* AI assistants: no separate switch: Cernux listens while a registered assistant is On. Setup is
-  one block to copy; the Claude Code line starts with a space so most shells keep the key out of
-  their history. The reason an assistant gives for opening a connection is marked as not verified.
 * SFTP transfers still moving data finish before the inactivity lock (at most 8 hours; a stalled
   one does not count). Locking by hand still stops them.
-* "List" everywhere (the Contexts tab said "inventory" for the same thing).
 
 **Faster**
-* A terminal flooded with output no longer slows the others on the same connection (an
-  assistant's tab, SFTP): reading from the server never waits for a view; a view that falls
-  behind skips to the end of the output once it caught up (the rest stays in its scrollback).
-* Output is shown in fewer, larger pieces, searched without copies, and the memory of each
-  terminal stays at its limit; reopening a tab replays only what the terminal keeps.
+* A terminal flooded with output no longer slows the others on the same connection: reading from
+  the server never waits for a view; a view that falls behind skips to the end of the output once
+  it caught up (the rest stays in its scrollback).
+* Output is shown in fewer, larger pieces, and the memory of each terminal stays at its limit;
+  reopening a tab replays only what the terminal keeps.
 * Terminals are drawn with the graphics card (WebGL), falling back to the usual drawing when it
-  is not available; Settings › General can turn it off. Moving the split between panes no longer
-  redraws every terminal.
-* One save of the vault per connection instead of two; fewer refreshes of the assistants' state
-  while they work; a big SFTP copy of small files sends fewer progress updates.
+  is not available; Settings › General can turn it off.
+* Fewer writes of the vault per connection; a big SFTP copy of small files sends fewer progress
+  updates.
 
-**Also**
+**Fixed** (two external read-only security reviews)
+* sudo: the password saved in Cernux for a manual connection is typed only for that connection's
+  own server and account.
+* Proxmox VE / Zabbix: a confirmed certificate is the only one accepted for that server; another
+  one is refused even when a trusted authority issued it. A Zabbix error message never shows or
+  keeps the API token.
+* A saved SSH password is forgotten when its connection moves to another context (the same
+  address there can be another machine). A context still used by a manual connection can no
+  longer be deleted.
+* A manual connection that remembers the password-manager entry that worked keeps its list and
+  its sudo setting.
+* Locking hides everything at once; slow password managers or connections no longer keep the
+  windows visible. SFTP sessions and transfers are all stopped, even when one is slow to close.
+  Terminal and SFTP windows keep Cernux unlocked only while they have the focus.
+* SFTP: replacing a file on a server without atomic rename could lose the original if the final
+  rename failed; downloads stop if a local folder is swapped for a link during the transfer;
+  "don't replace" is atomic on macOS too; a slow listing no longer replaces the folder you went to
+  meanwhile.
+* "Missing" hosts: only the host's own lists count (the same address in another client's list is
+  another machine).
+* Importing a huge file that repeats one address no longer uses gigabytes of memory.
+* Secrets are serialized into buffers of exactly the right size (no unwiped copies freed).
+* Settings changed in two windows no longer undo each other.
+* Windows: the home folder is the user's profile (not a HOME set by Git); the first steps find the
+  Bitwarden CLI where its connector does (npm's bw.cmd included).
 * A terminal size the server did not get is sent again; a channel the server refuses says why
   (for example its MaxSessions limit).
-
-## 0.3.0 — 2026-12-09
-
-**New**
-* AI assistants on this computer (Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI, Codex
-  or any MCP client) can work in your SSH sessions through Cernux: each one runs commands in a tab
-  of its own on the same connection and, only if you allow it, reads your tab or types in it
-  (always with your approval). Off until you switch it on in Settings › AI assistants, where each
-  assistant is registered with its own key and shown how to set it up; unregistered programs are
-  refused. Each host can be set, per assistant, to ask, to allow (each command approved, or
-  without asking) or to forbid it; each session is authorized by you the first time an assistant
-  uses it, and the tab's Stop and Revoke buttons end it at once (DECISIONS D43,
-  docs/integrations/AI_ASSISTANTS.md).
 
 ## 0.2.4 — 2026-12-07
 
