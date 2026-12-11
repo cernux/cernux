@@ -122,8 +122,16 @@ self-signed certificate. `ZBX_VERSIONS=7.0` runs a single version.
 `scripts/record-demo.sh` records the demo shown on the website and in the README: two disposable
 containers (fictitious SSH servers on 10.20.0.x, and the app with a real KeePassXC and a demo
 database) drive Cernux like a person would and record each scene with ffmpeg
-(`tests/demo/`). `DEMO_MODE=setup` only takes screenshots, to check the flow. Outputs go to
-`.cache/demo-out/` (clips, `final/cernux-demo.mp4`, `final/cernux-demo.gif`, screenshots).
+(`tests/demo/`). The AI assistant in it is simulated: a small MCP client on the real `cernux mcp`
+bridge, with the key Cernux gives it. `DEMO_MODE=setup` only takes screenshots, to check the flow.
+Outputs go to `.cache/demo-out/`: one short video per feature in `final/clips/` (`hero.mp4` and
+`ai.mp4` are each joined from several), the whole tour `final/cernux-tour.mp4`, the README GIF
+`final/cernux-demo.gif`, and screenshots. `tests/demo/site-media.sh` copies them into the website:
+
+```
+docker run --rm --network none -v "$PWD:/work:ro" -v "$PWD/.cache/demo-out:/out:ro" \
+  -v "$PWD/website:/site" --user "$(id -u)" cernux-demo bash /work/tests/demo/site-media.sh
+```
 
 ## Third-party notices
 `scripts/gen-third-party-notices.sh` writes `public/licenses/THIRD-PARTY.txt` (licences of every

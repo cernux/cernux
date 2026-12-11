@@ -12,7 +12,7 @@ for t in cernux light midnight ember mint ocean; do
   convert "$IN/shots/theme-$t.png" -crop 2700x1688+0+50 +repage -resize 1000x -quality 84 "$OUT/theme-$t.webp"
 done
 rm -rf "$OUT/clips" && mkdir -p "$OUT/clips"
-for n in hero root sftp sources import themes lock; do
+for n in hero ai root sftp sources import themes lock; do
   cp "$IN/final/clips/$n.mp4" "$IN/final/clips/$n.jpg" "$OUT/clips/"
 done
 cp "$IN/final/cernux-tour.mp4" "$OUT/"

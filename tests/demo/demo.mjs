@@ -67,7 +67,9 @@ const ENTER = "\uE007", ESC = "\uE00C";
 /** Esc closes a dialog window, possibly before WebDriver finishes the key action. */
 const closeSelf = () => js(`window.__TAURI_INTERNALS__.invoke("window_close_self"); return true;`).catch(() => true);
 const escClose = () => keys(ESC).catch((e) => { if (!/no such window/.test(e.message)) throw e; });
-const termText = () => js(`return [...document.querySelectorAll(".xterm-rows")].map(r => r.textContent).join("\\n")`);
+/** The text of the terminals (drawn by WebGL: read through the app's own hook, as the GUI tests do). */
+const termText = () =>
+  js(`return [...document.querySelectorAll(".term-host")].map(h => h.cernuxLines ? h.cernuxLines().join("\\n") : [...h.querySelectorAll(".xterm-rows")].map(r => r.textContent).join("\\n")).join("\\n")`);
 const handles = () => wd("GET", s("/window/handles"));
 const toMain = () => wd("POST", s("/window"), { handle: mainHandle });
 async function inWindow(title, fn) {
@@ -390,7 +392,7 @@ try {
     await clickCss('.side-actions button[aria-label="Settings"]');
     await inWindow("Settings", async () => {
       await settingsFrame();
-      await clickText(`${DLG} .settings-tabs button`, "Sources");
+      await clickText(`${DLG} .settings-tabs button`, "Lists");
       await sleep(600);
       await clickText(`${DLG} button`, "+ Zabbix");
       await sleep(600);
@@ -528,11 +530,178 @@ try {
     await sleep(800);
   });
 
+  // AI assistants (D43). The assistant is simulated: a small MCP client (below) on the real
+  // `cernux mcp` bridge, with the key Cernux gives it; its commands are scripted here.
+  const hostMenu = async (name, item) => {
+    const row = await waitFor(() => byText(".sidebar .host", name), name);
+    await point(row);
+    await js(`const r=arguments[0].getBoundingClientRect(); arguments[0].dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:r.x+20,clientY:r.y+10}));`, { [ELEM]: row });
+    await sleep(600);
+    await clickText(".context-menu button", item);
+  };
+  // The Edit host window's size for the video, wide enough for a row of AI settings (remembered
+  // by Cernux); not recorded.
+  await hostMenu("web02", "Edit");
+  await inWindow("Edit", async () => {
+    await dialogFrame(...scaled(760, 560));
+    await sleep(2500); // window positions are written every 2 s
+    await closeSelf();
+  });
+  await rest(80);
+  await sleep(800);
+  let aiKey = null;
+  await scene("ai-add", async () => {
+    await clickCss('.side-actions button[aria-label="Settings"]');
+    await inWindow("Settings", async () => {
+      await settingsFrame();
+      await clickText(`${DLG} .settings-tabs button`, "AI assistants");
+      await sleep(900);
+      // Claude Code is the first choice; its name in Cernux defaults to it.
+      await point(await waitFor(async () => (await find(`${DLG} select[aria-label="Which assistant"]`))[0], "which assistant"), 600);
+      await sleep(900);
+      await clickEl(await waitFor(async () => (await find(`${DLG} .ai-tab .row button`))[0], "Add"));
+      const snippet = await waitFor(() => byText(`${DLG} .ai-snippet`, "CERNUX_AI_KEY="), "its setup, with its key");
+      aiKey = /CERNUX_AI_KEY=([0-9a-f]{64})/.exec(await text(snippet))[1];
+      await waitFor(() => byText(`${DLG} .hint`, "Listening"), "listening");
+      await sleep(900);
+      await point(await byText(`${DLG} .hint`, "Listening"), 500);
+      await sleep(1200);
+      await point(snippet, 600);
+      await sleep(1000);
+      const copy = await waitFor(() => js(`return [...document.querySelectorAll(".ai-step button")].find((b) => b.textContent === "Copy") ?? null`), "Copy");
+      await clickEl(copy[ELEM]);
+      await sleep(1600);
+      shot("ai-settings");
+      await closeSelf();
+    });
+    await sleep(600);
+  });
+
+  const editHost = async (name, fn) => {
+    await hostMenu(name, "Edit");
+    await inWindow("Edit", async () => {
+      await sleep(900);
+      await fn();
+      await clickText(`${DLG} button`, "Save");
+    });
+    await sleep(700);
+  };
+  const aiSelect = (label) => waitFor(() => js(`return document.querySelector('select[aria-label="' + arguments[0] + '"]')`, label), label).then((e) => e[ELEM]);
+  await scene("ai-host", async () => {
+    // db01 (the database): hidden from the assistant.
+    await editHost("db01", async () => {
+      const sel = await aiSelect("What Claude Code may do");
+      await point(sel, 600);
+      await sleep(1200);
+      await setSelect(sel, "forbidden");
+      await sleep(1600);
+      shot("ai-host");
+      await sleep(400);
+    });
+  });
+
+  // The assistant connects (as Claude Code would once set up), and asks to run a command on web01.
+  const mcp = spawn(APP, ["mcp"], { env: { ...process.env, CERNUX_AI_KEY: aiKey }, stdio: ["pipe", "pipe", "inherit"] });
+  const pending = new Map();
+  let mcpBuf = "", mcpNext = 1;
+  mcp.stdout.on("data", (d) => {
+    mcpBuf += d;
+    for (let i; (i = mcpBuf.indexOf("\n")) >= 0; ) {
+      const line = mcpBuf.slice(0, i);
+      mcpBuf = mcpBuf.slice(i + 1);
+      if (!line.trim()) continue;
+      const m = JSON.parse(line);
+      pending.get(m.id)?.(m);
+      pending.delete(m.id);
+    }
+  });
+  const mcpRequest = (method, params) =>
+    new Promise((res, rej) => {
+      const id = mcpNext++;
+      const t = setTimeout(() => rej(new Error(`MCP: no answer to ${method}`)), 120000);
+      pending.set(id, (m) => (clearTimeout(t), res(m)));
+      mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  const aiCall = async (name, args = {}) => {
+    const r = await mcpRequest("tools/call", { name, arguments: args });
+    return (r.result?.content ?? []).map((c) => c.text).join("\n");
+  };
+  try {
+    await mcpRequest("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "", version: "" } });
+    mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    const web01 = await waitFor(() => byText(".tabs .tab", "deploy@web01"), "web01 tab");
+    const fullSid = await js("return arguments[0].dataset.sid", { [ELEM]: web01 });
+    const sid01 = fullSid.slice(0, 8);
+    /** My web01 tab (the assistant's own tab, next to it, has a similar title). */
+    const myTab = () => js(`return document.querySelector('.tabs .tab[data-sid="' + arguments[0] + '"]')`, fullSid).then((e) => e[ELEM]);
+    await clickEl(web01, { ms: 80 });
+    await rest(80);
+    await sleep(500);
+    let ran = null;
+    await scene("ai-ask", async () => {
+      await sleep(1200);
+      ran = aiCall("run_command", { session: sid01, command: "df -h /", reason: "Check the free disk space on web01" });
+      const bar = await waitFor(() => byText(".ai-bar", "asks to use"), "the question, the first time", 30000);
+      await sleep(1400);
+      await point(bar, 600);
+      await sleep(1600);
+      await clickText(".ai-bar button", "I approve each one", { ms: 500, after: 700 });
+      await clickText(".ai-bar button", "Read", { ms: 500, after: 900 });
+      shot("ai-consent");
+      await point(await byText(".ai-bar .small", "Saved for this host"), 500);
+      await sleep(1200);
+      await clickText(".ai-bar button", "Allow", { ms: 500 });
+      await waitFor(async () => !(await byText(".ai-bar", "asks to use")), "answered");
+      await sleep(900);
+    });
+    await scene("ai-run", async () => {
+      // Its own tab opened next to mine; the command waits for me there.
+      await point(await waitFor(() => byText(".tabs .tab", "Claude Code"), "its tab"), 600);
+      await sleep(1000);
+      await clickText(".ai-notice button", "Show it");
+      await waitFor(() => byText(".ai-bar.approval", "wants to run"), "the command, for approval");
+      await sleep(900);
+      await point((await find(".ai-bar.approval .ai-cmd"))[0], 600);
+      await sleep(1400);
+      await point(await byText(".ai-bar.approval .ai-reason", "Check the free disk space"), 500);
+      await sleep(1300);
+      shot("ai-approval");
+      await clickText(".ai-bar.approval button", "Run", { ms: 500 });
+      await ran;
+      await waitFor(async () => (await termText()).includes("Use%"), "its output");
+      await rest(500);
+      await sleep(2200);
+    });
+    await scene("ai-stop", async () => {
+      // Stop and Revoke sit on the tab, next to SFTP.
+      const tab = await myTab();
+      await clickEl(await js(`return arguments[0].querySelector(".tab-title") ?? arguments[0]`, { [ELEM]: tab }).then((e) => e[ELEM]), { ms: 500, after: 800 });
+      await point(await js(`return arguments[0].querySelector(".tab-ai")`, { [ELEM]: tab }).then((e) => e[ELEM]), 600);
+      await sleep(1300);
+      await point(await js(`return arguments[0].querySelector(".ai-stop")`, { [ELEM]: tab }).then((e) => e[ELEM]), 400);
+      await sleep(1000);
+      await clickEl(await js(`return arguments[0].querySelector(".ai-revoke")`, { [ELEM]: tab }).then((e) => e[ELEM]), { ms: 400, after: 900 });
+      await waitFor(async () => (await aiCall("list_sessions")).includes("not authorized yet"), "access taken back");
+      await rest(500);
+      await sleep(1800);
+    });
+  } finally {
+    mcp.stdin.end();
+  }
+  // Its terminal tab is closed again (not recorded).
+  await sleep(800);
+  const theirs = await byText(".tabs .tab", "Claude Code");
+  if (theirs) {
+    const close = await js(`return arguments[0].querySelector('button[title^="Disconnect and close"], button[title^="Close"]')`, { [ELEM]: theirs });
+    if (close) await clickEl(close[ELEM], { ms: 80 });
+  }
+  await sleep(800);
+
   await scene("sources", async () => {
     await clickCss('.side-actions button[aria-label="Settings"]');
     await inWindow("Settings", async () => {
       await settingsFrame();
-      await clickText(`${DLG} .settings-tabs button`, "Sources");
+      await clickText(`${DLG} .settings-tabs button`, "Lists");
       await sleep(700);
       await clickText(`${DLG} button`, "+ Proxmox VE");
       await sleep(600);
@@ -582,7 +751,7 @@ try {
       await clickEl(ta);
       await setTextarea(ta, INVENTORY);
       await sleep(900);
-      const ctx = await inputByLabel("Context / environment");
+      const ctx = await inputByLabel("Context");
       await point(ctx);
       await setSelect(ctx, "__new");
       await sleep(400);
@@ -625,14 +794,15 @@ try {
     await inWindow("Settings", async () => {
       await settingsFrame();
       await clickText(`${DLG} .settings-tabs button`, "General");
-      const al = await inputByLabel("Auto-lock after inactivity");
+      const al = await inputByLabel("Auto-lock (idle minutes)");
       await clickEl(al);
       await setInput(al, "");
       await typeSlow(al, "5");
+      await sleep(600);
+      await keys(ENTER);
       await sleep(900);
       shot("autolock");
-      await clickText(`${DLG} button`, "Save");
-      await sleep(1200);
+      await sleep(900);
       await closeSelf();
     });
     await sleep(700);

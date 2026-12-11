@@ -140,6 +140,9 @@ openbox >/tmp/openbox.log 2>&1 &
 sleep 1
 printf '%s\n' "$DBPW" | QT_SCALE_FACTOR=2 keepassxc --pw-stdin "$DB" >/tmp/keepassxc.log 2>&1 &
 sleep 3
+# The app where a user would have it (its path shows in Settings › AI assistants › Set up…).
+install -D -m 755 /work/src-tauri/target/release/cernux "$HOME/.local/bin/cernux"
+export DEMO_APP="$HOME/.local/bin/cernux"
 /work/.cache/cargo/bin/tauri-driver --port 4444 >/tmp/driver.log 2>&1 &
 sleep 2
 node /work/tests/demo/demo.mjs || { echo "--- driver log"; tail -20 /tmp/driver.log; echo "--- keepassxc log"; tail -20 /tmp/keepassxc.log; exit 1; }

@@ -5,14 +5,17 @@
 #   final/clips/<name>.jpg  poster image of each clip (its last moment, without the caption)
 #   final/clips/hero.mp4    the website's first video: Zabbix, two password managers, five tabs,
 #                           separate windows (the first four clips, with cross-fades)
+#   final/clips/ai.mp4      AI assistants: register one, its permissions per server, the question
+#                           the first time, an approved command, Revoke (the ai-* clips)
 #   final/cernux-tour.mp4   all the clips in a row, with cross-fades
 #   final/cernux-demo.gif   the "two password managers" clip as a short loop (README)
 set -euo pipefail
 IN=/out/clips OUT=/out/final TMP=/tmp/video
 mkdir -p "$OUT/clips" "$TMP"
 FONT=/usr/share/fonts/opentype/inter/Inter-SemiBold.otf
-NAMES=(zabbix pick tabs windows root sftp sources import themes lock)
+NAMES=(zabbix pick tabs windows root sftp ai-add ai-host ai-ask ai-run ai-stop sources import themes lock)
 HERO=(zabbix pick tabs windows)
+AI=(ai-add ai-host ai-ask ai-run ai-stop)
 declare -A CAP=(
   [zabbix]="Add Zabbix: your hosts appear, with their names"
   [pick]="Two password managers know this server: pick one, it is remembered"
@@ -21,6 +24,11 @@ declare -A CAP=(
   [import]="Paste or drop any inventory or log: the IPs become your host list"
   [root]="Root in one step: sudo -i with the same credential"
   [sftp]="SFTP on the same connection, without logging in again"
+  [ai-add]="Register your AI assistant: it gets its own key"
+  [ai-host]="Per server: ask me, allowed, or hidden from it"
+  [ai-ask]="Not decided yet? The first time, Cernux asks you"
+  [ai-run]="Each command waits for your OK, in a tab of its own"
+  [ai-stop]="Stop it or take the access back at any moment"
   [sources]="Proxmox VE or Zabbix: your list keeps itself up to date"
   [themes]="12 themes, and the logo follows them"
   [lock]="Locks itself after the minutes you choose"
@@ -60,6 +68,9 @@ join() {
 # The website's first video: the four parts of the story; its poster, the five separate windows.
 echo "hero: $(join "$OUT/clips/hero.mp4" 26 "$OUT/clips" "${HERO[@]}")s"
 ffmpeg -loglevel error -y -i /out/shots/windows.png -vf "scale=1280:800:flags=lanczos" -q:v 4 "$OUT/clips/hero.jpg"
+# AI assistants in one video; its poster, a command waiting for approval.
+echo "ai: $(join "$OUT/clips/ai.mp4" 26 "$OUT/clips" "${AI[@]}")s"
+ffmpeg -loglevel error -y -i /out/shots/ai-approval.png -vf "scale=1280:800:flags=lanczos" -q:v 4 "$OUT/clips/ai.jpg"
 # The whole tour.
 total=$(join "$OUT/cernux-tour.mp4" 24 "$TMP" "${NAMES[@]}")
 # README loop: two password managers, 960 px wide, 12 fps, optimised palette.
