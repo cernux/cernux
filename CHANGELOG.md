@@ -3,7 +3,8 @@
 ## Unreleased
 
 **Also**
-* Tauri 2.13 (with the GTK 0.19 and WebKitGTK bindings it now uses), Vite 8.4, sha2 0.11.3.
+* Tauri 2.13 (with the GTK 0.19 and WebKitGTK bindings it now uses), Vite 8.4, sha2 0.11.3,
+  rustls 0.23.47.
 
 ## 0.3.3 — 2026-12-10
 
