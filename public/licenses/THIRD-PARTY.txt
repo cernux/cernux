@@ -1159,7 +1159,7 @@ rustc_version 0.4.1 | MIT OR Apache-2.0
 rustix 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | only on Linux, macOS
     https://github.com/bytecodealliance/rustix
     COPYRIGHT [T222], LICENSE-APACHE [T1], LICENSE-Apache-2.0_WITH_LLVM-exception [T223], LICENSE-MIT [T5]
-rustls 0.23.47 | Apache-2.0 OR ISC OR MIT
+rustls 0.23.48 | Apache-2.0 OR ISC OR MIT
     https://github.com/rustls/rustls
     LICENSE-APACHE [T1], LICENSE-ISC [T29], LICENSE-MIT [T30]
 rustls-native-certs 0.8.5 | Apache-2.0 OR ISC OR MIT | only on Linux
