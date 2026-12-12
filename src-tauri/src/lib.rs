@@ -131,6 +131,10 @@ pub fn run() {
             st.legacy_imported.store(imported, Ordering::SeqCst);
             // Crash recovery: remove CLI runtime data left by a previous run.
             providers::bitwarden::cleanup_runtime(&st.runtime_dir());
+            // Copies of server files opened last time (D45).
+            if let Ok(root) = sftp::open_root(app.handle()) {
+                sftp::cleanup_opened(&root);
+            }
             let _ = st.app.set(app.handle().clone());
             st.spawn_auto_lock();
             sources::spawn_watcher(st.clone());
@@ -301,6 +305,8 @@ pub fn run() {
             commands::sftp_remove,
             commands::sftp_upload,
             commands::sftp_download,
+            commands::sftp_open_local,
+            commands::sftp_open_remote,
             update::update_status,
             update::update_check,
             update::update_install,
@@ -333,6 +339,11 @@ pub fn run() {
                     })
                     .await;
                 });
+                // Copies of opened server files (D45): after the lock, which stops SFTP (an "Open"
+                // finishing during the exit cannot leave one behind).
+                if let Ok(root) = sftp::open_root(app) {
+                    sftp::cleanup_opened(&root);
+                }
             }
         });
 }

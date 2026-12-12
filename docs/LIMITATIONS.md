@@ -64,7 +64,8 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
 * Ctrl+Shift+P types a password into the prompt shown on the last terminal line. Cernux shows you
   which prompt it detected: check it (for example a nested `ssh` asking for another server's
   password).
-* Files downloaded with SFTP do not get Windows' "downloaded from the Internet" mark.
+* Files downloaded with SFTP do not get Windows' "downloaded from the Internet" mark (copies of
+  server files opened with a double-click do).
 * Updating a .deb or .rpm installation from inside Cernux needs `pkexec` (polkit, present on the
   usual desktops). Without it, install the new version with your package manager.
 
@@ -92,7 +93,8 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   programs are approximate. A command's answer waits up to about 45 seconds (longer ones keep running).
 * SFTP is deliberately simple: no resuming interrupted transfers, no permission editing, at
   most two transfers at once per window (the others wait in a queue), no server-to-server copy. Remote symbolic links are not
-  followed (they are skipped and listed).
+  followed (they are skipped and listed). Opening a server file opens a read-only copy: changes
+  are not sent back to the server (download the file, edit it, upload it again).
 
 ## Everything else
 

@@ -931,14 +931,27 @@ try {
       const rightClick = (el) => js(`const e=arguments[0], r=e.getBoundingClientRect(); e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + Math.min(10, r.height / 2) }))`, el);
       await rightClick({ [ELEM]: await row("remote", "renamed.txt") });
       const menuItems = () => js(`return [...document.querySelectorAll(".context-menu button")].map(b => b.textContent.replace(/\\s+\\(.*$/, "").trim())`);
-      await waitFor(async () => { const m = await menuItems(); return m.includes("Rename") && m.includes("Delete") && m.includes("New folder"); }, "item menu");
+      await waitFor(async () => { const m = await menuItems(); return m.includes("Rename") && m.includes("Delete") && m.includes("New folder") && m.includes("Open") && m.includes("Copy path"); }, "item menu");
       await keys(ESC);
       await waitFor(async () => (await find(".context-menu")).length === 0, "menu closed");
       await js(`const l=document.querySelector('.sftp-pane[data-side="remote"] .sftp-list'), r=l.getBoundingClientRect(); l.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 30, clientY: r.bottom - 20 }))`);
-      await waitFor(async () => { const m = await menuItems(); return m.includes("New folder") && !m.includes("Rename"); }, "empty-area menu");
+      await waitFor(async () => { const m = await menuItems(); return m.includes("New folder") && m.includes("Copy folder path") && !m.includes("Rename"); }, "empty-area menu");
       await clickText(".context-menu button", "New folder");
       await type(await waitFor(async () => (await find(".modal input"))[0], "folder name"), "e2e-new" + ENTER);
       await waitFor(async () => (await remoteNames()).includes("e2e-new"), "folder created on the server");
+      // Double-click a server file (D45): a read-only copy is made (a transfer row "Open …"), then
+      // handed to xdg-open (missing or without an application in the test image: that error).
+      await js(`arguments[0].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`, { [ELEM]: await row("remote", "renamed.txt") });
+      const opened = await waitFor(
+        () => js(`const t=[...document.querySelectorAll(".sftp-transfer")].find(x => x.querySelector(".sftp-transfer-label")?.textContent === "Open renamed.txt"); return t && t.dataset.state !== "running" ? { state: t.dataset.state, text: t.textContent } : null`),
+        "file opened",
+      );
+      assert.ok(opened.state === "done" || (opened.state === "failed" && /xdg-open/.test(opened.text)), JSON.stringify(opened));
+      // Double-click on a folder still shows it.
+      await js(`arguments[0].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`, { [ELEM]: await row("remote", "e2e-new") });
+      await waitFor(async () => (await js(`return document.querySelector('.sftp-pane[data-side="remote"] .sftp-path').value`)).endsWith("/e2e-new"), "folder shown");
+      await keys("\uE003"); // Backspace: back to the parent folder
+      await waitFor(async () => (await remoteNames()).includes("e2e-new"), "parent folder again");
       // Narrow window: no horizontal scroll, the sides stacked.
       await wd("POST", s("/window/rect"), { width: 660, height: 620 }).catch(() => {});
       await waitFor(async () => {

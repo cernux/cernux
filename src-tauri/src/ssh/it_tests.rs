@@ -375,6 +375,10 @@ async fn ssh_it_sudo_shell_only_nopasswd() {
         assert!(sudo.contains(&"elevated".to_string()), "{method:?}: {sudo:?}");
         assert!(!sudo.contains(&"password_sent".to_string()), "no password may be sent: {sudo:?}");
         let sid = session_id(&evs);
+        // The root shell's prompt is shown (owner's report: it was cut away with the exchange
+        // when sudo did not ask for a password).
+        let shown = h.app.sessions.get(&sid).unwrap().last_line().unwrap_or_default();
+        assert!(shown.ends_with('#'), "{method:?}: root prompt shown: {shown:?}");
         let out = run_cmd(&h, &sid, "echo UID=$(id -u)\n", "UID=0").await;
         assert!(out.contains("UID=0"), "{out}");
         assert!(!out.contains("SSHC") && !out.contains("5379"), "exchange hidden: {out}");
@@ -918,6 +922,38 @@ async fn ssh_it_sftp() {
     .unwrap();
     assert_eq!(std::fs::read(dst.path().join("a.txt")).unwrap(), b"hello sftp");
     assert_eq!(std::fs::read(dst.path().join("sub/b.bin")).unwrap(), big);
+
+    // "Open" (D45): a read-only copy in its own private folder; a folder is shown instead; a
+    // cancelled copy leaves nothing behind.
+    let opened = tempfile::tempdir().unwrap();
+    let root = opened.path().join("opened");
+    let a_txt = crate::sftp::remote_join(&remote_dir, "a.txt");
+    let crate::sftp::OpenTarget::File { size } = crate::sftp::open_target(&c2, &a_txt).await.unwrap() else { panic!("a.txt is a file") };
+    assert_eq!(size, 10);
+    assert!(matches!(crate::sftp::open_target(&c2, &crate::sftp::remote_join(&remote_dir, "sub")).await.unwrap(), crate::sftp::OpenTarget::Folder));
+    let (ch, mut rx) = json_channel::<crate::sftp::TransferEvent>();
+    let copy = crate::sftp::fetch_copy(&c2, &a_txt, size, u64::MAX, &root, &ch, &go).await.unwrap().expect("copied");
+    assert_eq!(std::fs::read(&copy).unwrap(), b"hello sftp");
+    assert!(std::fs::metadata(&copy).unwrap().permissions().readonly(), "read-only copy");
+    assert_eq!(copy.parent().and_then(|d| d.parent()), Some(root.as_path()), "its own folder");
+    let mut last = serde_json::Value::Null;
+    while let Ok(v) = rx.try_recv() {
+        last = v;
+    }
+    assert_eq!((last["type"].as_str(), last["files"].as_u64()), (Some("finished"), Some(1)), "{last:?}");
+    let stop_now = std::sync::atomic::AtomicBool::new(true);
+    let (ch, _rx) = json_channel::<crate::sftp::TransferEvent>();
+    let b_bin = crate::sftp::remote_join(&remote_dir, "sub/b.bin");
+    assert!(crate::sftp::fetch_copy(&c2, &b_bin, big.len() as u64, u64::MAX, &root, &ch, &stop_now).await.unwrap().is_none());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "only the first copy");
+    // Never more than the limit (a file that grew past what the user agreed to is cut there).
+    let (ch, _rx) = json_channel::<crate::sftp::TransferEvent>();
+    let cut = crate::sftp::fetch_copy(&c2, &b_bin, 1000, 1000, &root, &ch, &go).await.unwrap().expect("copied");
+    assert_eq!(std::fs::read(&cut).unwrap(), big[..1000].to_vec());
+    crate::sftp::discard_copy(&cut);
+    assert!(!cut.parent().unwrap().exists(), "discarded with its folder");
+    crate::sftp::cleanup_opened(&root);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
 
     // Rename + recursive delete.
     let a = crate::sftp::remote_join(&remote_dir, "a.txt");

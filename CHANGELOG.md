@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+**New**
+* SFTP: double-click a file (or press Enter, or right-click › Open) to open it with its usual
+  application. A server file is first copied to this computer as a read-only file in a private
+  folder (changes are not sent back to the server) and deleted when Cernux closes; files that run
+  programs (.exe, .bat, .ps1, .sh, .desktop…) ask first (DECISIONS D45).
+* SFTP: right-click › Copy path (Ctrl+Shift+C) copies the full path of the selected items, or of
+  the folder shown.
+
+**Fixed**
+* Become root: when sudo asked for no password (a NOPASSWD rule, or sudo still remembering the
+  password), the root shell's prompt was hidden together with the exchange, so the terminal showed
+  an empty line until a key was pressed (since 0.2.4).
+
 **Also**
 * Tauri 2.13 (with the GTK 0.19 and WebKitGTK bindings it now uses), Vite 8.4, sha2 0.11.3,
   rustls 0.23.48.

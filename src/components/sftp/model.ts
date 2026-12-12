@@ -50,7 +50,8 @@ export type Nav = "push" | "back" | "fwd";
 
 export interface Transfer {
   id: string;
-  kind: "upload" | "download";
+  /** "open": a server file copied to be opened (D45); it never waits in the queue. */
+  kind: "upload" | "download" | "open";
   label: string;
   /** Side and folder that receive the files (refreshed when the transfer ends). */
   destSide: Side;

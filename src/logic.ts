@@ -377,3 +377,33 @@ export function nameFilter(text: string): NameFilter {
   const f = t.toLowerCase();
   return { match: (n) => n.toLowerCase().includes(f), error: null };
 }
+
+/** File types whose default application runs a program, installs software or changes system
+ * settings (Windows, macOS, Linux desktops, script interpreters). */
+const RUNS_PROGRAMS = new Set(
+  (
+    "exe com scr pif cpl dll ocx sys msi msp mst msix msixbundle appx appxbundle appinstaller application appref-ms " +
+    "bat cmd ps1 psm1 psd1 ps1xml psc1 vb vbs vbe js jse wsf wsh wsc ws hta sct shb shs lnk url scf inf reg chm hlp " +
+    "msc mof gadget diagcab library-ms settingcontent-ms search-ms xbap xll website iso img vhd vhdx " +
+    "jar jnlp py pyw pyz pyzw pyc pl rb " +
+    "sh bash zsh ksh csh fish run bin appimage desktop deb rpm snap flatpakref flatpakrepo " +
+    "command tool app pkg mpkg dmg terminal workflow action"
+  ).split(" "),
+);
+
+/**
+ * SFTP "Open" (D45): the name's type runs a program (or installs one, or changes settings) when
+ * opened with its default application, so the window asks first. The extension is what Windows
+ * would see (trailing dots and spaces dropped, case ignored).
+ */
+export function opensAsProgram(name: string): boolean {
+  const n = name.replace(/[. ]+$/, "").toLowerCase();
+  const dot = n.lastIndexOf(".");
+  return dot >= 0 && RUNS_PROGRAMS.has(n.slice(dot + 1));
+}
+
+/** Control characters (C0, DEL, C1) or bidirectional-text controls, which can hide or reorder
+ * text: SFTP "Copy path" refuses names with them. */
+export function hasControlChars(text: string): boolean {
+  return /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(text);
+}

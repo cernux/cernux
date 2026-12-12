@@ -7,7 +7,9 @@ import {
   decodeOsc52,
   INPUT_CHUNK_BYTES,
   isTerminalReport,
+  hasControlChars,
   nameFilter,
+  opensAsProgram,
   PASTE_END,
   PASTE_START,
   sanitizePaste,
@@ -307,3 +309,23 @@ describe("parseQuickTarget (quick connect from the search)", () => {
   });
 });
 
+
+describe("opensAsProgram", () => {
+  it("asks for types that run programs", () => {
+    for (const n of ["setup.exe", "Run.BAT", "x.ps1", "a.lnk", "evil.txt.exe", "tool.exe. ", "s.sh", "app.desktop", "pkg.deb", "y.py", "z.jar", "d.iso", "go.command", ".hidden.vbs"])
+      expect(opensAsProgram(n), n).toBe(true);
+  });
+  it("not for documents, logs, configuration or names without an extension", () => {
+    for (const n of ["notes.txt", "app.log", "nginx.conf", "photo.JPG", "report.pdf", "Makefile", "exe", "bashrc", ".bashrc", "data.json", "exe.txt"])
+      expect(opensAsProgram(n), n).toBe(false);
+  });
+});
+
+describe("hasControlChars", () => {
+  it("finds line breaks, escapes and bidi controls", () => {
+    for (const t of ["a\nb", "a\rb", "x\u001b[201~", "tab\there", "\u0085", "evil\u202Etxt.exe", "\u2066x"]) expect(hasControlChars(t), JSON.stringify(t)).toBe(true);
+  });
+  it("accepts ordinary paths", () => {
+    for (const t of ["/home/u/notes.txt", "C:\\Users\\u\\a b.txt", "résumé (1).pdf", "日本語.log"]) expect(hasControlChars(t), t).toBe(false);
+  });
+});

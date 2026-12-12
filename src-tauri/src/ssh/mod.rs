@@ -325,14 +325,22 @@ fn last_line_has(out: &[u8], marker: &[u8]) -> bool {
 
 /// The output shown when a hidden "Become root" exchange succeeded: everything before the line
 /// where our command was echoed (late login messages stay), then `prefix`, then what follows
-/// the line of the last `tag` (sudo's prompt, or the echo when sudo did not ask).
+/// the last `tag`: the rest of its line when it is sudo's prompt (or the echo, without the start
+/// marker), or the rest of the output when it is the start marker's.
 fn cut_exchange(held: &[u8], tag: &[u8], prefix: &[u8]) -> Vec<u8> {
     let first = held.windows(tag.len()).position(|w| w == tag);
     let last = held.windows(tag.len()).rposition(|w| w == tag);
     let (Some(first), Some(last)) = (first, last) else { return held.to_vec() };
     let line_start = held[..first].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     let after = last + tag.len();
-    let line_end = held[after..].iter().position(|&b| b == b'\n').map_or(held.len(), |i| after + i + 1);
+    // sudo did not ask (NOPASSWD, cached credentials): the last tag is the start marker's, printed
+    // without a line break right before sudo ran, and the root shell's prompt follows it on the
+    // same line (cutting to the end of that line left the terminal without a prompt).
+    let line_end = if held[after..].starts_with(sudo::START_MARKER_END) {
+        after + sudo::START_MARKER_END.len()
+    } else {
+        held[after..].iter().position(|&b| b == b'\n').map_or(held.len(), |i| after + i + 1)
+    };
     let mut v = held[..line_start].to_vec();
     v.extend_from_slice(prefix);
     v.extend_from_slice(&held[line_end..]);
@@ -1228,6 +1236,25 @@ mod tests {
         assert_eq!(shown, b"*** System restart required ***\r\n\r\x1b[2Kroot@h:~# ".to_vec());
         // Nothing to cut without the tag.
         assert_eq!(cut_exchange(b"plain", b"ab", b"x"), b"plain".to_vec());
+    }
+
+    #[test]
+    fn root_prompt_stays_when_sudo_did_not_ask() {
+        // NOPASSWD (owner's report, 0.3.3): no sudo prompt, so the last tag is the start marker's,
+        // and the root shell's prompt follows it on the same line.
+        let plan = sudo::plan(crate::model::SudoMethod::SudoS);
+        let echo = format!("{}\n", plan.command);
+        let mut held = echo.into_bytes();
+        held.extend_from_slice(&plan.start_marker);
+        held.extend_from_slice(b"\x1b[?2004hroot@h:/home/u# ");
+        let shown = cut_exchange(&held, plan.tag.as_bytes(), b"\r\x1b[2K");
+        assert_eq!(shown, b"\r\x1b[2K\x1b[?2004hroot@h:/home/u# ".to_vec());
+        // Output of the root shell before its prompt (sudo -i: a login shell) stays too.
+        let mut held = format!("{}\n", plan.command).into_bytes();
+        held.extend_from_slice(&plan.start_marker);
+        held.extend_from_slice(b"mesg: ttyname failed\r\nroot@h:~# ");
+        let shown = cut_exchange(&held, plan.tag.as_bytes(), b"\r\x1b[2K");
+        assert_eq!(shown, b"\r\x1b[2Kmesg: ttyname failed\r\nroot@h:~# ".to_vec());
     }
 
     #[test]

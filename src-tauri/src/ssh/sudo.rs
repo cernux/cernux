@@ -56,6 +56,9 @@ pub fn label(method: SudoMethod) -> &'static str {
     }
 }
 
+/// How the start marker ends after the tag (`ESC ] 5379 ; <tag>-s BEL`).
+pub const START_MARKER_END: &[u8] = b"-s\x07";
+
 pub fn plan(method: SudoMethod) -> SudoPlan {
     let tag = hex::encode(crate::vault::rand_bytes::<8>());
     let p = format!("-p '%p password (SSHC%%{tag}%%): '");
@@ -69,7 +72,7 @@ pub fn plan(method: SudoMethod) -> SudoPlan {
         // Leading space: keeps it out of shell history where HISTCONTROL=ignorespace.
         command: format!(" printf '\\033]5379;%s\\007' {tag}-s; {elevate}; printf '\\033]5379;%s\\007' {tag}\r"),
         prompt_marker: (method != SudoMethod::Su).then(|| format!("SSHC%{tag}%").into_bytes()),
-        start_marker: format!("\x1b]5379;{tag}-s\x07").into_bytes(),
+        start_marker: [format!("\x1b]5379;{tag}").as_bytes(), START_MARKER_END].concat(),
         end_marker: format!("\x1b]5379;{tag}\x07").into_bytes(),
         tag,
     }

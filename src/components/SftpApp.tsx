@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
-import { nameFilter } from "../logic";
+import { hasControlChars, nameFilter, opensAsProgram } from "../logic";
 import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import type { SftpEntry, SftpWindowInfo, TransferEvent } from "../types";
 import { IconBack, IconForward, IconHistory, IconHome, IconRefresh, IconUp } from "./icons";
-import { Side, Cols, DEFAULT_COLS, COL_MIN, loadCols, saveCols, Pane, emptyPane, Nav, Transfer, localJoin, remoteJoin, baseName } from "./sftp/model";
+import { Side, Cols, DEFAULT_COLS, COL_MIN, loadCols, saveCols, Pane, emptyPane, Nav, Transfer, localJoin, remoteJoin, baseName, formatSize } from "./sftp/model";
 import { filterEntries, RowHandlers, FileList, TransferRow, PathInput, NameDialog } from "./sftp/parts";
 
 /** Transfers running at the same time; the others wait in the list. */
@@ -25,12 +26,17 @@ const newTransferId = () => `t-${Date.now().toString(36)}-${Math.random().toStri
  * typing letters while a side is selected starts filtering it (Esc clears). Column widths
  * (drag the separators in the header, double-click resets) are remembered on this computer.
  * Keyboard: ↑/↓ (Shift extends the selection), Home/End/PgUp/PgDn, ←/→ or Tab change side,
- * Enter opens a folder, Backspace goes up, Shift+→ / Shift+← copy the selection to the other side,
- * Ctrl+A selects all, Ctrl+↓/↑ (hold Ctrl, release to open) shows the recent folders.
+ * Enter opens (as a double-click), Backspace goes up, Shift+→ / Shift+← copy the selection to the
+ * other side, Ctrl+A selects all, Ctrl+Shift+C copies the full paths of the selection (or of the
+ * folder shown), Ctrl+↓/↑ (hold Ctrl, release to open) shows the recent folders.
+ * Opening a file (double-click, Enter or "Open", D45) hands it to this computer's default
+ * application for its type; a server file is first copied (shown with the transfers, cancellable)
+ * as a read-only file into a private folder, so changes never go back to the server. Types that
+ * run programs (.exe, .bat, .ps1, .sh, .desktop…) ask first.
  * Back / forward: the mouse's side buttons (on the side under the pointer) or ◀ ▶ at the top of
  * each side go through the folders visited on that side in this window.
- * Right click (on an item or the empty area): open, copy to the other side, rename, delete, new
- * folder, refresh.
+ * Right click (on an item or the empty area): open, copy to the other side, copy the path, rename,
+ * delete, new folder, refresh.
  * F2 or Ctrl+R renames the selected item in place (the whole name is selected, extension
  * included; Enter or leaving the field saves, Esc cancels).
  * Delete removes the selection after asking: on the server (no recycle bin there), or on this
@@ -256,7 +262,8 @@ export default function SftpApp() {
       { ...t, id: newTransferId(), state: "queued", file: "", done: 0, total: 0, files: 0, skipped: [], error: null },
     ]);
   useEffect(() => {
-    const running = transfers.filter((t) => t.state === "running").length;
+    // Files being opened do not hold the queue up (they never wait in it either).
+    const running = transfers.filter((t) => t.state === "running" && t.kind !== "open").length;
     const next = transfers.filter((t) => t.state === "queued").slice(0, Math.max(0, MAX_PARALLEL - running));
     if (!next.length) return;
     setTransfers((ts) => ts.map((t) => (next.some((n) => n.id === t.id) ? { ...t, state: "running" } : t)));
@@ -453,6 +460,76 @@ export default function SftpApp() {
     else loadRemote(target, sftpId, dir);
   };
   const up = (side: Side) => (side === "local" ? loadLocal(localJoin(local.path, "..")) : loadRemote(remoteJoin(remote.path, "..")));
+
+  /** Open a file with this computer's default application (D45): a server file is copied first, as
+   * a read-only file in a private folder (a transfer row shows it; × cancels). */
+  const openFile = async (side: Side, en: SftpEntry) => {
+    const name = en.name;
+    if (
+      opensAsProgram(name) &&
+      !(await ask(
+        `“${name}” is a type of file that runs a program, installs software or changes settings when it is opened${side === "remote" ? " (a copy from the server, on this computer)" : ""}.\n\nOpen it only if you trust it.`,
+        { title: "Open a program?", ok: "Open", danger: true },
+      ))
+    )
+      return;
+    const dir = pane(side).path;
+    if (side === "local") {
+      try {
+        await api.sftpOpenLocal(dir, name);
+      } catch (e) {
+        setHint(errorMessage(e));
+      }
+      return;
+    }
+    openRemote(dir, name, 0);
+  };
+  /** Copy a server file and open it. The server checks its size (a link's target included): a big
+   * file is copied only once the user agreed to that size (`allowUpTo`). */
+  const openRemote = async (dir: string, name: string, allowUpTo: number) => {
+    const id = newTransferId();
+    // Started at once (never queued): `run` is not used.
+    setTransfers((ts) => [
+      ...ts,
+      { id, kind: "open", label: `Open ${name}`, destSide: "local", destDir: "", run: async () => {}, state: "running", file: "", done: 0, total: 0, files: 0, skipped: [], error: null },
+    ]);
+    try {
+      const r = await api.sftpOpenRemote(sftpId, dir, name, allowUpTo, id, onEvent(id));
+      if (r.type === "folder" || r.type === "too_big") setTransfers((ts) => ts.filter((t) => t.id !== id));
+      if (r.type === "folder") loadRemote(remoteJoin(dir, name));
+      else if (r.type === "too_big") {
+        if (await ask(`“${name}” is ${formatSize(r.size)}: to open it, the whole file is first copied to this computer.`, { ok: "Copy and open" }))
+          openRemote(dir, name, r.size);
+      } else if (r.type === "opened") setHint(`Opened a read-only copy of ${name}: changes are not sent to the server.`);
+    } catch (e) {
+      update(id, { state: "failed", error: errorMessage(e) });
+    }
+  };
+  /** Double-click, Enter, "Open": a folder is shown, a file opened. */
+  const openItem = (side: Side, name: string) => {
+    const en = pane(side).entries.find((x) => x.name === name);
+    if (!en) return;
+    if (en.is_dir) open(side, name);
+    else openFile(side, en);
+  };
+  /** Copy the full paths of the selected items (as listed), or the folder shown, to the clipboard. */
+  const copyPaths = async (side: Side) => {
+    const p = pane(side);
+    const join = side === "local" ? localJoin : remoteJoin;
+    const names = shown(side).filter((x) => p.sel.includes(x.name)).map((x) => x.name);
+    const paths = names.length ? names.map((n) => join(p.path, n)) : [p.path];
+    // A name with control characters (a line break, ESC…) could hide a command in what is pasted.
+    const odd = paths.find(hasControlChars);
+    if (odd !== undefined) return setHint(`“${odd.replace(/\p{C}+/gu, " ")}” has control characters in its name: not copied.`);
+    const text = paths.join("\n");
+    if (!text) return;
+    try {
+      await writeText(text);
+      setHint(names.length > 1 ? `${names.length} paths copied.` : `Copied: ${text}`);
+    } catch (e) {
+      setHint(`Could not copy: ${errorMessage(e)}`);
+    }
+  };
   const refresh = (side: Side) => (side === "local" ? loadLocal(local.path) : loadRemote(remote.path));
 
   /** A file selected in a folder makes it a recent folder (worked in). */
@@ -575,7 +652,7 @@ export default function SftpApp() {
     click: (side: Side, name: string, e: React.MouseEvent) => {
       if (!dragged.current && !e.ctrlKey && !e.metaKey && !e.shiftKey) setPane(side)((p) => ({ ...p, sel: [name], cursor: name, anchor: name }));
     },
-    open: (side: Side, name: string) => open(side, name),
+    open: (side: Side, name: string) => openItem(side, name),
     rename: (side: Side, from: string, to: string | null) => finishRename(side, from, to),
   };
   const rowImplRef = useRef(rowImpl);
@@ -652,6 +729,10 @@ export default function SftpApp() {
         e.preventDefault();
         return startRename(focus);
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        return copyPaths(focus);
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "a") {
         e.preventDefault();
         const names = shown(focus).map((x) => x.name);
@@ -712,8 +793,8 @@ export default function SftpApp() {
           break;
         case "Enter": {
           const en = list[idx];
-          if (!en?.is_dir) return;
-          open(focus, en.name);
+          if (!en) return;
+          openItem(focus, en.name);
           break;
         }
         case "F5":
@@ -1022,10 +1103,11 @@ export default function SftpApp() {
           };
           return (
             <div className="context-menu" ref={menuRef} style={{ left: menu.x, top: menu.y }} role="menu">
-              {entry?.is_dir && sel.length === 1 && <button onClick={run(() => open(side, entry.name))}>Open</button>}
+              {entry && sel.length === 1 && <button onClick={run(() => openItem(side, entry.name))}>Open  (Enter)</button>}
               {sel.length > 0 && (
                 <button onClick={run(() => copyToOther(side))}>{side === "local" ? "Copy to the server  (Shift+→)" : "Copy to this computer  (Shift+←)"}</button>
               )}
+              {sel.length > 0 && <button onClick={run(() => copyPaths(side))}>{sel.length === 1 ? "Copy path" : "Copy paths"}  (Ctrl+Shift+C)</button>}
               {sel.length > 0 && <hr />}
               {sel.length === 1 && <button onClick={run(() => startRename(side))}>Rename  (F2)</button>}
               {sel.length > 0 &&
@@ -1044,6 +1126,7 @@ export default function SftpApp() {
                   </>
                 ))}
               {sel.length > 0 && <hr />}
+              {sel.length === 0 && <button onClick={run(() => copyPaths(side))}>Copy folder path  (Ctrl+Shift+C)</button>}
               <button onClick={run(() => mkdir(side))}>New folder</button>
               <button onClick={run(() => refresh(side))}>Refresh  (F5)</button>
             </div>

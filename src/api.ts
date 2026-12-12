@@ -325,4 +325,21 @@ export const api = {
     ch.onmessage = onEvent;
     return invoke<void>("sftp_download", { sftpId, remoteDir, names, localDir, overwrite, transferId, onEvent: ch });
   },
+  /** Open a file of this computer with its default application (D45). */
+  sftpOpenLocal: (dir: string, name: string) => invoke<void>("sftp_open_local", { dir, name }),
+  /** Open a server file: a read-only copy on this computer, opened with its default application
+   * (progress like a download). "folder": it is a folder (a link to one), show it instead;
+   * "too_big": nothing copied, ask the user and call again with `allowUpTo` = that size. */
+  sftpOpenRemote: (sftpId: string, dir: string, name: string, allowUpTo: number, transferId: string, onEvent: (e: TransferEvent) => void) => {
+    const ch = new Channel<TransferEvent>();
+    ch.onmessage = onEvent;
+    return invoke<{ type: "opened" | "cancelled" | "folder" } | { type: "too_big"; size: number }>("sftp_open_remote", {
+      sftpId,
+      dir,
+      name,
+      allowUpTo,
+      transferId,
+      onEvent: ch,
+    });
+  },
 };

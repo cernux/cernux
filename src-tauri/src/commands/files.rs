@@ -278,6 +278,87 @@ pub async fn sftp_download(
     r
 }
 
+/// Open a file of this computer with its default application (only SFTP windows: double-click,
+/// Enter or "Open"; the window asks first for types that run programs).
+#[tauri::command]
+pub async fn sftp_open_local(w: WebviewWindow, st: S<'_>, dir: String, name: String) -> AppResult<()> {
+    st.require_unlocked()?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
+        return Err(AppError::Forbidden);
+    }
+    if !crate::sftp::safe_name(&name) {
+        return Err(AppError::invalid("Invalid name."));
+    }
+    let base = std::path::PathBuf::from(crate::model::clean_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
+    let p = base.join(&name);
+    if !p.is_file() {
+        return Err(AppError::invalid(format!("{name} is not a file.")));
+    }
+    crate::sftp::open_with_system(&p).await
+}
+
+/// What "Open" did with a server file (D45).
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OpenOutcome {
+    Opened,
+    Cancelled,
+    /// A folder (or a link to one): the window shows it instead.
+    Folder,
+    /// Bigger than `OPEN_ASK_ABOVE` and than what the user agreed to: nothing copied; asked again
+    /// with `allow_up_to` = this size once the user agrees.
+    TooBig { size: u64 },
+}
+
+/// Open a server file (D45): copied like a download (progress, cancel) into a private folder on
+/// this computer, read-only, then opened with its default application. The size checked is the
+/// file's own (a link is followed); a big file is copied only up to the size the user agreed to.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn sftp_open_remote(
+    app: AppHandle,
+    w: WebviewWindow,
+    st: S<'_>,
+    sftp_id: String,
+    dir: String,
+    name: String,
+    allow_up_to: u64,
+    transfer_id: String,
+    on_event: Channel<crate::sftp::TransferEvent>,
+) -> AppResult<OpenOutcome> {
+    st.require_unlocked()?;
+    sftp_window_ok(&st, &w, &sftp_id)?;
+    if !crate::sftp::safe_name(&name) {
+        return Err(AppError::invalid("Invalid name."));
+    }
+    let c = st.sftp.get(&sftp_id)?;
+    let src = crate::sftp::remote_join(&dir, &name);
+    let size = match crate::sftp::open_target(&c, &src).await? {
+        crate::sftp::OpenTarget::Folder => return Ok(OpenOutcome::Folder),
+        crate::sftp::OpenTarget::File { size } => size,
+    };
+    if size > crate::sftp::OPEN_ASK_ABOVE && size > allow_up_to {
+        return Ok(OpenOutcome::TooBig { size });
+    }
+    let limit = allow_up_to.max(crate::sftp::OPEN_ASK_ABOVE);
+    let root = crate::sftp::open_root(&app)?;
+    let epoch = st.epoch();
+    let cancel = st.sftp.start_transfer(&sftp_id, &transfer_id)?;
+    let r = crate::sftp::fetch_copy(&c, &src, size, limit, &root, &on_event, &cancel).await;
+    st.sftp.end_transfer(&transfer_id);
+    let Some(copy) = r? else { return Ok(OpenOutcome::Cancelled) };
+    // Locked meanwhile, or no application opened it: the copy goes at once.
+    if !st.is_unlocked() || st.epoch() != epoch {
+        crate::sftp::discard_copy(&copy);
+        return Err(AppError::Locked);
+    }
+    if let Err(e) = crate::sftp::open_with_system(&copy).await {
+        crate::sftp::discard_copy(&copy);
+        return Err(e);
+    }
+    Ok(OpenOutcome::Opened)
+}
+
 /// Delete files of a local folder from the SFTP window (only SFTP windows): Delete = to the
 /// Recycle Bin / Trash, Shift+Delete = permanently. The window asks first.
 #[tauri::command]

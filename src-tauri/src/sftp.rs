@@ -4,7 +4,10 @@
 //!
 //! Safety: remote names are validated before creating local files (no `..`, separators or
 //! absolute paths: a malicious server cannot write outside the chosen local folder); remote
-//! symlinks are not followed in recursive downloads; nothing is executed.
+//! symlinks are not followed in recursive downloads; Cernux executes nothing. "Open" (D45) hands
+//! a file to this computer's default application for its type, as a double-click in the file
+//! manager would: a server file as a read-only copy in a private folder, and the window asks
+//! first for types that run programs.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -694,22 +697,7 @@ fn download_one<'a>(
             .open(&tmp)
             .await
             .map_err(|_| AppError::Other(format!("Cannot write {}", dst.display())))?;
-        let mut buf = vec![0u8; CHUNK];
-        let copied: AppResult<()> = async {
-            loop {
-                prog.check()?;
-                let n = f.read(&mut buf).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
-                if n == 0 {
-                    break;
-                }
-                out.write_all(&buf[..n]).await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
-                prog.tick(src, n as u64);
-            }
-            out.flush().await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
-            out.sync_all().await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
-            Ok(())
-        }
-        .await;
+        let copied = pump(&mut f, src, &mut out, dst, u64::MAX, prog).await;
         drop(out);
         let placed = match copied {
             Ok(()) => {
@@ -732,6 +720,267 @@ fn download_one<'a>(
         prog.tick(src, 0);
         Ok(())
     })
+}
+
+/// Copy an open server file into a new local file (`dst` names it in messages), at most `limit`
+/// bytes, with progress; stops when the transfer is cancelled.
+async fn pump(f: &mut russh_sftp::client::fs::File, src: &str, out: &mut tokio::fs::File, dst: &Path, limit: u64, prog: &mut Progress<'_>) -> AppResult<()> {
+    let mut buf = vec![0u8; CHUNK];
+    let mut copied = 0u64;
+    loop {
+        prog.check()?;
+        let want = (limit - copied).min(buf.len() as u64) as usize;
+        if want == 0 {
+            break;
+        }
+        let n = f.read(&mut buf[..want]).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
+        copied += n as u64;
+        prog.tick(src, n as u64);
+    }
+    out.flush().await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
+    out.sync_all().await.map_err(|_| AppError::Other(format!("Write error: {}", dst.display())))?;
+    Ok(())
+}
+
+// ---- "Open": a file opened with this computer's default application (D45)
+
+/// A server file bigger than this is only copied for "Open" after the user agreed to its size.
+pub const OPEN_ASK_ABOVE: u64 = 256 * 1024 * 1024;
+
+/// What "Open" found on the server (links followed: the user opens what the link shows).
+pub enum OpenTarget {
+    Folder,
+    File { size: u64 },
+}
+
+pub async fn open_target(c: &SftpConn, src: &str) -> AppResult<OpenTarget> {
+    let m = c.sftp.metadata(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
+    let ft = m.file_type();
+    if ft.is_dir() {
+        Ok(OpenTarget::Folder)
+    } else if ft.is_file() {
+        Ok(OpenTarget::File { size: m.size.unwrap_or(0) })
+    } else {
+        // A device or a pipe: reading it could never end.
+        Err(AppError::invalid(format!("{src} is not a regular file.")))
+    }
+}
+
+/// Where the copies of opened server files go: a private folder in this computer's cache
+/// folder for Cernux (never the roaming profile on Windows), emptied at start and at exit.
+pub fn open_root(app: &tauri::AppHandle) -> AppResult<PathBuf> {
+    use tauri::Manager;
+    app.path().app_cache_dir().map(|d| d.join("opened")).map_err(|_| AppError::Other("No cache folder for opened files.".into()))
+}
+
+/// A new private folder for one opened file (its own folder: two files with the same name, from
+/// two hosts or folders, never meet).
+fn new_open_dir(root: &Path) -> AppResult<PathBuf> {
+    crate::vault::ensure_private_dir(root)?;
+    let dir = root.join(hex::encode(crate::vault::rand_bytes::<8>()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&dir).map_err(|e| AppError::Other(format!("{}: {e}", dir.display())))?;
+    Ok(dir)
+}
+
+/// The copy is finished: read-only (the editor warns that changes are not saved back to the
+/// server) and, on Windows, marked as coming from another computer (Mark of the Web: Windows
+/// and Office then treat it as they treat a downloaded file).
+fn seal_copy(p: &Path) -> AppResult<()> {
+    #[cfg(windows)]
+    {
+        let mut ads = p.as_os_str().to_owned();
+        ads.push(":Zone.Identifier");
+        // Not on every file system (FAT): best effort.
+        let _ = std::fs::write(&ads, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    let mut perm = std::fs::metadata(p)?.permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(p, perm)?;
+    Ok(())
+}
+
+/// Copy a server file (`size` bytes, from `open_target`) into a new private folder under `root`,
+/// at most `limit` bytes (a file growing while it is copied is cut there: the copy shows it as it
+/// was), with progress and cancel like any transfer. Returns the copy, or None when cancelled
+/// (nothing is left behind then, nor after an error).
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_copy(
+    c: &SftpConn,
+    src: &str,
+    size: u64,
+    limit: u64,
+    root: &Path,
+    ch: &Channel<TransferEvent>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> AppResult<Option<PathBuf>> {
+    let name = remote_basename(src);
+    if !safe_local_name(&name) {
+        return Err(AppError::invalid(format!("\u{201c}{name}\u{201d} cannot be a file name on this computer.")));
+    }
+    let mut prog = Progress { ch, cancel, total: size, done: 0, files: 0, last: Instant::now(), skipped: 0 };
+    let dir = new_open_dir(root)?;
+    let dst = dir.join(&name);
+    let r = async {
+        let mut f = c.sftp.open(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
+        let mut out = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dst)
+            .await
+            .map_err(|_| AppError::Other(format!("Cannot write {}", dst.display())))?;
+        pump(&mut f, src, &mut out, &dst, limit, &mut prog).await?;
+        drop(out);
+        seal_copy(&dst)
+    }
+    .await;
+    if r.is_err() {
+        remove_open_dir(&dir);
+    } else {
+        prog.files = 1;
+    }
+    let ok = r.is_ok();
+    finish(r, &prog)?;
+    Ok(ok.then_some(dst))
+}
+
+/// A copy that will not be opened after all (locked meanwhile, no application): removed at once.
+pub fn discard_copy(copy: &Path) {
+    if let Some(dir) = copy.parent() {
+        remove_open_dir(dir);
+    }
+}
+
+/// Remove one opened file's folder (its copy is read-only: on Windows that must be undone first).
+fn remove_open_dir(dir: &Path) {
+    #[cfg(windows)]
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for f in rd.flatten() {
+            if let Some(m) = f.metadata().ok().filter(|m| m.is_file()) {
+                let mut perm = m.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perm.set_readonly(false);
+                let _ = std::fs::set_permissions(f.path(), perm);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Remove the copies of opened files (at start and at exit). A copy still open in an application
+/// that locks it (Windows) stays until the next time.
+pub fn cleanup_opened(root: &Path) {
+    if let Ok(rd) = std::fs::read_dir(root) {
+        for d in rd.flatten() {
+            if d.file_type().is_ok_and(|t| t.is_dir()) {
+                remove_open_dir(&d.path());
+            }
+        }
+    }
+}
+
+/// Open a local file with this computer's default application for its type. Cernux never runs
+/// it itself: the system decides (the SFTP window asks first for types that run programs).
+pub async fn open_with_system(path: &Path) -> AppResult<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    #[cfg(windows)]
+    {
+        let p = path.to_path_buf();
+        return tokio::task::spawn_blocking(move || shell_open(&p))
+            .await
+            .unwrap_or_else(|_| Err("internal error".into()))
+            .map_err(|e| AppError::Other(format!("{name} could not be opened: {e}")));
+    }
+    #[cfg(not(windows))]
+    {
+        let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        for (k, v) in launch_env_changes(std::env::var_os("APPDIR"), std::env::vars_os()) {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
+        let mut child = cmd.spawn().map_err(|e| {
+            let hint = if program == "xdg-open" { " (package xdg-utils)" } else { "" };
+            AppError::Other(format!("{name} could not be opened: {program}{hint} could not start: {e}"))
+        })?;
+        // xdg-open / open end once the application started; some set-ups keep xdg-open
+        // running with the application (then it is waited for in the background).
+        match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+            Ok(Ok(s)) if s.success() => Ok(()),
+            Ok(Ok(s)) => Err(AppError::Other(format!(
+                "No application opened {name} ({program} ended with code {}).",
+                s.code().map_or("?".to_string(), |c| c.to_string())
+            ))),
+            Ok(Err(e)) => Err(AppError::Other(format!("{name} could not be opened: {e}"))),
+            Err(_) => {
+                tauri::async_runtime::spawn(async move {
+                    let _ = child.wait().await;
+                });
+                Ok(())
+            }
+        }
+    }
+}
+
+/// AppImage: its start script puts its own folders (under `$APPDIR`) in front of library and
+/// data paths; the application that opens the file must not inherit them. Returns the variables
+/// to change (None: remove).
+#[cfg_attr(windows, allow(dead_code))]
+fn launch_env_changes(appdir: Option<std::ffi::OsString>, vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<(std::ffi::OsString, Option<String>)> {
+    let Some(appdir) = appdir.map(|d| d.to_string_lossy().trim_end_matches('/').to_string()).filter(|d| d.len() > 1) else {
+        return vec![];
+    };
+    let inside = |p: &str| p == appdir || p.starts_with(&format!("{appdir}/"));
+    vars.filter_map(|(k, v)| {
+        let v = v.to_string_lossy().to_string();
+        if !v.split(':').any(inside) {
+            return None;
+        }
+        let kept: Vec<&str> = v.split(':').filter(|p| !p.is_empty() && !inside(p)).collect();
+        Some((k, (!kept.is_empty()).then(|| kept.join(":"))))
+    })
+    .collect()
+}
+
+/// Windows: the file's default action (as a double-click in Explorer); a type without an
+/// application shows "Open with".
+#[cfg(windows)]
+fn shell_open(p: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let file: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let run = |verb: *const u16| {
+        // SAFETY: NUL-terminated wide strings that outlive the call; null window, parameters and
+        // folder are allowed. The result is a status code (> 32: success), not a real handle.
+        unsafe { ShellExecuteW(std::ptr::null_mut(), verb, file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) as isize }
+    };
+    let mut code = run(std::ptr::null());
+    // SE_ERR_NOASSOC: no application for this type.
+    if code == 31 {
+        let openas: Vec<u16> = "openas\0".encode_utf16().collect();
+        code = run(openas.as_ptr());
+    }
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(match code {
+            2 | 3 => "file not found".into(),
+            5 => "access denied".into(),
+            31 => "no application is set for this type of file".into(),
+            c => format!("Windows error {c}"),
+        })
+    }
 }
 
 /// Delete local files/folders of `dir` (names as listed): to the Recycle Bin / Trash, or
@@ -829,6 +1078,55 @@ mod tests {
         let l = list_local(&d.path().to_string_lossy()).unwrap();
         let names: Vec<_> = l.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["zdir", "b.txt"]);
+    }
+
+    #[test]
+    fn opened_copies_are_private_read_only_and_cleaned() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("opened");
+        let (a, b) = (new_open_dir(&root).unwrap(), new_open_dir(&root).unwrap());
+        assert_ne!(a, b, "one folder per opened file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let f = a.join("notes.txt");
+        std::fs::write(&f, "x").unwrap();
+        seal_copy(&f).unwrap();
+        assert!(std::fs::metadata(&f).unwrap().permissions().readonly());
+        cleanup_opened(&root);
+        assert!(!a.exists() && !b.exists());
+        assert!(root.exists(), "the root folder stays");
+        cleanup_opened(&d.path().join("missing")); // nothing to do
+    }
+
+    #[test]
+    fn appimage_folders_are_not_passed_to_the_opened_application() {
+        let os = |s: &str| std::ffi::OsString::from(s);
+        let vars = vec![
+            (os("LD_LIBRARY_PATH"), os("/tmp/.mount_x/usr/lib")),
+            (os("XDG_DATA_DIRS"), os("/tmp/.mount_x/usr/share:/usr/local/share:/usr/share")),
+            (os("GDK_PIXBUF_MODULE_FILE"), os("/tmp/.mount_x/usr/lib/loaders.cache")),
+            (os("APPDIR"), os("/tmp/.mount_x")),
+            (os("APPIMAGE"), os("/home/u/Cernux.AppImage")),
+            (os("PATH"), os("/usr/bin:/bin")),
+            (os("OTHER"), os("/tmp/.mount_xyz/lib")),
+        ];
+        let mut got = launch_env_changes(Some(os("/tmp/.mount_x/")), vars.clone().into_iter());
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                (os("APPDIR"), None),
+                (os("GDK_PIXBUF_MODULE_FILE"), None),
+                (os("LD_LIBRARY_PATH"), None),
+                (os("XDG_DATA_DIRS"), Some("/usr/local/share:/usr/share".into())),
+            ]
+        );
+        // Not started from an AppImage: nothing changes.
+        assert!(launch_env_changes(None, vars.into_iter()).is_empty());
     }
 
     #[test]

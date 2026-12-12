@@ -16,6 +16,7 @@ export function filterEntries(entries: SftpEntry[], filter: string): SftpEntry[]
 export interface RowHandlers {
   mouseDown: (side: Side, name: string, e: React.MouseEvent) => void;
   click: (side: Side, name: string, e: React.MouseEvent) => void;
+  /** Double-click: a folder is shown, a file opened with its default application. */
   open: (side: Side, name: string) => void;
   rename: (side: Side, from: string, to: string | null) => void;
 }
@@ -58,7 +59,7 @@ const FileRow = memo(function FileRow(props: { side: Side; en: SftpEntry; select
       data-dir={en.is_dir ? en.name : undefined}
       onMouseDown={(e) => h.mouseDown(side, en.name, e)}
       onClick={(e) => h.click(side, en.name, e)}
-      onDoubleClick={() => en.is_dir && h.open(side, en.name)}
+      onDoubleClick={() => h.open(side, en.name)}
       title={en.is_link ? "Symbolic link" : undefined}
     >
       <span className="sftp-ico">{en.is_dir ? <IconFolder /> : <IconFile />}</span>
@@ -84,14 +85,16 @@ export function TransferRow(props: { t: Transfer; onX: () => void }) {
       : t.state === "running"
         ? `${t.file === "Cancelling…" ? t.file : baseName(t.file) || "Starting…"} · ${t.files} file(s) · ${formatSize(t.done)}${t.total ? ` / ${formatSize(t.total)}` : ""}`
         : t.state === "done"
-          ? `Done: ${t.files} file(s), ${formatSize(t.done)}${skipped}`
+          ? t.kind === "open"
+            ? `Opened: a read-only copy, ${formatSize(t.done)}`
+            : `Done: ${t.files} file(s), ${formatSize(t.done)}${skipped}`
           : t.state === "cancelled"
             ? `Cancelled after ${t.files} file(s); partial file removed`
             : `Failed: ${t.error}`;
   return (
     <div className={`sftp-transfer ${t.state}`} data-state={t.state}>
       <span className="sftp-transfer-ico" aria-hidden="true">
-        {t.kind === "upload" ? "↑" : "↓"}
+        {t.kind === "upload" ? "↑" : t.kind === "download" ? "↓" : "↗"}
       </span>
       <span className="sftp-transfer-label" title={t.label}>
         {t.label}

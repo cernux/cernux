@@ -50,7 +50,7 @@ and the head is Cernux, where they meet.
   keeps running), a "separate windows" mode, search in the scrollback, 12 colour themes and 5
   bundled terminal fonts.
 * **SFTP on the same connection:** two panes, driven from the keyboard, with filters and a
-  transfer queue.
+  transfer queue; double-click a file to open it with its usual application.
 * **AI assistants in your terminals, on your terms** (off by default): Claude Code, Cursor, Codex
   or any MCP client you register runs commands in a tab of its own on the same connection; you
   choose per host and per assistant whether it asks, runs freely or never sees the host, approve
