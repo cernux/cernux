@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.4 — 2026-12-12
+
 **New**
 * SFTP: double-click a file (or press Enter, or right-click › Open) to open it with its usual
   application. A server file is first copied to this computer as a read-only file in a private
