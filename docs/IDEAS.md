@@ -17,6 +17,23 @@ dropped) when its turn comes, and gets its line in `DECISIONS.md` then.
   safe-paste checks.
 * **Host names from inventories and `~/.ssh/config`**: shown next to the address (display only).
 
+## Cloud (AWS, Azure, Google Cloud)
+
+Through the official command-line tools you are already signed in to (`aws`, `az`, `gcloud`), as
+Cernux already does with `bw` and `op`: sign-in, MFA and company single sign-on stay with the
+provider; Cernux asks the tool for a short-lived token, keeps it in memory only and stores no
+cloud secret. Listing machines needs read-only permissions. AI assistants never see cloud tokens.
+
+* **Cloud host sources**: EC2 instances in every region, Azure VMs in every subscription (Resource
+  Graph), Compute Engine instances in each project; names, addresses and tags, grouped by account,
+  region, subscription or project, and refreshed like Zabbix and Proxmox VE.
+* **Short-lived logins**: EC2 Instance Connect (a temporary key accepted for 60 seconds),
+  Microsoft Entra ID login for Linux VMs (a short-lived SSH certificate), Google OS Login (a key
+  added to your account with an expiry date).
+* **Machines without a public address**: AWS Session Manager or EC2 Instance Connect Endpoint,
+  Azure Bastion (Standard or Premium tier), Google IAP TCP forwarding. Best built together with the
+  jump host, which needs the same change (SSH through a tunnel instead of a direct connection).
+
 ## Security and credentials
 
 * **Quick unlock with the system** after the inactivity lock: Windows Hello, Touch ID or the
