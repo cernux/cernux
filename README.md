@@ -93,7 +93,8 @@ real Mac yet.
 
 1. **Install it** from the [Releases page](https://github.com/cernux/cernux/releases). Check the
    download with `SHA256SUMS.txt` (see [Verifying a release](SECURITY.md#verifying-a-release)),
-   or [build it yourself](docs/BUILDING.md).
+   or [build it yourself](docs/BUILDING.md). See also the
+   [code signing policy](docs/CODE_SIGNING_POLICY.md).
 2. **Choose a master password.** It is Cernux's own password, not your KeePass or Bitwarden one,
    and it is asked every time Cernux starts. If you lose it, Cernux's data cannot be recovered
    (your password managers are not affected).
@@ -138,7 +139,8 @@ password manager first.
 ## Documentation
 
 * [Limitations](docs/LIMITATIONS.md) · [Support matrix](docs/SUPPORT_MATRIX.md) ·
-  [Security policy](SECURITY.md) · [Threat model](docs/THREAT_MODEL.md)
+  [Security policy](SECURITY.md) · [Threat model](docs/THREAT_MODEL.md) ·
+  [Code signing policy](docs/CODE_SIGNING_POLICY.md)
 * Integrations: [KeePass](docs/integrations/KEEPASS.md) · [Bitwarden](docs/integrations/BITWARDEN.md) ·
   [1Password](docs/integrations/ONEPASSWORD.md) · [Passbolt](docs/integrations/PASSBOLT.md) ·
   [Zabbix](docs/integrations/ZABBIX.md) · [Proxmox VE](docs/integrations/PROXMOX.md)
@@ -155,9 +157,6 @@ Cernux is free software: you can redistribute it and/or modify it under the term
 General Public License as published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version. It is distributed in the hope that it will be
 useful, but **without any warranty**; see [`LICENSE`](LICENSE).
-
-Other licensing terms (for example, to include Cernux in a closed-source product) can be agreed
-with the authors: get in touch through an issue on GitHub.
 
 The licence does not cover the name "Cernux" or its logo (`brand/`): modified versions
 distributed by others must use a different name and logo.
