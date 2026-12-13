@@ -3,8 +3,9 @@
 **Cernux** (technical name `cernux`) — *Where hosts meet credentials.*
 Cernunnos (the antlered figure of Celtic mythology) + Unix; an invented name.
 
-The files below are the official kit as delivered by the product owner. Keep them byte for byte:
-the app, the tests and the asset generator read them.
+The files below are the official kit (logo 01B, revised from the owner's original 01A at the
+owner's request, DECISIONS D46). Keep them byte for byte: the app, the tests and the asset
+generator read them.
 
 | File | Use |
 |---|---|
@@ -14,10 +15,14 @@ the app, the tests and the asset generator read them.
 | `cernux-identity.md` | identity and implementation guide |
 | `cernux-social-preview.png` | GitHub social preview, generated (`scripts/gen-brand-assets.sh`) |
 
-## Logo 01A
+## Logo 01B
 A geometric deer with two branching antlers: the **left** antler (hosts, primary colour) stands
 for the host sources and inventories, the **right** one (credentials, secondary colour) for the
-password managers; the head is the application, where both meet. The geometry never changes;
+password managers; the head is the application, where both meet. 01B is the drawing of the
+owner's original 01A, cleaned up (D46): no dots at the antler tips, one stroke weight for the
+antlers and the head (5 units of 280, the eyes 4.2; round ends and joins), the mark at 83 % and
+centred with room around it on a square with rounded corners (radius 56 of 280). The full logo
+draws the mark 1.2× (the size 01A had there). The geometry never changes;
 only the colours do.
 
 ## Official palette — "Celtic green"
@@ -40,7 +45,7 @@ Use it for everything public: GitHub, website, installers, shortcuts, release ma
   theme background. Every theme is tested for contrast (≥ 3:1) and distinct antlers. The
   **Cernux** theme is the official palette.
 * Native icons (window, taskbar, tray, Dock) are this SVG with its colours replaced, rendered by
-  `src-tauri/src/brand.rs`. Below ~90 px the strokes are thickened to at least 1.25 px (the
-  official 4/280 strokes vanish at 16-32 px); paths and proportions are unchanged.
+  `src-tauri/src/brand.rs`. Below ~80 px the strokes are thickened to at least 1.25 px (the
+  official 5/280 strokes are under a pixel at 16-32 px); paths and proportions are unchanged.
 * The macOS menu bar uses a monochrome template version that macOS tints.
 * Installers and shortcuts keep the official icon and palette.

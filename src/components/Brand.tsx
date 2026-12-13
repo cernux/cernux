@@ -3,10 +3,8 @@
 // element and no ids: several copies can coexist without leaking classes or duplicating ids.
 import {
   ANTLER_PATH,
-  ANTLER_TIP_R,
-  ANTLER_TIPS,
   BRAND,
-  DETAILS_PATH,
+  EYES_PATH,
   FACE_PATH,
   ICON,
   LOGO,
@@ -25,36 +23,32 @@ const C = {
   faceFill: v("--logo-face-fill", O.face_fill),
 };
 
-/** Antlers and head, centred on x = 0 (the transform places them on the canvas). `px` is the
- * rendered width (CSS px) of the `canvas`-unit canvas, for the optical stroke weight of small
- * marks. */
-function Head(props: { x: number; y: number; canvas: number; px: number }) {
-  const w = (official: number) => opticalStroke(official, props.canvas, props.px);
+/** Antlers and head, centred on x = 0 (the transform places them on the canvas, `scale` times
+ * the icon's size). `px` is the rendered width (CSS px) of the `canvas`-unit canvas, for the
+ * optical stroke weight of small marks. */
+function Head(props: { x: number; y: number; scale?: number; canvas: number; px: number }) {
+  const k = props.scale ?? 1;
+  const w = (official: number) => opticalStroke(official * k, props.canvas, props.px) / k;
   const antler = (color: string, mirror: boolean) => (
     <g
       transform={mirror ? "scale(-1 1)" : undefined}
       style={{ color }}
       fill="none"
       stroke="currentColor"
-      strokeWidth={w(STROKE.antler)}
+      strokeWidth={w(STROKE.mark)}
       strokeLinecap="round"
       strokeLinejoin="round"
     >
       <path d={ANTLER_PATH} />
-      <g fill="currentColor" stroke="none">
-        {ANTLER_TIPS.map(([cx, cy]) => (
-          <circle key={`${cx},${cy}`} cx={cx} cy={cy} r={ANTLER_TIP_R} />
-        ))}
-      </g>
     </g>
   );
   return (
-    <g transform={`translate(${props.x} ${props.y})`} strokeLinecap="round" strokeLinejoin="round">
+    <g transform={`translate(${props.x} ${props.y})${k === 1 ? "" : ` scale(${k})`}`} strokeLinecap="round" strokeLinejoin="round">
       {/* Left: host sources / inventories. Right: credential managers. They meet in the head. */}
       {antler(C.hosts, true)}
       {antler(C.credentials, false)}
-      <path style={{ stroke: C.face, fill: C.faceFill }} strokeWidth={w(STROKE.face)} d={FACE_PATH} />
-      <path style={{ stroke: C.face }} fill="none" strokeWidth={w(STROKE.details)} d={DETAILS_PATH} />
+      <path style={{ stroke: C.face, fill: C.faceFill }} strokeWidth={w(STROKE.mark)} d={FACE_PATH} />
+      <path style={{ stroke: C.face }} fill="none" strokeWidth={w(STROKE.eyes)} d={EYES_PATH} />
       <path style={{ fill: C.face }} d={NOSE_PATH} />
     </g>
   );
@@ -92,7 +86,7 @@ export function CernuxLogo(props: { width: number; background?: boolean; classNa
       aria-label={`${BRAND.name} - ${BRAND.tagline}`}
     >
       {props.background && <rect style={{ fill: C.background }} width={LOGO.width} height={LOGO.height} rx={LOGO.rx} />}
-      <Head x={LOGO.origin[0]} y={LOGO.origin[1]} canvas={LOGO.width} px={width} />
+      <Head x={LOGO.origin[0]} y={LOGO.origin[1]} scale={LOGO.scale} canvas={LOGO.width} px={width} />
       <text
         style={{ fill: C.face }}
         x={LOGO.wordmark.x}

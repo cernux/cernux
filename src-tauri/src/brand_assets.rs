@@ -1,6 +1,6 @@
 //! Generator of the official bundle icons (scripts/gen-brand-assets.sh, D35), not part of the app:
 //!   BRAND_OUT=<dir> cargo test --lib brand_assets -- --ignored
-//! Official palette and geometry (brand/cernux-icon.svg). Sizes up to ~90 px use the optical
+//! Official palette and geometry (brand/cernux-icon.svg). Sizes up to ~80 px use the optical
 //! stroke weight of the native icons (brand::optical) so the antlers stay visible in Explorer,
 //! menus and docks; the macOS .icns keeps Apple's icon-grid margin, like the Dock icon.
 

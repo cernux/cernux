@@ -30,7 +30,7 @@ txt() { # x y size weight spacing fill anchor text
 panel() { # width height
   local w=$1 h=$2 cx=$(($1 / 2))
   echo "<rect width=\"$w\" height=\"$h\" fill=\"#101915\"/>"
-  nest $B/cernux-icon-transparent.svg $((cx - 68)) $((h / 2 - 112)) 136
+  nest $B/cernux-icon-transparent.svg $((cx - 80)) $((h / 2 - 118)) 160
   txt $cx $((h / 2 + 56)) 24 600 4.5 "#E4EFE6" middle CERNUX
   txt $cx $((h / 2 + 78)) 7.6 400 1.4 "#97D8A7" middle "WHERE HOSTS"
   txt $cx $((h / 2 + 89)) 7.6 400 1.4 "#97D8A7" middle "MEET CREDENTIALS."

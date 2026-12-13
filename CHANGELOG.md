@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**Changed**
+* A cleaner logo and app icon: the same stag, antlers and eyes, now drawn with one line weight,
+  without the dots at the tips and with more room around it (DECISIONS D46). Installers and
+  shortcuts use it too.
+* A calmer interface: the active tab is marked with a line in the theme's colour, the buttons of
+  the other tabs stay dimmed until the pointer is over them, the tab strip's scrollbar only shows
+  on hover, scrollbars are rounded, and corners follow one small set of sizes.
+* Connect dialog: KeePassXC's note that a refused request also finds nothing is only shown when
+  nothing was found.
+
 ## 0.3.4 — 2026-12-12
 
 **New**

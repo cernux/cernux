@@ -11,19 +11,16 @@
     .tagline { fill: var(--logo-hosts, #97D8A7); }
   </style>
   <defs>
-    <g id="antler" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M34 102 L54 65 L54 12 M54 65 L99 40 L114 10 M82 50 L126 55 M54 40 L24 20 L24 6"/>
-      <g fill="currentColor" stroke="none">
-        <circle cx="54" cy="12" r="4"/><circle cx="114" cy="10" r="4"/><circle cx="126" cy="55" r="4"/><circle cx="24" cy="6" r="4"/>
-      </g>
+    <g id="antler" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M28.2 84.7 L44.8 53.9 L44.8 10 M44.8 53.9 L82.2 33.2 L94.6 8.3 M68.1 41.5 L104.6 45.6 M44.8 33.2 L19.9 16.6 L19.9 5"/>
     </g>
   </defs>
-  <rect class="background" fill="#101915" width="280" height="280" rx="40"/>
-  <g transform="translate(140 52)" stroke-linecap="round" stroke-linejoin="round">
+  <rect class="background" fill="#101915" width="280" height="280" rx="56"/>
+  <g transform="translate(140 64)" stroke-linecap="round" stroke-linejoin="round">
     <use href="#antler" xlink:href="#antler" class="hosts" color="#97D8A7" transform="scale(-1 1)"/>
     <use href="#antler" xlink:href="#antler" class="credentials" color="#DCC18D"/>
-    <path class="face" stroke="#E4EFE6" fill="#17231D" stroke-width="3.2" d="M-34 102 L-65 87 L-53 112 L-29 123 L-22 148 L-11 162 L0 170 L11 162 L22 148 L29 123 L53 112 L65 87 L34 102 L0 94 Z"/>
-    <path class="details" stroke="#E4EFE6" fill="none" stroke-width="2.8" d="M-23 126 L-12 130 M23 126 L12 130"/>
-    <path class="nose" fill="#E4EFE6" d="M-8 153 L0 160 L8 153 Z"/>
+    <path class="face" stroke="#E4EFE6" fill="#17231D" stroke-width="5" d="M-28.2 84.7 L-53.9 72.2 L-44 93 L-24.1 102.1 L-18.3 122.8 L-9.1 134.5 L0 141.1 L9.1 134.5 L18.3 122.8 L24.1 102.1 L44 93 L53.9 72.2 L28.2 84.7 L0 78 Z"/>
+    <path class="details" stroke="#E4EFE6" fill="none" stroke-width="4.2" d="M-19.1 104.6 L-10 107.9 M19.1 104.6 L10 107.9"/>
+    <path class="nose" fill="#E4EFE6" d="M-6.6 127 L0 132.8 L6.6 127 Z"/>
   </g>
 </svg>

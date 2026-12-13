@@ -908,7 +908,7 @@ export default function MainView() {
         <div className="term-area" ref={termArea}>
           {tabs.length === 0 && (
             <div className="center empty-brand">
-              <CernuxMark size={112} />
+              <CernuxMark size={136} />
               <div className="empty-brand-name">{t("appName")}</div>
               <div className="empty-brand-tagline">{t("tagline")}</div>
               <div className="muted">{t("main.noTabs")}</div>

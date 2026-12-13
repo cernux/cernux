@@ -1,6 +1,7 @@
-// Cernux brand (D35): name, tagline, the official 01A geometry and the logo colours of a theme.
-// The geometry below is the official one (brand/cernux-icon.svg, brand/cernux-logo.svg), checked
-// against those files by brand.test.ts; only colours (and, for small sizes, stroke weight) vary.
+// Cernux brand (D35, logo 01B in D46): name, tagline, the official geometry and the logo colours
+// of a theme. The geometry below is the official one (brand/cernux-icon.svg, brand/cernux-logo.svg),
+// checked against those files by brand.test.ts; only colours (and, for small sizes, stroke weight)
+// vary.
 
 export const BRAND = {
   name: "Cernux",
@@ -9,27 +10,24 @@ export const BRAND = {
   origin: "Cernunnos + Unix",
 } as const;
 
-/** One antler, drawn on the right of the axis; the hosts antler is its mirror image. */
-export const ANTLER_PATH = "M34 102 L54 65 L54 12 M54 65 L99 40 L114 10 M82 50 L126 55 M54 40 L24 20 L24 6";
-export const ANTLER_TIPS: ReadonlyArray<readonly [number, number]> = [
-  [54, 12],
-  [114, 10],
-  [126, 55],
-  [24, 6],
-];
-export const ANTLER_TIP_R = 4;
-export const FACE_PATH = "M-34 102 L-65 87 L-53 112 L-29 123 L-22 148 L-11 162 L0 170 L11 162 L22 148 L29 123 L53 112 L65 87 L34 102 L0 94 Z";
-export const DETAILS_PATH = "M-23 126 L-12 130 M23 126 L12 130";
-export const NOSE_PATH = "M-8 153 L0 160 L8 153 Z";
-export const STROKE = { antler: 4, face: 3.2, details: 2.8 } as const;
-/** Icon: 280×280 canvas, rounded background, head centred at (140, 52). */
-export const ICON = { size: 280, rx: 40, origin: [140, 52] as const };
-/** Full logo: 340×270 canvas, head at (170, 15), wordmark and tagline below. */
+/** One antler (the 01A drawing at 83 %), drawn on the right of the axis; the hosts antler is its
+ * mirror image. */
+export const ANTLER_PATH = "M28.2 84.7 L44.8 53.9 L44.8 10 M44.8 53.9 L82.2 33.2 L94.6 8.3 M68.1 41.5 L104.6 45.6 M44.8 33.2 L19.9 16.6 L19.9 5";
+export const FACE_PATH = "M-28.2 84.7 L-53.9 72.2 L-44 93 L-24.1 102.1 L-18.3 122.8 L-9.1 134.5 L0 141.1 L9.1 134.5 L18.3 122.8 L24.1 102.1 L44 93 L53.9 72.2 L28.2 84.7 L0 78 Z";
+export const EYES_PATH = "M-19.1 104.6 L-10 107.9 M19.1 104.6 L10 107.9";
+export const NOSE_PATH = "M-6.6 127 L0 132.8 L6.6 127 Z";
+/** One stroke weight for the antlers and the outline of the head; the eyes slightly lighter. */
+export const STROKE = { mark: 5, eyes: 4.2 } as const;
+/** Icon: 280×280 canvas, rounded background, head centred at (140, 64). */
+export const ICON = { size: 280, rx: 56, origin: [140, 64] as const };
+/** Full logo: 340×270 canvas, head at (170, 15) drawn 1.2× (the size 01A had), wordmark and
+ * tagline below. */
 export const LOGO = {
   width: 340,
   height: 270,
   rx: 18,
   origin: [170, 15] as const,
+  scale: 1.2,
   wordmark: { x: 170, y: 228, size: 43, weight: 600, spacing: 8 },
   tagline: { x: 170, y: 252, size: 9, spacing: 3 },
   font: "Arial, Helvetica, sans-serif",

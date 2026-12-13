@@ -681,7 +681,7 @@ impl CredentialProvider for KeePassProvider {
     async fn search(&self, query: &HostQuery) -> SearchOutcome {
         match self.get_logins(query).await {
             Ok(mut entries) => {
-                let cands = entries
+                let cands: Vec<Candidate> = entries
                     .iter()
                     .filter_map(|e| {
                         Some(Candidate {
@@ -693,16 +693,11 @@ impl CredentialProvider for KeePassProvider {
                     })
                     .collect();
                 entries.iter_mut().for_each(scrub_json);
-                SearchOutcome {
-                    state: ProviderState::Ready,
-                    candidates: cands,
-                    complete: true,
-                    message: Some(format!(
-                        "Matched by {}'s URL rules; denied access also shows as no entries.",
-                        self.app_name()
-                    )),
-                    action: None,
-                }
+                // The caveat only matters when nothing came back: a denied request looks the same.
+                let message = cands
+                    .is_empty()
+                    .then(|| format!("Nothing matched {}'s URL rules (a denied request looks the same).", self.app_name()));
+                SearchOutcome { state: ProviderState::Ready, candidates: cands, complete: true, message, action: None }
             }
             Err(e) => {
                 let (s, m, a) = self.map_error(e);

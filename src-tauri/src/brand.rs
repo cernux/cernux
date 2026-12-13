@@ -1,7 +1,7 @@
 //! Cernux brand (D35): the native icons follow the colours of the active theme.
 //!
-//! Geometry: the official 01A icon (brand/cernux-icon.svg and its transparent variant) is compiled
-//! in and never redrawn. To colour it, its five official colours are swapped for the theme's and
+//! Geometry: the official icon (logo 01B, D46: brand/cernux-icon.svg and its transparent variant) is
+//! compiled in and never redrawn. To colour it, its five official colours are swapped for the theme's and
 //! its `<style>` block is dropped (native renderers do not resolve CSS variables); the result is
 //! rendered with resvg at the size each surface needs:
 //!   * Windows: title bar (ICON_SMALL) and taskbar / Alt+Tab (ICON_BIG) of every window, at the
@@ -149,9 +149,9 @@ pub fn template_svg() -> String {
 }
 
 /// Thinnest stroke, in pixels at the size the icon is shown, for small native icons ("optical
-/// size"): the official strokes (4, 3.2 and 2.8 units of 280) are under half a pixel at 16-32 px
-/// and fade into the background. Only `stroke-width` values grow; paths, circles, proportions
-/// and colours stay the official ones. From ~90 px up the official weights are kept as they are.
+/// size"): the official strokes (5 and 4.2 units of 280) are under a pixel at 16-32 px, where
+/// the antlers fade into the background. Only `stroke-width` values grow; paths, proportions and
+/// colours stay the official ones. From ~80 px up the official weights are kept.
 pub const MIN_STROKE_PX: f32 = 1.25;
 const VIEWBOX: f32 = 280.0;
 
@@ -489,7 +489,7 @@ mod tests {
             (OFFICIAL_ICON_TRANSPARENT_SVG, template_svg()),
         ] {
             assert_eq!(paths(official), paths(&themed));
-            assert!(paths(official).len() > 10);
+            assert!(paths(official).len() >= 10, "geometry attributes found");
             assert!(!themed.contains("<style") && !themed.contains("var(--"));
             for h in OFFICIAL_HEX {
                 assert!(!themed.to_ascii_uppercase().contains(&format!("#{h}")), "official {h} left in themed icon");
@@ -579,7 +579,7 @@ mod tests {
             .iter()
             .filter_map(|a| a.strip_prefix("stroke-width=\"").and_then(|v| v.parse().ok()))
             .collect();
-        assert_eq!(widths.len(), 3, "antlers, face, eye details");
+        assert_eq!(widths.len(), 3, "antlers, face outline, eyes");
         for w in widths {
             assert!(w * 16.0 / 280.0 >= MIN_STROKE_PX - 0.01, "{w}");
         }

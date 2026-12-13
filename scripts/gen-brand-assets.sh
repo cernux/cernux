@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates the distribution assets of the official Cernux identity (DECISIONS D35) from the
 # brand kit in brand/ (never edit the generated files by hand):
-#   * src-tauri/icons/  bundle icons (PNG, ICO, ICNS) in the official palette; sizes up to ~90 px
+#   * src-tauri/icons/  bundle icons (PNG, ICO, ICNS) in the official palette; sizes up to ~80 px
 #                       with the optical stroke weight of brand.rs, .icns inside Apple's margin;
 #   * src-tauri/installer/  NSIS sidebar/header and WiX (MSI) banner/dialog bitmaps;
 #   * brand/cernux-social-preview.png  GitHub social preview (1280x640).

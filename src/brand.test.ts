@@ -3,11 +3,9 @@ import transparentSvg from "../brand/cernux-icon-transparent.svg?raw";
 import logoSvg from "../brand/cernux-logo.svg?raw";
 import {
   ANTLER_PATH,
-  ANTLER_TIP_R,
-  ANTLER_TIPS,
   BRAND,
   contrast,
-  DETAILS_PATH,
+  EYES_PATH,
   FACE_PATH,
   hueDistance,
   ICON,
@@ -34,13 +32,15 @@ describe("Cernux geometry is the official one (brand/*.svg)", () => {
   ] as const) {
     it(file, () => {
       expect(svg).toContain(`<path d="${ANTLER_PATH}"/>`);
-      for (const [cx, cy] of ANTLER_TIPS) expect(svg).toContain(`<circle cx="${cx}" cy="${cy}" r="${ANTLER_TIP_R}"/>`);
-      expect(svg).toContain(`stroke-width="${STROKE.antler}"`);
+      expect(svg).toMatch(new RegExp(`<g id="antler"[^>]*stroke-width="${STROKE.mark}"`));
       expect(attr(svg, "path", "face")).toContain(`d="${FACE_PATH}"`);
-      expect(attr(svg, "path", "face")).toContain(`stroke-width="${STROKE.face}"`);
-      expect(attr(svg, "path", "details")).toContain(`d="${DETAILS_PATH}"`);
-      expect(attr(svg, "path", "details")).toContain(`stroke-width="${STROKE.details}"`);
+      expect(attr(svg, "path", "face")).toContain(`stroke-width="${STROKE.mark}"`);
+      expect(attr(svg, "path", "details")).toContain(`d="${EYES_PATH}"`);
+      expect(attr(svg, "path", "details")).toContain(`stroke-width="${STROKE.eyes}"`);
       expect(attr(svg, "path", "nose")).toContain(`d="${NOSE_PATH}"`);
+      // 01B: one weight for antlers and head (eyes slightly lighter), no dots at the tips.
+      expect(svg.match(/stroke-width="([\d.]+)"/g)).toEqual([STROKE.mark, STROKE.mark, STROKE.eyes].map((w) => `stroke-width="${w}"`));
+      expect(svg).not.toContain("<circle");
       // Hosts antler mirrored on the left, credentials on the right.
       expect(svg).toMatch(/class="hosts"[^>]*transform="scale\(-1 1\)"/);
       expect(svg).not.toMatch(/class="credentials"[^>]*transform/);
@@ -60,7 +60,7 @@ describe("Cernux geometry is the official one (brand/*.svg)", () => {
     expect(transparentSvg).not.toContain("<rect");
     expect(logoSvg).toContain(`viewBox="0 0 ${LOGO.width} ${LOGO.height}"`);
     expect(logoSvg).toContain(`rx="${LOGO.rx}"`);
-    expect(logoSvg).toContain(`translate(${LOGO.origin[0]} ${LOGO.origin[1]})`);
+    expect(logoSvg).toContain(`translate(${LOGO.origin[0]} ${LOGO.origin[1]}) scale(${LOGO.scale})`);
     const w = LOGO.wordmark;
     expect(logoSvg).toContain(`x="${w.x}" y="${w.y}" font-family="${LOGO.font}" font-size="${w.size}" font-weight="${w.weight}"`);
     expect(logoSvg).toContain(`letter-spacing="${w.spacing}">${BRAND.name.toUpperCase()}</text>`);
@@ -101,9 +101,9 @@ describe("logo colours follow the theme", () => {
 
 describe("optical stroke weight", () => {
   it("only thickens strokes of small marks", () => {
-    expect(opticalStroke(4, 280, 280)).toBe(4);
-    expect(opticalStroke(4, 280, 112)).toBe(4);
-    expect(opticalStroke(4, 280, 16) * (16 / 280)).toBeCloseTo(1.25);
-    expect(opticalStroke(2.8, 280, 32) * (32 / 280)).toBeCloseTo(1.25);
+    expect(opticalStroke(STROKE.mark, 280, 280)).toBe(STROKE.mark);
+    expect(opticalStroke(STROKE.mark, 280, 96)).toBe(STROKE.mark);
+    expect(opticalStroke(STROKE.mark, 280, 16) * (16 / 280)).toBeCloseTo(1.25);
+    expect(opticalStroke(STROKE.eyes, 280, 32) * (32 / 280)).toBeCloseTo(1.25);
   });
 });
