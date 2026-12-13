@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.5 — 2026-12-13
+
 **Changed**
 * A cleaner logo and app icon: the same stag, antlers and eyes, now drawn with one line weight,
   without the dots at the tips and with more room around it (DECISIONS D46). Installers and
