@@ -6,8 +6,9 @@ Thanks for wanting to help! Please read `DECISIONS.md` and `SECURITY.md` first, 
 ## What we accept (for now)
 * **Issues** (bugs, ideas, questions) and discussion of proposals are very welcome.
 * **Code contributions (pull requests) from outside the project are not accepted for now.**
-  Cernux is GPL-3.0-or-later with a single copyright holder for now (DECISIONS D37). A
-  contributor licence agreement may open contributions later.
+  Cernux is GPL-3.0-or-later and its single copyright holder may also offer it under other
+  terms (DECISIONS D37); code written by others would end that. A contributor licence agreement
+  may open contributions later.
 * Security problems: never in a public issue, see `SECURITY.md`.
 
 ## Ground rules
