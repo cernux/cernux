@@ -45,8 +45,24 @@ export interface Pane {
 export const emptyPane: Pane = { path: "", entries: [], sel: [], loading: true, error: null, cursor: null, anchor: null };
 type TransferState = "queued" | "running" | "done" | "failed" | "cancelled";
 
-/** How a folder was reached (for the back / forward history). */
-export type Nav = "push" | "back" | "fwd";
+/** How a folder was reached (for the back / forward history): `n` steps back or forward when the
+ * button was pressed again before the folder was listed. */
+export type Nav = "push" | { dir: "back" | "fwd"; n: number };
+
+export interface Hist {
+  back: string[];
+  fwd: string[];
+}
+
+/** The history after leaving the folder `from`. Max 50 per list. */
+export function hopped(h: Hist, from: string, how: Nav): Hist {
+  if (how === "push") return { back: [...h.back, from].slice(-50), fwd: [] };
+  const src = h[how.dir];
+  const left = src.slice(0, -how.n);
+  // The folders skipped are found again in the other direction, in order.
+  const other = [...(how.dir === "back" ? h.fwd : h.back), from, ...src.slice(-how.n).slice(1).reverse()].slice(-50);
+  return how.dir === "back" ? { back: left, fwd: other } : { back: other, fwd: left };
+}
 
 export interface Transfer {
   id: string;
@@ -80,6 +96,9 @@ export function formatSize(n: number): string {
   }
   return `${v.toFixed(v < 10 ? 1 : 0)} ${u[i]}`;
 }
+
+/** Do this computer's folders ignore upper / lower case in names (Windows, macOS)? */
+export const LOCAL_IGNORES_CASE = typeof navigator !== "undefined" && /WIN|MAC/.test((navigator.platform ?? "").toUpperCase());
 
 const localSep = (p: string) => (p.includes("\\") && !p.includes("/") ? "\\" : "/");
 

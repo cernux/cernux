@@ -8,7 +8,7 @@ import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import type { SftpEntry, SftpWindowInfo, TransferEvent } from "../types";
 import { IconBack, IconForward, IconHistory, IconHome, IconRefresh, IconUp } from "./icons";
-import { Side, Cols, DEFAULT_COLS, COL_MIN, loadCols, saveCols, Pane, emptyPane, Nav, Transfer, localJoin, remoteJoin, baseName, formatSize } from "./sftp/model";
+import { Side, Cols, DEFAULT_COLS, COL_MIN, loadCols, saveCols, Pane, emptyPane, Nav, Hist, hopped, LOCAL_IGNORES_CASE, Transfer, localJoin, remoteJoin, baseName, formatSize } from "./sftp/model";
 import { filterEntries, RowHandlers, FileList, TransferRow, PathInput, NameDialog } from "./sftp/parts";
 
 /** Transfers running at the same time; the others wait in the list. */
@@ -60,7 +60,7 @@ export default function SftpApp() {
   const [rp, setRp] = useState<{ side: Side; index: number; via: "ctrl" | "click" } | null>(null);
   const [hint, setHintText] = useState<string | null>(null);
   // Folders visited on each side in this window (back / forward).
-  const [hist, setHist] = useState<Record<Side, { back: string[]; fwd: string[] }>>({ local: { back: [], fwd: [] }, remote: { back: [], fwd: [] } });
+  const [hist, setHist] = useState<Record<Side, Hist>>({ local: { back: [], fwd: [] }, remote: { back: [], fwd: [] } });
   // Right-click menu.
   const [menu, setMenu] = useState<{ side: Side; x: number; y: number; name: string | null } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -77,7 +77,13 @@ export default function SftpApp() {
     const close = (e: Event) => {
       if (!(e.target as HTMLElement).closest?.(".context-menu")) setMenu(null);
     };
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
+    // Only the menu: the same key does not also clear the filter.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMenu(null);
+    };
     const blur = () => setMenu(null);
     window.addEventListener("mousedown", close);
     window.addEventListener("keydown", esc, true);
@@ -88,8 +94,8 @@ export default function SftpApp() {
       window.removeEventListener("blur", blur);
     };
   }, [menu]);
-  // Item being renamed in place.
-  const [renaming, setRenaming] = useState<{ side: Side; name: string } | null>(null);
+  // Item being renamed in place, and its folder.
+  const [renaming, setRenaming] = useState<{ side: Side; name: string; dir: string } | null>(null);
   const hintTimer = useRef<number | undefined>(undefined);
   const setHint = (h: string) => {
     setHintText(h);
@@ -115,22 +121,20 @@ export default function SftpApp() {
   const sftpIdRef = useRef("");
 
   // History: a new folder pushes the previous one on "back" and clears "forward"; going back /
-  // forward moves it to the other list. Max 50 per list.
+  // forward moves it to the other list (once the folder is shown: one that could not be opened
+  // stays where it was).
   const shownPath = useRef<Record<Side, string>>({ local: "", remote: "" });
   const recordNav = (side: Side, to: string, how: Nav) => {
     const from = shownPath.current[side];
     shownPath.current[side] = to;
-    if (!from || from === to) return;
-    setHist((h) => {
-      const { back, fwd } = h[side];
-      const next =
-        how === "back"
-          ? { back, fwd: [...fwd, from].slice(-50) }
-          : how === "fwd"
-            ? { back: [...back, from].slice(-50), fwd }
-            : { back: [...back, from].slice(-50), fwd: [] };
-      return { ...h, [side]: next };
-    });
+    if (!from || (from === to && how === "push")) return;
+    setHist((h) => ({ ...h, [side]: hopped(h[side], from, how) }));
+  };
+  /** The same folder read again keeps what was selected there (and is still there). */
+  const listed = (p: Pane, l: { path: string; entries: SftpEntry[] }): Pane => {
+    const names = new Set(p.path === l.path ? l.entries.map((e) => e.name) : []);
+    const kept = (n: string | null) => (n !== null && names.has(n) ? n : null);
+    return { path: l.path, entries: l.entries, sel: p.sel.filter((n) => names.has(n)), loading: false, error: null, cursor: kept(p.cursor), anchor: kept(p.anchor) };
   };
 
   /** Each side's latest listing request: an older answer arriving later (a slow refresh, the
@@ -148,7 +152,7 @@ export default function SftpApp() {
       recordNav("local", l.path, how);
       setLocal((p) => {
         if (p.path !== l.path) setFilters((f) => ({ ...f, local: "" }));
-        return { path: l.path, entries: l.entries, sel: [], loading: false, error: null, cursor: null, anchor: null };
+        return listed(p, l);
       });
       return l.path;
     } catch (e) {
@@ -168,7 +172,7 @@ export default function SftpApp() {
         recordNav("remote", l.path, how);
         setRemote((p) => {
           if (p.path !== l.path) setFilters((f) => ({ ...f, remote: "" }));
-          return { path: l.path, entries: l.entries, sel: [], loading: false, error: null, cursor: null, anchor: null };
+          return listed(p, l);
         });
         return l.path;
       } catch (e) {
@@ -288,9 +292,11 @@ export default function SftpApp() {
   /** Ask before replacing existing items; returns null when the user cancels. An existing folder
    * is not replaced: what is copied goes into it, files with the same name inside are overwritten
    * (other files in it are kept). */
-  const askOverwrite = async (names: string[], existing: SftpEntry[]): Promise<boolean | null> => {
-    const byName = new Map(existing.map((e) => [e.name, e]));
-    const clash = names.map((n) => byName.get(n)).filter((e): e is SftpEntry => !!e);
+  const askOverwrite = async (names: string[], existing: SftpEntry[], dest: Side): Promise<boolean | null> => {
+    // "Notes.txt" replaces "notes.txt" in a folder of Windows or macOS.
+    const key = (n: string) => (dest === "local" && LOCAL_IGNORES_CASE ? n.normalize("NFC").toLowerCase() : n);
+    const byName = new Map(existing.map((e) => [key(e.name), e]));
+    const clash = [...new Set(names.map((n) => byName.get(key(n))))].filter((e): e is SftpEntry => !!e);
     if (!clash.length) return false;
     const list = (xs: SftpEntry[]) => xs.slice(0, 8).map((e) => e.name).join("\n") + (xs.length > 8 ? `\n… and ${xs.length - 8} more` : "");
     const files = clash.filter((e) => !e.is_dir);
@@ -315,7 +321,7 @@ export default function SftpApp() {
       setRemote((p) => ({ ...p, error: errorMessage(e) }));
       return;
     }
-    const overwrite = await askOverwrite(locals.map(baseName), existing);
+    const overwrite = await askOverwrite(locals.map(baseName), existing, "remote");
     if (overwrite === null) return;
     if (fromPane) markWorked("local", local.path);
     markWorked("remote", remoteDir);
@@ -339,7 +345,7 @@ export default function SftpApp() {
       setLocal((p) => ({ ...p, error: errorMessage(e) }));
       return;
     }
-    const overwrite = await askOverwrite(names, existing);
+    const overwrite = await askOverwrite(names, existing, "local");
     if (overwrite === null) return;
     markWorked("remote", remoteDir);
     markWorked("local", localDir);
@@ -449,15 +455,20 @@ export default function SftpApp() {
   const setPane = (side: Side) => (side === "local" ? setLocal : setRemote);
   const open = (side: Side, name: string) =>
     side === "local" ? loadLocal(localJoin(local.path, name)) : loadRemote(remoteJoin(remote.path, name));
-  /** Back / forward through the folders visited on a side. */
-  const goHist = (side: Side, dir: "back" | "fwd") => {
-    const list = hist[side][dir === "back" ? "back" : "fwd"];
-    const target = list[list.length - 1];
+  /** Back / forward through the folders visited on a side; pressed again while that folder is
+   * still being listed, one more step. Not while a name is being edited there. */
+  const hop = useRef<Record<Side, { dir: "back" | "fwd"; n: number } | null>>({ local: null, remote: null });
+  const goHist = async (side: Side, dir: "back" | "fwd") => {
+    if (renaming?.side === side) return;
+    const list = hist[side][dir];
+    const before = hop.current[side];
+    const how = { dir, n: before?.dir === dir ? before.n + 1 : 1 };
+    const target = list[list.length - how.n];
     if (!target) return;
-    setHist((h) => ({ ...h, [side]: { ...h[side], [dir === "back" ? "back" : "fwd"]: h[side][dir === "back" ? "back" : "fwd"].slice(0, -1) } }));
+    hop.current[side] = how;
     setFocus(side);
-    if (side === "local") loadLocal(target, dir);
-    else loadRemote(target, sftpId, dir);
+    await (side === "local" ? loadLocal(target, how) : loadRemote(target, sftpId, how));
+    if (hop.current[side] === how) hop.current[side] = null;
   };
   const up = (side: Side) => (side === "local" ? loadLocal(localJoin(local.path, "..")) : loadRemote(remoteJoin(remote.path, "..")));
 
@@ -555,6 +566,24 @@ export default function SftpApp() {
     return sel;
   };
 
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  /** After a change made in `dir`: that folder is read again, if it is still the one shown, then
+   * its new item is selected (a filter that would hide it is cleared) or the error is shown. */
+  const showChange = async (side: Side, dir: string, r: { name?: string; error?: string }) => {
+    if (pathsRef.current[side] === dir) await (side === "remote" ? loadRemote(dir) : loadLocal(dir));
+    const { name, error } = r;
+    if (pathsRef.current[side] !== dir) {
+      if (error) setHint(error);
+      return;
+    }
+    if (error) setPane(side)((p) => ({ ...p, error }));
+    if (name === undefined) return;
+    const f = filtersRef.current[side];
+    if (f.trim() && !nameFilter(f).match(name)) setFilters((x) => ({ ...x, [side]: "" }));
+    setPane(side)((p) => (p.path === dir && p.entries.some((e) => e.name === name) ? { ...p, sel: [name], cursor: name, anchor: name } : p));
+  };
+
   const mkdir = (side: Side) =>
     setNameDlg({
       title: side === "remote" ? "New folder on the server" : "New folder on this computer",
@@ -564,30 +593,31 @@ export default function SftpApp() {
         if (side === "remote") await api.sftpMkdir(sftpId, dir, v);
         else await api.sftpMkdirLocal(dir, v);
         markWorked(side, dir);
-        if (await (side === "remote" ? loadRemote(dir) : loadLocal(dir))) setPane(side)((p) => ({ ...p, sel: [v], cursor: v, anchor: v }));
+        await showChange(side, dir, { name: v });
       },
     });
   /** F2 / Ctrl+R: rename the selected item in place. */
   const startRename = (side: Side) => {
     const p = pane(side);
     if (p.sel.length !== 1) return setHint("Select one item to rename.");
-    setRenaming({ side, name: p.sel[0] });
+    setRenaming({ side, name: p.sel[0], dir: p.path });
   };
   const finishRename = async (side: Side, from: string, to: string | null) => {
+    const dir = renaming?.side === side ? renaming.dir : pane(side).path;
     setRenaming(null);
-    const name = to?.trim() ?? "";
-    if (!name || name === from) return;
-    if (name === "." || name === ".." || /[\\/]/.test(name)) return setHint(`"${name}" is not a valid name.`);
-    const dir = pane(side).path;
+    if (to === null || to === from) return;
+    // Spaces around a name are typing slips, unless it already had them.
+    const name = from === from.trim() ? to.trim() : to;
+    if (!name.trim() || name === from) return;
+    if (name === "." || name === ".." || name.includes("/")) return setHint(`"${name}" is not a valid name.`);
     try {
       if (side === "remote") await api.sftpRename(sftpId, dir, from, name);
       else await api.sftpRenameLocal(dir, from, name);
       markWorked(side, dir);
     } catch (e) {
-      setPane(side)((p) => ({ ...p, error: errorMessage(e) }));
-      return;
+      return showChange(side, dir, { error: errorMessage(e) });
     }
-    if (await (side === "remote" ? loadRemote(dir) : loadLocal(dir))) setPane(side)((p) => ({ ...p, sel: [name], cursor: name, anchor: name }));
+    await showChange(side, dir, { name });
   };
   const remove = async () => {
     const names = remote.sel;
@@ -595,13 +625,15 @@ export default function SftpApp() {
     if (busy) return setHint("Wait for the transfers to finish.");
     const list = names.slice(0, 8).join("\n") + (names.length > 8 ? `\n… and ${names.length - 8} more` : "");
     if (!(await ask(`Delete from the server? This cannot be undone; folders are deleted with their contents.\n\n${list}`, { ok: "Delete", danger: true }))) return;
+    const dir = remote.path;
+    let error: string | undefined;
     try {
-      await api.sftpRemove(sftpId, remote.path, names);
-      markWorked("remote", remote.path);
+      await api.sftpRemove(sftpId, dir, names);
+      markWorked("remote", dir);
     } catch (e) {
-      setRemote((p) => ({ ...p, error: errorMessage(e) }));
+      error = errorMessage(e);
     }
-    loadRemote(remote.path);
+    await showChange("remote", dir, { error });
   };
 
   /** Delete on this computer: to the Recycle Bin / Trash, or permanently (Shift+Delete). */
@@ -617,13 +649,15 @@ export default function SftpApp() {
       permanent ? { ok: "Delete permanently", danger: true } : { ok: `Move to the ${BIN}` },
     );
     if (!ok) return;
+    const dir = local.path;
+    let error: string | undefined;
     try {
-      await api.sftpDeleteLocal(local.path, names, permanent);
-      markWorked("local", local.path);
+      await api.sftpDeleteLocal(dir, names, permanent);
+      markWorked("local", dir);
     } catch (e) {
-      setLocal((p) => ({ ...p, error: errorMessage(e) }));
+      error = errorMessage(e);
     }
-    loadLocal(local.path);
+    await showChange("local", dir, { error });
   };
 
   /** Move the keyboard position (and the selection; Shift extends it from the anchor). */
@@ -794,7 +828,8 @@ export default function SftpApp() {
         case "Enter": {
           const en = list[idx];
           if (!en) return;
-          openItem(focus, en.name);
+          // Held down: opened once.
+          if (!e.repeat) openItem(focus, en.name);
           break;
         }
         case "F5":
@@ -970,7 +1005,7 @@ export default function SftpApp() {
                 e.preventDefault();
                 e.currentTarget.blur();
                 moveCursor(side, 0, false);
-              } else if (e.key === "Enter" && list.length) {
+              } else if (e.key === "Enter" && !e.repeat && list.length) {
                 // Enter opens the first folder shown, or selects the first file.
                 const first = list[0];
                 if (first.is_dir) open(side, first.name);
@@ -1046,7 +1081,7 @@ export default function SftpApp() {
             list={list}
             sel={p.sel}
             cursor={focus === side ? p.cursor : null}
-            renaming={renaming?.side === side ? renaming.name : null}
+            renaming={renaming?.side === side && renaming.dir === p.path ? renaming.name : null}
             h={rowHandlers}
           />
           {!p.loading && !p.entries.length && !p.error && <div className="muted small sftp-empty">Empty folder</div>}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import { ask } from "./dialogs";
@@ -70,7 +70,7 @@ export function newSpec(kind: LiveSourceKind, st: StateView): LiveSourceSpec {
   };
 }
 
-/** One server in Settings › Sources. */
+/** One server in Settings › Lists. */
 export function LiveSourceRow(props: { inv: Inventory; src: LiveSource; busy: boolean; onSync: () => void; onEdit: () => void; reload: () => void; toast: ToastFn }) {
   const l = props.src;
   const every = SYNC_CHOICES.find(([m]) => m === l.sync_minutes)?.[1].toLowerCase() ?? `every ${l.sync_minutes} min`;
@@ -144,9 +144,23 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
   // Editing: the saved token stays only while the server and trust settings stay the same.
   const savedToken = !!props.source?.has_token;
   const retype = savedToken && props.source !== null && tokenScopeChanged(spec, props.source);
+  // A test's result belongs to what was tested: one that arrives after a change is dropped.
+  const gen = useRef(0);
+  const untested = () => {
+    gen.current++;
+    setTest(null);
+  };
   const set = (patch: Partial<LiveSourceSpec>) => {
     setSpec((s) => ({ ...s, ...patch }));
-    setTest(null);
+    untested();
+  };
+  // A trusted certificate is one server's: another address starts without it (back to the saved
+  // address, back to its certificate, unless the user forgot it here).
+  const forgot = useRef(false);
+  const setUrl = (url: string) => {
+    const saved = props.source;
+    const back = !!saved && !forgot.current && url.trim() === saved.url.trim();
+    set({ url, cert_sha256: back ? saved.cert_sha256 : null });
   };
   const current = (): LiveSourceSpec => ({
     ...spec,
@@ -158,11 +172,13 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
 
   const runTest = async (s: LiveSourceSpec = current()) => {
     setBusy("test");
-    setTest(null);
+    untested();
+    const mine = gen.current;
+    const show = (r: LiveTestResult) => mine === gen.current && setTest(r);
     try {
-      setTest(await api.liveSourceTest(s, token || null));
+      show(await api.liveSourceTest(s, token || null));
     } catch (e) {
-      setTest({ ok: false, count: 0, skipped: 0, sample: [], error: errorMessage(e), fingerprint: null, cert_changed: false });
+      show({ ok: false, count: 0, skipped: 0, sample: [], error: errorMessage(e), fingerprint: null, cert_changed: false });
     } finally {
       setBusy(null);
     }
@@ -203,7 +219,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
         <Field label="Server address" hint={zbx ? "Zabbix web interface URL." : "Usually port 8006."}>
           <input
             value={spec.url}
-            onChange={(e) => set({ url: e.target.value })}
+            onChange={(e) => setUrl(e.target.value)}
             className="mono"
             placeholder={zbx ? "https://zabbix.example.com/zabbix" : "https://pve.example.com:8006"}
           />
@@ -218,7 +234,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
         <SecretInput
           label={zbx ? "API token" : "Token secret"}
           value={token}
-          onChange={(v) => (setToken(v), setTest(null))}
+          onChange={(v) => (setToken(v), untested())}
           placeholder={savedToken && !retype ? "saved; leave empty to keep it" : ""}
         />
       </div>
@@ -234,7 +250,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
       </small>
       <div className="row top">
         <Field label={zbx ? "Only these host groups" : "Only these tags or pools"} hint={zbx ? "Comma-separated, e.g. Linux servers" : "Comma-separated, e.g. prod, pool:infra"}>
-          <input value={filterText} onChange={(e) => (setFilterText(e.target.value), setTest(null))} />
+          <input value={filterText} onChange={(e) => (setFilterText(e.target.value), untested())} />
         </Field>
         <Field label="Keep in sync">
           <select value={spec.sync_minutes} onChange={(e) => set({ sync_minutes: Number(e.target.value) })}>
@@ -263,7 +279,7 @@ export function LiveSourceForm(props: { init: LiveSourceSpec; source: LiveSource
       {spec.cert_sha256 && (
         <p className="small">
           Trusted certificate: <span className="mono">{prettyFingerprint(spec.cert_sha256)}</span>{" "}
-          <button className="link" onClick={() => set({ cert_sha256: null })}>
+          <button className="link" onClick={() => ((forgot.current = true), set({ cert_sha256: null }))}>
             Forget
           </button>
         </p>

@@ -73,10 +73,10 @@ export const THEMES: ThemeDef[] = [
     scheme: "light",
     ui: {
       bg: "#eef6f1", panel: "#fbfefc", panel2: "#e3f0e8", hover: "#d8eadf", border: "#c3dccd", text: "#1d2b24", muted: "#587064",
-      accent: "#1f8a5b", onAccent: "#ffffff", ok: "#2f7d32", warn: "#9a6a00", bad: "#c62828", term: "#fbfefc", termText: "#1d2b24", missing: "#7b4fa0",
+      accent: "#1c8054", onAccent: "#ffffff", ok: "#2f7d32", warn: "#9a6a00", bad: "#c62828", term: "#fbfefc", termText: "#1d2b24", missing: "#7b4fa0",
     },
     terminal: {
-      background: "#fbfefc", foreground: "#1d2b24", cursor: "#1f8a5b", selectionBackground: "#bfe3cf",
+      background: "#fbfefc", foreground: "#1d2b24", cursor: "#1c8054", selectionBackground: "#bfe3cf",
       black: "#1d2b24", red: "#c62828", green: "#1f7a45", yellow: "#8a6100", blue: "#1f5f9a", magenta: "#8a3f8a", cyan: "#17808a", white: "#587064",
       brightBlack: "#44584d", brightRed: "#d84343", brightGreen: "#2a9459", brightYellow: "#a07400", brightBlue: "#2f76b5", brightMagenta: "#a25aa2", brightCyan: "#239aa5", brightWhite: "#7d9488",
     },
@@ -101,7 +101,7 @@ export const THEMES: ThemeDef[] = [
     scheme: "dark",
     ui: {
       bg: "#0f141a", panel: "#161c24", panel2: "#1d2530", hover: "#222c39", border: "#2a3441", text: "#d6dde6", muted: "#8b98a8",
-      accent: "#4b9eff", onAccent: "#ffffff", ok: "#57ab5a", warn: "#d6a33a", bad: "#e5534b", term: "#0d1117", termText: "#d1d7e0", missing: "#a371f7",
+      accent: "#4b9eff", onAccent: "#0f141a", ok: "#57ab5a", warn: "#d6a33a", bad: "#e5534b", term: "#0d1117", termText: "#d1d7e0", missing: "#a371f7",
     },
     terminal: { background: "#0d1117", foreground: "#d1d7e0", cursor: "#6cb6ff", selectionBackground: "#2d4f7c" },
   },

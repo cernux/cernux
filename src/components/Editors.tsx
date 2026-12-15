@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
-import { parseQuickTarget } from "../logic";
+import { authKeepsPassword, changedAi, parseQuickTarget, portNumber } from "../logic";
 import { AiSettingsEditor } from "./Ai";
 import type { AgentIdentityView, AiConfig, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig, SudoMethod } from "../types";
 import { Field, Modal, StateBadge, SecretInput } from "./ui";
@@ -10,6 +10,12 @@ type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
 
 /** Ways of logging in that use a password saved in Cernux (alone, or after the key). */
 const usesSavedPassword = (a: ProfileAuth["type"]) => a === "saved_password" || a === "key_file" || a === "agent";
+
+/** `now` if it was changed in the editor. What was not is left out of a save: it may have changed
+ * elsewhere meanwhile (an entry remembered by a connection, an assistant's answer). */
+const ifChanged = <T,>(was: T | undefined, now: T): T | undefined => (JSON.stringify(was) === JSON.stringify(now) ? undefined : now);
+
+const BAD_PORT = "The port must be a number from 1 to 65535.";
 
 export const SUDO_METHODS: { value: SudoMethod; label: string }[] = [
   { value: "sudo_i", label: "sudo -i" },
@@ -137,6 +143,8 @@ function LoginKeyField(props: { value: LoginKey | null; onChange: (v: LoginKey |
 
 export function HostEditor(props: { host: Host; state: StateView; onClose: () => void; toast: ToastFn }) {
   const h = props.host;
+  const [was] = useState(h); // as it was when the editor opened
+  const [busy, setBusy] = useState(false);
   const [port, setPort] = useState(String(h.port));
   const [hostname, setHostname] = useState(h.hostname ?? "");
   const [label, setLabel] = useState(h.label ?? "");
@@ -147,19 +155,23 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
   const providerName = (id: string) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)";
 
   const save = async () => {
+    const portNo = portNumber(port);
+    if (portNo === null) return props.toast("error", BAD_PORT);
+    setBusy(true);
     try {
       await api.hostUpdate(h.id, {
-        port: Number(port),
+        port: portNo,
         hostname: hostname || null,
         label: label || null,
         username: username || null,
-        sudo,
-        login_key: JSON.stringify(loginKey) === JSON.stringify(h.login_key ?? null) ? undefined : loginKey,
-        ai,
+        sudo: ifChanged(was.sudo, sudo),
+        login_key: ifChanged(was.login_key ?? null, loginKey),
+        ai: changedAi(was.ai ?? {}, ai),
       });
       props.onClose();
     } catch (e) {
       props.toast("error", errorMessage(e));
+      setBusy(false);
     }
   };
 
@@ -199,7 +211,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
         ))}
       </ul>
       <div className="actions">
-        <button className="primary" onClick={save}>
+        <button className="primary" disabled={busy} onClick={save}>
           Save
         </button>
         <button onClick={props.onClose}>Cancel</button>
@@ -208,11 +220,19 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
   );
 }
 
-export function ProfileEditor(props: { profile: Profile | null; state: StateView; onClose: () => void; toast: ToastFn; prefill?: string }) {
+export function ProfileEditor(props: {
+  profile: Profile | null;
+  state: StateView;
+  onClose: () => void;
+  toast: ToastFn;
+  prefill?: { text: string; n: number };
+}) {
   const p = props.profile;
+  const [was] = useState(p); // as it was when the editor opened
+  const [busy, setBusy] = useState(false);
   const st = props.state;
   // Quick connect: `user@host:port` typed in the main window's search (new connection only).
-  const quick = !p && props.prefill ? parseQuickTarget(props.prefill) : null;
+  const quick = !p && props.prefill ? parseQuickTarget(props.prefill.text) : null;
   const [name, setName] = useState(p?.name ?? "");
   const [contextId, setContextId] = useState<string>(p?.context_id ?? "");
   // Sidebar list: "" = Manual connections, "__new" = new list, otherwise an inventory id.
@@ -234,10 +254,30 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
   // A new connection already created by an earlier Save whose password could not be saved: the
   // next Save updates it (no second connection).
   const createdId = useRef<string | null>(null);
-  // The backend forgets the saved password when the address, port or user changes.
-  const serverChanged = !!p && (address !== p.address || Number(port) !== p.port || username !== p.username);
+  const context = listInv ? listInv.context_id : contextId || null;
+  // Another address typed in the main window's search while this window was open: it is the one
+  // the user wants now (the other fields stay).
+  const prefilled = useRef(props.prefill?.n);
+  useEffect(() => {
+    if (!props.prefill || props.prefill.n === prefilled.current) return;
+    prefilled.current = props.prefill.n;
+    const q = p ? null : parseQuickTarget(props.prefill.text);
+    if (!q) return;
+    setAddress(q.address);
+    setPort(String(q.port ?? st.settings.default_port));
+    setUsername(q.username);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.prefill]);
+  // The backend forgets the saved password with another server account (the same address in
+  // another context can be another machine), or a way of logging in that cannot use it.
+  const serverChanged =
+    !!p && (address.trim() !== p.address || Number(port) !== p.port || username.trim() !== p.username || context !== (p.context_id ?? null));
+  const forgetsPw = !!p && !authKeepsPassword(p.auth, ifChanged(was?.auth, auth) ?? p.auth, username);
 
   const save = async () => {
+    const portNo = portNumber(port);
+    if (portNo === null) return props.toast("error", BAD_PORT);
+    setBusy(true);
     let id: string;
     try {
       id = await api.profileSave({
@@ -245,16 +285,17 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         name: name || address,
         context_id: contextId || null,
         address,
-        port: Number(port),
-        username,
-        auth,
-        sudo,
-        login_key: JSON.stringify(loginKey) === JSON.stringify(p?.login_key ?? null) ? undefined : loginKey,
+        port: portNo,
+        username: ifChanged(was?.username, username),
+        auth: ifChanged(was?.auth, auth),
+        sudo: ifChanged(was?.sudo, sudo),
+        login_key: ifChanged(was?.login_key ?? null, loginKey),
         list_id: listId && listId !== "__new" ? listId : null,
         new_list_name: listId === "__new" ? newList.trim() || null : null,
-        ai,
+        ai: changedAi(was?.ai ?? {}, ai),
       });
     } catch (e) {
+      setBusy(false);
       return props.toast("error", errorMessage(e));
     }
     if (!p) createdId.current = id;
@@ -263,6 +304,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
       try {
         await api.profileSetPassword(id, newPw);
       } catch (e) {
+        setBusy(false);
         return props.toast("error", `Connection saved, but not its password: ${errorMessage(e)}`);
       }
     }
@@ -280,7 +322,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
 
   const searchProviders = async () => {
     try {
-      const r = await api.credentialsSearch({ type: "address", address, context_id: contextId || null }, "all_allowed", []);
+      const r = await api.credentialsSearch({ type: "address", address: address.trim(), context_id: context }, "all_allowed", []);
       setFound(r.results);
     } catch (e) {
       props.toast("error", errorMessage(e));
@@ -337,9 +379,9 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         </Field>
       </div>
       {p && hasPw && (
-        <p className={serverChanged ? "warn-text small" : "muted small"}>Changing the address, port or user forgets the saved password.</p>
+        <p className={serverChanged ? "warn-text small" : "muted small"}>Changing the address, port, user or context forgets the saved password.</p>
       )}
-      {p && hasPw && !usesSavedPassword(auth.type) && (
+      {p && hasPw && !serverChanged && forgetsPw && (
         <p className="warn-text small">Saving forgets the saved password: this method does not use it.</p>
       )}
       <Field label="Authentication">
@@ -383,7 +425,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
           <button
             onClick={async () => {
               const f = await open({ multiple: false, directory: false, title: "Select private key" });
-              if (typeof f === "string") setAuth({ type: "key_file", path: f, passphrase_ref: null });
+              if (typeof f === "string") setAuth({ type: "key_file", path: f, passphrase_ref: null, entry: auth.entry });
             }}
           >
             Browse…
@@ -452,7 +494,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
           {identities && (
             <select
               value={auth.fingerprint ?? ""}
-              onChange={(e) => setAuth({ type: "agent", fingerprint: e.target.value || null })}
+              onChange={(e) => setAuth({ type: "agent", fingerprint: e.target.value || null, entry: auth.entry })}
             >
               <option value="">Ask when connecting</option>
               {identities.map((i) => (
@@ -505,7 +547,7 @@ export function ProfileEditor(props: { profile: Profile | null; state: StateView
         <button
           className="primary"
           disabled={
-            !address || (!username && auth.type !== "search" && auth.type !== "provider_ref") || (listId === "__new" && !newList.trim())
+            busy || !address.trim() || (!username && auth.type !== "search" && auth.type !== "provider_ref") || (listId === "__new" && !newList.trim())
           }
           onClick={save}
         >

@@ -20,6 +20,9 @@ export default function DialogApp() {
   const [st, setSt] = useState<StateView | null>(null);
   const [version, setVersion] = useState("");
   const [paths, setPaths] = useState<string[]>([]);
+  // New manual connection: the `user@host:port` typed in the main window's search, also when this
+  // window was already open (`n`: typed again).
+  const [prefill, setPrefill] = useState<{ text: string; n: number } | undefined>(undefined);
   const [err, setErr] = useState<string | null>(null);
   const { toasts, toast, dismiss } = useToasts();
   const kindRef = useRef<string | null>(null);
@@ -42,7 +45,8 @@ export default function DialogApp() {
       .then((i) => {
         kindRef.current = i.kind;
         setInit(i);
-        setPaths(i.paths);
+        if (i.kind === "import") setPaths(i.paths);
+        else if (i.kind === "profile" && i.paths[0]) setPrefill({ text: i.paths[0], n: 0 });
       })
       .catch((e) => setErr(errorMessage(e)));
     api
@@ -51,11 +55,16 @@ export default function DialogApp() {
       .catch(() => {});
     reload();
     const unState = listen("state-changed", () => reload());
-    // Files dropped on the main window while this Import window is open.
+    // Files dropped on the main window while this Import window is open, or an address typed in
+    // its search while this "New manual connection" window is.
     const unPaths = listen("import-paths", () => {
       api
         .dialogTakePaths()
-        .then((p) => p.length && addPaths(p))
+        .then((p) => {
+          if (!p.length) return;
+          if (kindRef.current === "profile") setPrefill((cur) => ({ text: p[p.length - 1], n: (cur?.n ?? 0) + 1 }));
+          else addPaths(p);
+        })
         .catch(() => {});
     });
     // Files dropped on this window (Import only).
@@ -97,7 +106,7 @@ export default function DialogApp() {
   else if (init.kind === "profile")
     body =
       init.id === "new" || profile ? (
-        <ProfileEditor profile={profile ?? null} state={st} onClose={close} toast={toast} prefill={init.id === "new" ? init.paths[0] : undefined} />
+        <ProfileEditor profile={profile ?? null} state={st} onClose={close} toast={toast} prefill={init.id === "new" ? prefill : undefined} />
       ) : (
         <div className="center muted">This connection no longer exists.</div>
       );

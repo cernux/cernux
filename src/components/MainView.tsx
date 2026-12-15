@@ -5,7 +5,7 @@ import { api, errorMessage } from "../api";
 import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import { t } from "../i18n";
-import { filterHosts, parseQuickTarget, sortByAddress } from "../logic";
+import { filterHosts, parseQuickTarget, profileMatches, sortByAddress } from "../logic";
 import type { AiOpenRequest, Host, Inventory, Profile, SessionInfo, StateView, SyncReport, SaveOffer } from "../types";
 import ConnectFlow, { FlowSpec } from "./ConnectFlow";
 import SavePasswordDialog from "./SavePasswordDialog";
@@ -19,6 +19,7 @@ import { clearLegacyCollapsed, getSidebarWidth, getZoom, setSidebarWidth, SIDEBA
 import { HostTree } from "./HostTree";
 import { FirstRun } from "./FirstRun";
 import { ListApplyDialog } from "./ListApply";
+import { openSftp } from "./sftp/open";
 
 interface Tab {
   sessionId: string;
@@ -331,11 +332,14 @@ export default function MainView() {
     return { cols: Math.max(20, Math.floor(w / 7.8)), rows: Math.max(5, Math.floor(h / 17)) };
   };
 
-  const startFlow = (spec: Omit<FlowSpec, "key" | "size">) => {
-    const key =
+  const flowSeq = useRef(0);
+  const startFlow = (spec: Omit<FlowSpec, "key" | "subject" | "size">) => {
+    const subject =
       (spec.target.type === "host" ? `h:${spec.target.host_id}` : `p:${spec.target.profile_id}`) + (spec.purpose === "sftp" ? ":sftp" : "");
-    if (flows.some((f) => f.key === key)) return; // avoid double triggers
-    setFlows((f) => [...f, { ...spec, key, size: termSize() }]);
+    // One at a time (a double-click). A connection already open that is still becoming root does
+    // not stop another one to the same server.
+    if (flows.some((f) => f.subject === subject && !f.connected)) return;
+    setFlows((f) => [...f, { ...spec, subject, key: `${subject}#${++flowSeq.current}`, size: termSize() }]);
   };
 
   const connectHost = (h: Host, mode: FlowSpec["mode"] = "auto", asRoot = false) =>
@@ -463,7 +467,7 @@ export default function MainView() {
     const h = p.subject.startsWith("p:") ? undefined : st?.hosts.find((x) => x.id === p.subject);
     const pr = p.subject.startsWith("p:") ? st?.profiles.find((x) => `p:${x.id}` === p.subject) : undefined;
     const key = h ? `h:${h.id}` : pr ? `p:${pr.id}` : "";
-    const busy = () => flowsRef.current.some((f) => f.key === key);
+    const busy = () => flowsRef.current.some((f) => f.subject === key && !f.connected);
     if ((!h && !pr) || busy()) {
       api.aiOpenDone(p.id).catch(() => {});
       return;
@@ -704,12 +708,11 @@ export default function MainView() {
   }, [filtered]);
   // Manual connections by list ("" = Manual connections: no list, or a list that no longer exists).
   const profilesByList = useMemo(() => {
-    const q = query.toLowerCase();
-    const lists = new Set(st?.inventories.map((i) => i.id));
+    const lists = new Map(st?.inventories.map((i) => [i.id, i.name]));
     const m = new Map<string, Profile[]>();
     for (const p of st?.profiles ?? []) {
-      if (q && !`${p.name} ${p.address} ${p.username}`.toLowerCase().includes(q)) continue;
       const k = p.list_id && lists.has(p.list_id) ? p.list_id : "";
+      if (!profileMatches(p, lists.get(k) ?? "", query)) continue;
       const l = m.get(k);
       if (l) l.push(p);
       else m.set(k, [p]);
@@ -892,7 +895,7 @@ export default function MainView() {
                   title="SFTP on this connection"
                   onClick={(e) => {
                     e.stopPropagation();
-                    api.sftpFromSession(tab.sessionId).catch((err) => toast("error", errorMessage(err)));
+                    openSftp(tab.sessionId).catch((err) => toast("error", errorMessage(err)));
                   }}
                 >
                   <IconFolder />
@@ -953,7 +956,7 @@ export default function MainView() {
                   <button onClick={() => (setMenu(null), becomeRoot(live.sessionId))}>Become root</button>
                 )}
                 {!live.closed && (
-                  <button onClick={() => (setMenu(null), api.sftpFromSession(live.sessionId).catch((err) => toast("error", errorMessage(err))))}>
+                  <button onClick={() => (setMenu(null), openSftp(live.sessionId).catch((err) => toast("error", errorMessage(err))))}>
                     SFTP on this connection
                   </button>
                 )}
@@ -1052,6 +1055,7 @@ export default function MainView() {
           providerName={(id) => st.providers.find((p) => p.id === id)?.name ?? "a password manager"}
           onSessionChanged={refreshLive}
           onConnected={(sid, title) => {
+            setFlows((fs) => fs.map((x) => (x.key === f.key ? { ...x, connected: true } : x)));
             // The dropped session it replaces is closed for good (its output is no longer kept).
             if (f.replaces && tabsRef.current.some((x) => x.sessionId === f.replaces && x.closed)) api.sessionClose(f.replaces).catch(() => {});
             setTabs((ts) => {

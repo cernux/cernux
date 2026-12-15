@@ -10,6 +10,10 @@ import { SudoMethodSelect } from "./Editors";
 
 export interface FlowSpec {
   key: string;
+  /** What it connects to (`h:<id>` / `p:<id>`, `:sftp`): one at a time is being connected. */
+  subject: string;
+  /** Its terminal is open; it only waits for "Become root" now. */
+  connected?: boolean;
   target: Target;
   host?: Host;
   profile?: Profile;
@@ -37,6 +41,7 @@ const STAGES: Record<string, string> = {
   key_login: "Logging in with your SSH key…",
   authenticating: "Authenticating…",
   opening_shell: "Opening terminal…",
+  opening_sftp: "Opening SFTP…",
 };
 
 export default function ConnectFlow(props: {
@@ -196,6 +201,7 @@ export default function ConnectFlow(props: {
     if (closedRef.current) {
       // Cancelled by the user: a session that still opened is closed again (no tab for it).
       if (ev.type === "connected") api.sessionClose(ev.session_id).catch(() => {});
+      else if (ev.type === "sftp_ready") api.sftpDiscard(ev.sftp_id).catch(() => {});
       return;
     }
     if (!mounted.current) return;

@@ -10,6 +10,7 @@ export function Security(props: { toast: ToastFn }) {
   const [n2, setN2] = useState("");
   const [busy, setBusy] = useState(false);
   const change = async () => {
+    if (busy || !cur || !n1) return;
     if (n1 !== n2) return props.toast("error", "The new passwords do not match.");
     setBusy(true);
     try {

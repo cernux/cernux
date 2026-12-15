@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { Modal } from "./ui";
 
 /**
@@ -32,16 +33,28 @@ export function askText(title: string, value = ""): Promise<string | null> {
 
 export function DialogHost() {
   const [queue, setQueue] = useState<Req[]>([]);
+  const all = useRef<Req[]>([]);
+  const change = (q: Req[]) => {
+    all.current = q;
+    setQueue(q);
+  };
   useEffect(() => {
-    push = (r) => setQueue((q) => [...q, r]);
+    push = (r) => change([...all.current, r]);
+    // Locked: what was being asked is over (nothing is confirmed, nothing stays over the lock screen).
+    const un = listen("app-locked", () => {
+      const q = all.current;
+      change([]);
+      for (const r of q) (r.resolve as (x: boolean | null) => void)(r.kind === "confirm" ? false : null);
+    });
     return () => {
       push = null;
+      un.then((f) => f());
     };
   }, []);
   const cur = queue[0];
   if (!cur) return null;
   const done = (v: boolean | string | null) => {
-    setQueue((q) => q.filter((r) => r.id !== cur.id));
+    change(all.current.filter((r) => r.id !== cur.id));
     (cur.resolve as (x: typeof v) => void)(v);
   };
   if (cur.kind === "confirm")

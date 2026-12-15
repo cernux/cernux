@@ -128,10 +128,11 @@ export const api = {
       hostname: string | null;
       label: string | null;
       username: string | null;
-      sudo: SudoConfig;
+      /** undefined = keep */
+      sudo?: SudoConfig;
       /** undefined = keep, null = forget */
       login_key?: LoginKey | null;
-      /** undefined = keep */
+      /** The assistants changed; the others keep theirs. */
       ai?: Record<string, AiConfig>;
     },
   ) => invoke<void>("host_update", { hostId, patch }),
@@ -177,14 +178,15 @@ export const api = {
     context_id: string | null;
     address: string;
     port: number;
-    username: string;
-    auth: ProfileAuth;
-    sudo: SudoConfig;
+    /** undefined = keep (existing connections) */
+    username?: string;
+    auth?: ProfileAuth;
+    sudo?: SudoConfig;
     /** undefined = keep, null = forget */
     login_key?: LoginKey | null;
     list_id?: string | null;
     new_list_name?: string | null;
-    /** undefined = keep */
+    /** The assistants changed; the others keep theirs. */
     ai?: Record<string, AiConfig>;
   }) => invoke<string>("profile_save", { input }),
   /** Remember the entry that worked for a manual connection (login, or a key's passphrase). */
@@ -286,6 +288,8 @@ export const api = {
 
   sftpFromSession: (sessionId: string) => invoke<void>("sftp_from_session", { sessionId }),
   sftpOpenWindow: (sftpId: string) => invoke<void>("sftp_open_window", { sftpId }),
+  /** Close an SFTP connection whose window will not be opened (cancelled as it became ready). */
+  sftpDiscard: (sftpId: string) => invoke<void>("sftp_discard", { sftpId }),
   sftpWindowInfo: () => invoke<SftpWindowInfo>("sftp_window_info"),
   /** Remember the folders shown for this host (encrypted vault). */
   sftpSavePaths: (sftpId: string, local: string | null, remote: string | null) =>

@@ -6,6 +6,7 @@ import { useActivityPing } from "../activity";
 import TerminalView from "./LazyTerminal";
 import { IconFolder, IconReattach } from "./icons";
 import { AiTabButtons, useAiStatus } from "./Ai";
+import { openSftp } from "./sftp/open";
 
 /**
  * A detached terminal window showing one backend session. No toolbar, small floating buttons:
@@ -124,7 +125,7 @@ export default function DetachedApp() {
           aria-label="SFTP"
           onClick={() => {
             setErr2(null);
-            api.sftpFromSession(sid).catch((e) => setErr2(errorMessage(e)));
+            openSftp(sid).catch((e) => setErr2(errorMessage(e)));
           }}
         >
           <IconFolder />

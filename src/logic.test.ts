@@ -1,6 +1,8 @@
 import {
   parseQuickTarget,
+  authKeepsPassword,
   autoPick,
+  changedAi,
   clipboardPreview,
   compareAddress,
   countChars,
@@ -16,12 +18,15 @@ import {
   filterHosts,
   hostBadge,
   passwordStrength,
+  portNumber,
+  profileMatches,
   rememberedCredential,
   sortByAddress,
   splitInput,
   splitUtf8,
 } from "./logic";
-import type { Host, ProviderResult } from "./types";
+import { hopped } from "./components/sftp/model";
+import type { Host, ProfileAuth, ProviderResult } from "./types";
 
 const host = (over: Partial<Host>): Host => ({
   id: "h",
@@ -327,5 +332,57 @@ describe("hasControlChars", () => {
   });
   it("accepts ordinary paths", () => {
     for (const t of ["/home/u/notes.txt", "C:\\Users\\u\\a b.txt", "résumé (1).pdf", "日本語.log"]) expect(hasControlChars(t), t).toBe(false);
+  });
+});
+
+describe("manual connections in the search", () => {
+  const p = { name: "Router", address: "10.1.1.1", username: "admin" };
+  it("trims the text and looks in the list's name, as for hosts", () => {
+    expect(profileMatches(p, "Client B", " router ")).toBe(true);
+    expect(profileMatches(p, "Client B", "client b")).toBe(true);
+    expect(profileMatches(p, "", "client b")).toBe(false);
+    expect(profileMatches(p, "", "  ")).toBe(true);
+  });
+});
+
+describe("portNumber", () => {
+  it("accepts 1 to 65535 only", () => {
+    expect(["22", " 2222 ", "65535"].map(portNumber)).toEqual([22, 2222, 65535]);
+    expect(["", "0", "65536", "99999", "123456", "a"].map(portNumber)).toEqual([null, null, null, null, null, null]);
+  });
+});
+
+describe("changedAi", () => {
+  it("only the assistants changed in the editor; a removed setting is the default", () => {
+    const was = { a: { access: "approve", tab: "read" }, b: { access: "free", tab: "none", root: true } } as const;
+    expect(changedAi(was, was)).toBeUndefined();
+    expect(changedAi({}, { c: { access: "ask", tab: "none" } })).toBeUndefined();
+    expect(changedAi(was, { a: was.a })).toEqual({ b: { access: "ask", tab: "none" } });
+    expect(changedAi(was, { a: was.a, b: { access: "free", tab: "none" } })).toEqual({ b: { access: "free", tab: "none" } });
+  });
+});
+
+describe("authKeepsPassword", () => {
+  const entry = (credential_ref: string): ProfileAuth => ({ type: "provider_ref", provider_id: "kp", credential_ref });
+  it("as the backend: ways that use it, or the same manager login", () => {
+    expect(authKeepsPassword({ type: "saved_password" }, { type: "agent", fingerprint: null }, "")).toBe(true);
+    expect(authKeepsPassword({ type: "saved_password" }, { type: "ask_password" }, "u")).toBe(false);
+    expect(authKeepsPassword({ type: "saved_password" }, entry("1"), "u")).toBe(false);
+    expect(authKeepsPassword(entry("1"), entry("1"), "")).toBe(true);
+    expect(authKeepsPassword(entry("1"), entry("2"), "")).toBe(false);
+    expect(authKeepsPassword(entry("1"), entry("2"), "u")).toBe(true);
+  });
+});
+
+describe("SFTP folder history", () => {
+  it("back, forward and several steps at once keep every folder", () => {
+    let h = hopped({ back: [], fwd: [] }, "/a", "push");
+    h = hopped(h, "/b", "push");
+    expect(h).toEqual({ back: ["/a", "/b"], fwd: [] }); // now in /c
+    expect(hopped(h, "/c", { dir: "back", n: 1 })).toEqual({ back: ["/a"], fwd: ["/c"] });
+    const two = hopped(h, "/c", { dir: "back", n: 2 }); // now in /a
+    expect(two).toEqual({ back: [], fwd: ["/c", "/b"] });
+    expect(hopped(two, "/a", { dir: "fwd", n: 2 })).toEqual({ back: ["/a", "/b"], fwd: [] });
+    expect(hopped(two, "/a", "push")).toEqual({ back: ["/a"], fwd: [] });
   });
 });

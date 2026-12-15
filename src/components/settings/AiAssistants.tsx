@@ -32,7 +32,9 @@ export function AiAssistants(props: { state: StateView; reload: () => void; toas
       .settingsPatch(change)
       .then(() => props.reload())
       .catch(fail);
-  const add = () =>
+  const [adding, setAdding] = useState(false);
+  const add = () => {
+    setAdding(true);
     api
       .aiClientAdd(kind, name.trim() || aiKindLabel(kind))
       .then((id) => {
@@ -40,7 +42,9 @@ export function AiAssistants(props: { state: StateView; reload: () => void; toas
         props.reload();
         setOpen(id);
       })
-      .catch(fail);
+      .catch(fail)
+      .finally(() => setAdding(false));
+  };
   return (
     <div className="settings-tab ai-tab">
       <p className="small">
@@ -80,7 +84,9 @@ export function AiAssistants(props: { state: StateView; reload: () => void; toas
           ))}
         </select>
         <input aria-label="Its name in Cernux" placeholder={aiKindLabel(kind)} maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
-        <button onClick={add}>Add</button>
+        <button disabled={adding} onClick={add}>
+          Add
+        </button>
       </div>
       <small className="hint">Shown on its terminal tabs and approval bars.</small>
       <h3>Your responsibility</h3>

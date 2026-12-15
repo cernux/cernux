@@ -1,5 +1,5 @@
 // Pure UI logic (unit-tested in logic.test.ts).
-import type { Host, Inventory, Profile, ProviderResult } from "./types";
+import type { AiConfig, Host, Inventory, Profile, ProfileAuth, ProviderResult } from "./types";
 
 /**
  * Entry to try directly (no search) when connecting: the host's remembered choice, or the
@@ -104,6 +104,38 @@ export function filterHosts(hosts: Host[], inventories: Inventory[], q: string):
       (h.username ?? "").toLowerCase().includes(s) ||
       h.inventory_ids.some((id) => (invNames.get(id) ?? "").includes(s)),
   );
+}
+
+/** Manual connection matching the search: its name, address, username or list (as filterHosts). */
+export function profileMatches(p: Pick<Profile, "name" | "address" | "username">, listName: string, q: string): boolean {
+  const s = q.trim().toLowerCase();
+  return !s || [p.name, p.address, p.username, listName].some((x) => x.toLowerCase().includes(s));
+}
+
+/** The port typed in a field, or null when it is not one (1 to 65535). */
+export function portNumber(text: string): number | null {
+  const n = /^\d{1,5}$/.test(text.trim()) ? Number(text) : 0;
+  return n >= 1 && n <= 65535 ? n : null;
+}
+
+/** What an editor changed in the assistants' settings since it was opened (undefined: nothing).
+ * Only these are sent: the user may answer an assistant's question while the editor is open. An
+ * assistant back to the default has no entry in `now`: its default is sent. */
+export function changedAi(was: Record<string, AiConfig>, now: Record<string, AiConfig>): Record<string, AiConfig> | undefined {
+  const same = (a?: AiConfig, b?: AiConfig) =>
+    (a?.access ?? "ask") === (b?.access ?? "ask") && (a?.tab ?? "none") === (b?.tab ?? "none") && !!a?.root === !!b?.root;
+  const out: Record<string, AiConfig> = {};
+  for (const id of new Set([...Object.keys(was), ...Object.keys(now)]))
+    if (!same(was[id], now[id])) out[id] = now[id] ?? { access: "ask", tab: "none" };
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Will a connection keep the password saved in Cernux with this way of logging in? (As the
+ * backend's `keeps_saved_password`, for the same server account.) */
+export function authKeepsPassword(was: ProfileAuth, now: ProfileAuth, username: string): boolean {
+  if (now.type === "saved_password" || now.type === "key_file" || now.type === "agent") return true;
+  if (was.type !== "provider_ref" || now.type !== "provider_ref") return false;
+  return (was.provider_id === now.provider_id && was.credential_ref === now.credential_ref) || !!username.trim();
 }
 
 /** Hostnames: natural order ("web2" before "web10"), case-insensitive. */

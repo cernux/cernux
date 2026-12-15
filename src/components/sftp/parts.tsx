@@ -171,17 +171,22 @@ export function PathInput(props: { value: string; onGo: (v: string) => void }) {
 export function NameDialog(props: { title: string; value: string; apply: (v: string) => Promise<void>; onClose: () => void }) {
   const [v, setV] = useState(props.value);
   const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const ok = async () => {
+    if (busy) return;
     const name = v.trim();
-    if (!name || name === "." || name === ".." || /[\\/]/.test(name)) {
+    // What else a name may have depends on the side: the backend says so.
+    if (!name || name === "." || name === ".." || name.includes("/")) {
       setErr("Invalid name.");
       return;
     }
+    setBusy(true);
     try {
       await props.apply(name);
       props.onClose();
     } catch (e) {
       setErr(errorMessage(e));
+      setBusy(false);
     }
   };
   return (
@@ -189,7 +194,7 @@ export function NameDialog(props: { title: string; value: string; apply: (v: str
       <input autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ok()} spellCheck={false} />
       {err && <div className="error small">{err}</div>}
       <div className="actions">
-        <button className="primary" onClick={ok}>
+        <button className="primary" disabled={busy} onClick={ok}>
           OK
         </button>
         <button onClick={props.onClose}>Cancel</button>

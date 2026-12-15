@@ -46,7 +46,11 @@ export const HostTree = memo(function HostTree(props: {
   onProfile: (p: Profile) => void;
   onMenu: RowMenu;
 }) {
-  const { st, query, collapsed, connected } = props;
+  const { st, connected } = props;
+  const query = props.query.trim();
+  // A search looks in every group: what it finds is shown, folded or not.
+  const folded = (id: string) => !query && !!props.collapsed[id];
+  const toggle = (id: string) => !query && props.onToggle(id);
   const hostRow = (h: Host, key = h.id) => <HostRow key={key} h={h} badge={hostBadge(h, connected.has(h.id))} onClick={props.onHost} onMenu={props.onMenu} />;
   const profileRow = (p: Profile, key = p.id) => (
     <ProfileRow key={key} p={p} connected={connected.has(`p:${p.id}`)} onClick={props.onProfile} onMenu={props.onMenu} />
@@ -55,10 +59,10 @@ export const HostTree = memo(function HostTree(props: {
     <div className="tree" onKeyDown={onTreeKey}>
       {!query && props.recentItems.length > 0 && (
         <div className="group">
-          <div className="group-head" role="button" tabIndex={-1} onClick={() => props.onToggle("__recent")}>
-            <span className="caret">{collapsed.__recent ? "▸" : "▾"}</span> <b>{t("main.recent")}</b>
+          <div className="group-head" role="button" tabIndex={-1} onClick={() => toggle("__recent")}>
+            <span className="caret">{folded("__recent") ? "▸" : "▾"}</span> <b>{t("main.recent")}</b>
           </div>
-          {!collapsed.__recent &&
+          {!folded("__recent") &&
             props.recentItems.map((x) => ("inventory_ids" in x ? hostRow(x as Host, `r:${x.id}`) : profileRow(x as Profile, `r:${x.id}`)))}
         </div>
       )}
@@ -69,14 +73,14 @@ export const HostTree = memo(function HostTree(props: {
             const hosts = props.hostsByList.get(inv.id) ?? NO_HOSTS;
             const listProfiles = props.profilesByList.get(inv.id) ?? NO_PROFILES;
             if (query && !hosts.length && !listProfiles.length) return null;
-            const c = collapsed[inv.id];
+            const c = folded(inv.id);
             return (
               <div key={inv.id} className="group">
                 <div
                   className="group-head"
                   role="button"
                   tabIndex={-1}
-                  onClick={() => props.onToggle(inv.id)}
+                  onClick={() => toggle(inv.id)}
                   onContextMenu={(e) => props.onMenu(e, { list: inv })}
                   title={inv.sources.join(", ")}
                 >
@@ -90,10 +94,10 @@ export const HostTree = memo(function HostTree(props: {
           }),
       )}
       <div className="group">
-        <div className="group-head" role="button" tabIndex={-1} onClick={() => props.onToggle("__manual")}>
-          <span className="caret">{collapsed.__manual ? "▸" : "▾"}</span> <b>{t("main.manual")}</b>
+        <div className="group-head" role="button" tabIndex={-1} onClick={() => toggle("__manual")}>
+          <span className="caret">{folded("__manual") ? "▸" : "▾"}</span> <b>{t("main.manual")}</b>
         </div>
-        {!collapsed.__manual && (props.profilesByList.get("") ?? NO_PROFILES).map((p) => profileRow(p))}
+        {!folded("__manual") && (props.profilesByList.get("") ?? NO_PROFILES).map((p) => profileRow(p))}
       </div>
       {!st.hosts.length && !st.profiles.length && <p className="muted small pad">{t("main.empty")}</p>}
     </div>
@@ -126,7 +130,7 @@ const HostRow = memo(function HostRow(props: HostRowProps) {
       tabIndex={-1}
       onClick={() => props.onClick(h)}
       onContextMenu={(e) => props.onMenu(e, { host: h })}
-      title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in its source (Settings › Sources)" : ""}`}
+      title={`${h.address}:${h.port}${h.hostname ? ` (${h.hostname})` : ""}${h.missing ? " — no longer in its source (Settings › Lists)" : ""}`}
     >
       <span className={`dot ${props.badge}`} />
       {name ? (

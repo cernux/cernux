@@ -21,9 +21,14 @@ document.addEventListener("contextmenu", (e) => {
 });
 
 // Same browser commands via keyboard: reload, print, save page, view source, history navigation.
-// Bubble phase, so the terminal still receives Ctrl+R (shell history search) and the other keys.
+// Capture phase: fields that keep their keys to themselves (a name being edited, the find bar) must
+// not let the engine reload the window. The terminal's own keys are left alone, so it still receives
+// Ctrl+R (shell history search) and the others.
+const isMac = navigator.platform.toUpperCase().includes("MAC");
 window.addEventListener("keydown", (e) => {
   if ((e.target as HTMLElement | null)?.closest?.(".term-host")) return;
+  // macOS: Option+←/→ moves by word in a text field.
+  if (isMac && e.altKey && isEditable(e.target)) return;
   const k = e.key.toLowerCase();
   const ctrl = e.ctrlKey || e.metaKey;
   if (
@@ -35,7 +40,7 @@ window.addEventListener("keydown", (e) => {
   ) {
     e.preventDefault();
   }
-});
+}, true);
 
 // Theme and scale apply to every window, including the lock screen and detached terminals.
 initPrefs();

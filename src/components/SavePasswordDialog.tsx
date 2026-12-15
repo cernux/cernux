@@ -39,7 +39,7 @@ export default function SavePasswordDialog(props: { offer: SaveOffer; onDone: ()
   const inApp = where.kind !== "manager";
 
   return (
-    <Modal title={`Save the password for ${offer.title}?`} onClose={() => answer(null, false, false)}>
+    <Modal title={`Save the password for ${offer.title}?`} onClose={busy ? undefined : () => answer(null, false, false)}>
       <div className="save-pw-options">
         {offer.providers.map((p) => (
           <label key={p.id} className="check">

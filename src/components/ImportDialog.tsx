@@ -6,14 +6,15 @@ import { Field, Modal } from "./ui";
 
 /**
  * Import text files (any extension) or pasted text. Files are imported by path and become
- * synced sources of the inventory (Settings › Sources). Content is parsed by the backend
+ * synced sources of the inventory (Settings › Lists). Content is parsed by the backend
  * as untrusted data: nothing is executed or sent, only IP addresses are kept, and the original
- * files are never modified. Files dropped on the window while this dialog is open are added.
+ * files are never modified. Files dropped on the window while this dialog is open are added; those
+ * dropped during an import, and the ones that failed or were not reached, wait for the next one.
  */
 export default function ImportDialog(props: {
   state: StateView;
   paths: string[];
-  setPaths: (p: string[]) => void;
+  setPaths: React.Dispatch<React.SetStateAction<string[]>>;
   onClose: () => void;
   toast: (k: "info" | "error" | "ok", t: string) => void;
 }) {
@@ -34,8 +35,10 @@ export default function ImportDialog(props: {
   const choose = async () => {
     const r = await open({ multiple: true, directory: false, title: "Choose files to import" });
     const list = Array.isArray(r) ? r : typeof r === "string" ? [r] : [];
-    if (list.length) setPaths([...paths, ...list.filter((p) => !paths.includes(p))]);
+    if (list.length) setPaths((cur) => [...cur, ...list.filter((p) => !cur.includes(p))]);
   };
+
+  const total = paths.length + (pasted.trim() ? 1 : 0);
 
   const run = async () => {
     setBusy(true);
@@ -43,7 +46,6 @@ export default function ImportDialog(props: {
     setReports([]);
     setErrors([]);
     let inventoryId: string | null = invMode === "__new" ? null : invMode;
-    const total = paths.length + (pasted.trim() ? 1 : 0);
     const metaFor = (name: string) => ({
       inventory_id: inventoryId,
       context_id: inventoryId ? null : ctxMode === "__new" ? null : ctxMode,
@@ -53,15 +55,17 @@ export default function ImportDialog(props: {
     });
     const errs: string[] = [];
     const reps: ImportReport[] = [];
+    const imported = new Set<string>();
     for (const p of paths) {
       if (cancelled.current) break;
       try {
         const r = await api.importPath(p, metaFor(baseName(p)));
         if (!inventoryId && invName) inventoryId = r.inventory_id; // several files, one named list
         reps.push(r);
+        imported.add(p);
         setReports([...reps]);
       } catch (e) {
-        errs.push(errorMessage(e));
+        errs.push(`${baseName(p)}: ${errorMessage(e)}`);
       }
     }
     if (pasted.trim() && !cancelled.current) {
@@ -69,11 +73,12 @@ export default function ImportDialog(props: {
         const r = await api.importFile(new TextEncoder().encode(pasted), { file_name: "Pasted text", ...metaFor("Pasted text") });
         reps.push(r);
         setReports([...reps]);
+        setPasted("");
       } catch (e) {
-        errs.push(errorMessage(e));
+        errs.push(`Pasted text: ${errorMessage(e)}`);
       }
     }
-    setPasted("");
+    setPaths((cur) => cur.filter((p) => !imported.has(p)));
     setErrors(errs);
     setBusy(false);
   };
@@ -91,13 +96,14 @@ export default function ImportDialog(props: {
     }
   };
 
-  const done = reports.length > 0 || errors.length > 0;
+  // The form stays while it runs, with the button to stop it.
+  const done = !busy && (reports.length > 0 || errors.length > 0);
 
   return (
     <Modal title="Import hosts" onClose={busy ? undefined : props.onClose} wide>
       {!done && (
         <>
-          <div className="dropzone" onClick={choose}>
+          <div className="dropzone" onClick={busy ? undefined : choose}>
             {paths.length ? (
               paths.map((p) => (
                 <div key={p} className="mono small" title={p}>
@@ -107,12 +113,12 @@ export default function ImportDialog(props: {
             ) : (
               <>
                 Drop files here or click to choose (any text file or Bitvise .tlp)
-                <div className="small">Files stay in sync. Zabbix, Proxmox VE: Settings › Sources.</div>
+                <div className="small">Files stay in sync. Zabbix, Proxmox VE: Settings › Lists.</div>
               </>
             )}
           </div>
           <Field label="Or paste text (not synced)">
-            <textarea rows={4} value={pasted} onChange={(e) => setPasted(e.target.value)} spellCheck={false} />
+            <textarea rows={4} value={pasted} disabled={busy} onChange={(e) => setPasted(e.target.value)} spellCheck={false} />
           </Field>
           <div className="row">
             <Field label="Context" hint="The same IP in two contexts counts as two hosts.">
@@ -149,15 +155,16 @@ export default function ImportDialog(props: {
                 <input value={invName} onChange={(e) => setInvName(e.target.value)} />
               </Field>
             ) : (
-              <label className="check">
-                <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> New full version (list hosts not in it)
+              <label className="check" title={total > 1 ? "One file at a time" : undefined}>
+                <input type="checkbox" checked={replace && total <= 1} disabled={total > 1} onChange={(e) => setReplace(e.target.checked)} /> New full version
+                (list hosts not in it)
               </label>
             )}
           </div>
           <p className="muted small">Only IP addresses are kept; passwords and keys are ignored. Nothing is run or sent.</p>
           <div className="actions">
             <button className="primary" disabled={busy || (!paths.length && !pasted.trim())} onClick={run}>
-              {busy ? "Importing…" : "Import"}
+              {busy ? `Importing… (${reports.length} of ${total})` : "Import"}
             </button>
             {busy ? (
               <button onClick={() => (cancelled.current = true)}>Stop after this file</button>
@@ -202,6 +209,7 @@ export default function ImportDialog(props: {
             <button className="primary" onClick={props.onClose}>
               Done
             </button>
+            {total > 0 && <button onClick={() => (setReports([]), setErrors([]))}>Back: {total} not imported yet</button>}
           </div>
         </>
       )}

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { TERM_FONTS, termFontStack } from "../../fonts";
 import { getGpuTerminal, getOsc52, getTermFont, setTermFont, getTermFontSize, getTheme, getZoom, setGpuTerminal, setOsc52, setTermFontSize, setTheme, setZoom, TERM_FONT_MAX, TERM_FONT_MIN, THEMES, ThemeName, ZOOM_MAX, ZOOM_MIN } from "../../prefs";
 import { api, errorMessage } from "../../api";
+import { portNumber } from "../../logic";
 import type { Settings, StateView } from "../../types";
 import { Field } from "../ui";
 import { CernuxMark } from "../Brand";
@@ -162,6 +164,9 @@ function TermFont() {
   );
 }
 
+const NUMBERS = ["auto_lock_minutes", "default_port", "keepalive_secs", "max_import_mib"] as const;
+type NumKey = (typeof NUMBERS)[number];
+
 /** Saved as you change it: a box at once, a number when you leave its field (or press Enter). */
 export function General(props: { state: StateView; version: string; reload: () => void; toast: ToastFn }) {
   const [s, setS] = useState<Settings>(props.state.settings);
@@ -185,12 +190,35 @@ export function General(props: { state: StateView; version: string; reload: () =
       .settingsPatch(patch)
       .then(() => (said && props.toast("ok", said), props.reload()))
       .catch((e) => (props.toast("error", errorMessage(e)), setS((x) => ({ ...x, ...pick(props.state.settings, patch) }))));
-  const num = (k: keyof Settings) => ({
-    value: s[k] as number,
+  const saveNum = async (k: NumKey) => {
+    if (s[k] === props.state.settings[k]) return;
+    if (k === "default_port" && portNumber(String(s[k])) === null) {
+      props.toast("error", "The port must be a number from 1 to 65535.");
+      return setS((x) => ({ ...x, [k]: props.state.settings[k] }));
+    }
+    await save({ [k]: s[k] }, "Saved.");
+  };
+  const num = (k: NumKey) => ({
+    value: s[k],
+    maxLength: 5,
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => setS({ ...s, [k]: Number(e.target.value.replace(/\D/g, "")) }),
-    onBlur: () => s[k] !== props.state.settings[k] && save({ [k]: s[k] }, "Saved."),
-    onKeyDown: (e: React.KeyboardEvent) => e.key === "Enter" && s[k] !== props.state.settings[k] && save({ [k]: s[k] }, "Saved."),
+    onBlur: () => saveNum(k),
+    // Esc closes the window: what was typed is kept, as when leaving the field in any other way.
+    onKeyDown: (e: React.KeyboardEvent) => (e.key === "Enter" || e.key === "Escape") && saveNum(k),
   });
+  // Closed with the window's own ×: the field being typed in never loses the focus first.
+  const flush = useRef<() => Promise<unknown>>(async () => {});
+  flush.current = () => Promise.all(NUMBERS.map(saveNum));
+  useEffect(() => {
+    const un = getCurrentWebviewWindow().onCloseRequested(async (e) => {
+      e.preventDefault(); // it closes itself through the backend (no window permissions)
+      await Promise.race([flush.current().catch(() => {}), new Promise((r) => window.setTimeout(r, 2000))]);
+      await api.windowCloseSelf().catch(() => {});
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
   const box = (k: "disconnect_on_lock" | "check_updates") => ({
     checked: s[k],
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => (setS({ ...s, [k]: e.target.checked }), save({ [k]: e.target.checked })),

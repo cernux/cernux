@@ -18,21 +18,30 @@ export function Providers(props: { state: StateView; reload: () => void; toast: 
   const [editing, setEditing] = useState<ProviderView | { kind: ProviderKind } | null>(null);
   const [status, setStatus] = useState<Record<string, { state: string; message: string | null; action: string | null }>>({});
   const [pw, setPw] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState<string | null>(null);
+  // Managers with something running (one does not free the buttons of another).
+  const [busy, setBusyList] = useState<string[]>([]);
+  const setBusy = (id: string, on: boolean) => setBusyList((b) => (on ? [...b, id] : b.filter((_, i) => i !== b.indexOf(id))));
+  const fail = (e: unknown) => props.toast("error", errorMessage(e));
+  const lock = (id: string) =>
+    api
+      .providerLock(id)
+      .then(() => check(id))
+      .catch(fail);
 
   const check = async (id: string) => {
-    setBusy(id);
+    setBusy(id, true);
     try {
       const s = await api.providerStatus(id);
       setStatus((m) => ({ ...m, [id]: s }));
     } catch (e) {
       props.toast("error", errorMessage(e));
     } finally {
-      setBusy(null);
+      setBusy(id, false);
     }
   };
   const auth = async (p: ProviderView, password: string | null) => {
-    setBusy(p.id);
+    if (busy.includes(p.id) || password === "") return;
+    setBusy(p.id, true);
     if (password === null) props.toast("info", `Approve the request in ${p.name}.`);
     try {
       const out = await api.providerAuthenticate(p.id, password);
@@ -42,7 +51,7 @@ export function Providers(props: { state: StateView; reload: () => void; toast: 
       props.toast("error", errorMessage(e));
     } finally {
       setPw((m) => ({ ...m, [p.id]: "" }));
-      setBusy(null);
+      setBusy(p.id, false);
       check(p.id);
     }
   };
@@ -63,20 +72,20 @@ export function Providers(props: { state: StateView; reload: () => void; toast: 
             </div>
             {s?.message && <div className="muted small">{s.message}</div>}
             <div className="provider-actions">
-              <button disabled={busy === p.id} onClick={() => check(p.id)}>
+              <button disabled={busy.includes(p.id)} onClick={() => check(p.id)}>
                 Check status
               </button>
               {p.kind === "onepassword" && (
                 <>
-                  <button disabled={busy === p.id} onClick={() => auth(p, null)}>
-                    {busy === p.id ? "Waiting for 1Password…" : "Sign in"}
+                  <button disabled={busy.includes(p.id)} onClick={() => auth(p, null)}>
+                    {busy.includes(p.id) ? "Waiting for 1Password…" : "Sign in"}
                   </button>
-                  <button onClick={() => api.providerLock(p.id).then(() => check(p.id))}>Sign out</button>
+                  <button onClick={() => lock(p.id)}>Sign out</button>
                 </>
               )}
               {(p.kind === "keepassxc" || p.kind === "keepass2_natmsg") && (
                 <>
-                  <button disabled={busy === p.id} onClick={() => auth(p, null)}>
+                  <button disabled={busy.includes(p.id)} onClick={() => auth(p, null)}>
                     {p.paired_databases ? "Pair another database" : "Pair"}
                   </button>
                   {p.paired_databases > 0 && (
@@ -100,10 +109,10 @@ export function Providers(props: { state: StateView; reload: () => void; toast: 
                     placeholder={p.kind === "passbolt" ? "Passbolt passphrase" : "Bitwarden master password"}
                     onEnter={() => auth(p, pw[p.id] ?? "")}
                   />
-                  <button disabled={busy === p.id || !pw[p.id]} onClick={() => auth(p, pw[p.id] ?? "")}>
+                  <button disabled={busy.includes(p.id) || !pw[p.id]} onClick={() => auth(p, pw[p.id] ?? "")}>
                     Unlock
                   </button>
-                  <button onClick={() => api.providerLock(p.id).then(() => check(p.id))}>Lock</button>
+                  <button onClick={() => lock(p.id)}>Lock</button>
                 </>
               )}
               <button onClick={() => setEditing(p)}>Edit</button>
@@ -158,7 +167,9 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
       (caPath || null) !== (existing.ca_cert_path ?? null) ||
       systemCa !== (existing.use_system_ca ?? true));
 
+  const [saving, setSaving] = useState(false);
   const save = async () => {
+    setSaving(true);
     try {
       await api.providerSave({
         id: existing?.id ?? null,
@@ -181,6 +192,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
       props.onDone();
     } catch (e) {
       props.toast("error", errorMessage(e));
+      setSaving(false);
     }
   };
 
@@ -342,7 +354,7 @@ function ProviderForm(props: { init: ProviderView | { kind: ProviderKind }; onDo
         </p>
       )}
       <div className="actions">
-        <button className="primary" onClick={save}>
+        <button className="primary" disabled={saving} onClick={save}>
           Save
         </button>
         <button onClick={props.onDone}>Cancel</button>

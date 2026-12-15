@@ -60,6 +60,8 @@ export function SourceFiles(props: { state: StateView; reload: () => void; toast
       {withFiles.length === 0 && <p>No sources yet. Add a server above or import files.</p>}
       {withFiles.map((inv) => {
         const missing = st.hosts.filter((h) => h.missing && h.inventory_ids.includes(inv.id));
+        // Only hosts still shown: one may be listed again (a sync) after it was ticked.
+        const sel = missing.map((h) => h.id).filter((id) => checked.includes(id));
         return (
           <div key={inv.id} className="provider-block">
             <b>{inv.name}</b>
@@ -120,10 +122,10 @@ export function SourceFiles(props: { state: StateView; reload: () => void; toast
                   </label>
                 ))}
                 <div className="actions">
-                  <button className="danger" disabled={!checked.length} onClick={() => act(() => api.inventoryRemoveHosts(inv.id, checked))}>
+                  <button className="danger" disabled={!sel.length} onClick={() => act(() => api.inventoryRemoveHosts(inv.id, sel))}>
                     Remove selected from “{inv.name}”
                   </button>
-                  <button disabled={!checked.length} onClick={() => act(() => api.hostsKeep(checked))}>
+                  <button disabled={!sel.length} onClick={() => act(() => api.hostsKeep(sel))}>
                     Keep selected
                   </button>
                 </div>

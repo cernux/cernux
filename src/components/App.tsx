@@ -55,6 +55,7 @@ function Setup(props: { minChars: number; onDone: () => void }) {
   const tooShort = [...pw].length < props.minChars;
 
   const create = async () => {
+    if (busy || tooShort || !pw2) return;
     setErr(null);
     if (pw !== pw2) return setErr(t("setup.mismatch"));
     setBusy(true);
@@ -102,6 +103,7 @@ function Unlock(props: { reason: string | null; legacyImported: boolean; onDone:
   const [confirm, setConfirm] = useState("");
 
   const unlock = async () => {
+    if (busy || !pw) return;
     setBusy(true);
     setErr(null);
     try {
@@ -117,11 +119,15 @@ function Unlock(props: { reason: string | null; legacyImported: boolean; onDone:
   };
 
   const reset = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       await api.vaultReset(confirm);
       props.onReset();
     } catch (e) {
       setErr(errorMessage(e));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -145,7 +151,7 @@ function Unlock(props: { reason: string | null; legacyImported: boolean; onDone:
           <div className="danger-zone">
             <p>{t("unlock.resetExplain")}</p>
             <input value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="RESET" />
-            <button className="danger" disabled={confirm !== "RESET"} onClick={reset}>
+            <button className="danger" disabled={busy || confirm !== "RESET"} onClick={reset}>
               {t("unlock.reset")}
             </button>
           </div>

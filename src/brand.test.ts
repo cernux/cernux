@@ -89,6 +89,8 @@ describe("logo colours follow the theme", () => {
       expect(contrast(p.hosts, theme.ui.panel)).toBeGreaterThanOrEqual(3);
       expect(contrast(p.credentials, theme.ui.panel)).toBeGreaterThanOrEqual(3);
       expect(hueDistance(p.hosts, p.credentials)).toBeGreaterThanOrEqual(MIN_ANTLER_HUE_DISTANCE);
+      // Text on the main button.
+      expect(contrast(theme.ui.onAccent, theme.ui.accent)).toBeGreaterThanOrEqual(4.5);
     });
   }
 

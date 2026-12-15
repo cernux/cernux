@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { api, errorMessage } from "../../api";
 import { ask, askText } from "../dialogs";
-import type { Inventory, StateView } from "../../types";
+import type { Context, Inventory, StateView } from "../../types";
 import { IconTrash } from "../icons";
 import type { ToastFn } from "./types";
 
@@ -14,14 +14,23 @@ import type { ToastFn } from "./types";
  */
 export function Contexts(props: { state: StateView; reload: () => void; toast: ToastFn }) {
   const st = props.state;
-  const upd = async (id: string, name: string, allowed: string[] | null) => {
-    try {
-      await api.contextUpdate(id, name, allowed);
+  // One change after the other, each over the context as it is then: two quick clicks add up
+  // (what is shown here arrives a moment after a change).
+  const last = useRef<Promise<unknown>>(Promise.resolve());
+  const change = (id: string, to: (c: Context, managers: string[]) => Partial<Pick<Context, "name" | "allowed_providers">>): Promise<void> => {
+    const job = last.current.then(async () => {
+      const now = await api.stateGet();
+      const c = now.contexts.find((x) => x.id === id);
+      if (!c) return;
+      const n = { ...c, ...to(c, now.providers.map((p) => p.id)) };
+      await api.contextUpdate(id, n.name, n.allowed_providers);
       props.reload();
-    } catch (e) {
-      props.toast("error", errorMessage(e));
-    }
+    });
+    last.current = job.catch(() => {});
+    return job;
   };
+  const allow = (id: string, to: (allowed: string[] | null, managers: string[]) => string[] | null) =>
+    change(id, (c, managers) => ({ allowed_providers: to(c.allowed_providers, managers) })).catch((e) => props.toast("error", errorMessage(e)));
   // One context: it is not shown as such (its managers and lists are); a second one shows them all.
   const single = st.contexts.length === 1;
   return (
@@ -32,10 +41,11 @@ export function Contexts(props: { state: StateView; reload: () => void; toast: T
         const all = c.allowed_providers === null;
         const allowed = c.allowed_providers ?? [];
         // Toggle one manager: from "all" it becomes "all except this one".
-        const toggle = (pid: string) => {
-          const base = all ? st.providers.map((p) => p.id) : allowed;
-          upd(c.id, c.name, base.includes(pid) ? base.filter((x) => x !== pid) : [...base, pid]);
-        };
+        const toggle = (pid: string) =>
+          allow(c.id, (now, managers) => {
+            const base = now ?? managers;
+            return base.includes(pid) ? base.filter((x) => x !== pid) : [...base, pid];
+          });
         return (
           <div key={c.id} className="ctx-row">
             {!single && (
@@ -43,7 +53,7 @@ export function Contexts(props: { state: StateView; reload: () => void; toast: T
                 value={c.name}
                 className="ctx-name"
                 label="Context name"
-                onSave={(n) => api.contextUpdate(c.id, n, c.allowed_providers).then(props.reload)}
+                onSave={(n) => change(c.id, () => ({ name: n }))}
                 toast={props.toast}
               />
             )}
@@ -57,7 +67,7 @@ export function Contexts(props: { state: StateView; reload: () => void; toast: T
                     className={all ? "pill-toggle on" : "pill-toggle"}
                     title="All, including those added later"
                     aria-pressed={all}
-                    onClick={() => upd(c.id, c.name, all ? st.providers.map((p) => p.id) : null)}
+                    onClick={() => allow(c.id, (now, managers) => (now === null ? managers : null))}
                   >
                     All
                   </button>

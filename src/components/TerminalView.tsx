@@ -244,12 +244,15 @@ function TerminalView(props: Props) {
         setPwOpen(true);
         return false;
       }
+      // The engine's own copy and paste must not act too (a paste would come twice).
       if (e.code === "KeyC") {
+        e.preventDefault();
         const sel = term.getSelection();
         if (sel) writeText(sel).catch(() => {});
         return false;
       }
       if (e.code === "KeyV") {
+        e.preventDefault();
         readText()
           .then((txt) => txt && term.paste(sanitizePaste(txt)))
           .catch(() => {});

@@ -144,7 +144,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .tab.active { background: var(--term); color: var(--term-text); box-shadow: inset 0 2px 0 var(--accent); }
 /* Inactive tabs keep their buttons (still clickable) but quieter, until hovered; the AI stop and
    revoke buttons always stay at full strength. */
-.tab:not(.active):not(:hover) > button.icon:not(.ai-stop):not(.ai-revoke) { opacity: 0.4; }
+.tab:not(.active):not(:hover) > button.icon:not(.ai-stop):not(.ai-revoke):not(:focus-visible) { opacity: 0.4; }
 /* The tab strip scrolls sideways when full: a thin bar that shows on hover. */
 .tabs::-webkit-scrollbar { height: 4px; }
 .tabs::-webkit-scrollbar-track { background: transparent; }
@@ -426,6 +426,8 @@ pre.licences {
 .ai-row { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; }
 .ai-bar.arming button { opacity: .5; cursor: progress; }
 .ai-cmd { margin: 0; max-height: 30vh; overflow: auto; padding: 6px 8px; border-radius: var(--r-sm); background: var(--bg); border: 1px solid var(--border); font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; user-select: text; }
+/* Commands are shown in the order they are run, also with right-to-left letters in them. */
+.ai-cmd, .ai-bar code { direction: ltr; unicode-bidi: bidi-override; }
 .ai-reason { font-size: 12px; overflow-wrap: anywhere; }
 .ai-cmd mark.ai-nonascii { background: color-mix(in srgb, var(--warn) 30%, transparent); color: inherit; outline: 1px solid var(--warn); border-radius: 2px; }
 .ai-bar button:disabled { opacity: .5; cursor: not-allowed; }
