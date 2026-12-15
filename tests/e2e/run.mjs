@@ -409,6 +409,7 @@ try {
     await sleep(1500);
     const out = await termText();
     await chord([CTRL], "c");
+    assert.ok(out.includes("echo SAFE"), "the text was not pasted: nothing was tested");
     assert.ok(!out.includes("PWNED-42"), "the hidden command was executed");
   });
 
@@ -559,34 +560,30 @@ try {
     const hsAll = await waitFor(async () => {
       const hs = await wd("GET", s("/window/handles"));
       return hs.length > 1 ? hs : null;
-    }, "detached window", 10000).catch(() => null);
-    if (hsAll) {
-      const detachedHandle = hsAll.find((x) => x !== main);
-      await wd("POST", s("/window"), { handle: detachedHandle });
-      await waitFor(async () => (await termText()).includes("alice@"), "terminal in the detached window");
-      // SFTP button of the detached window: an SFTP window on the same connection (no login).
-      const before = (await handles()).length;
-      await click((await waitFor(async () => (await find('.reattach[aria-label="SFTP"]'))[0], "SFTP button")));
-      await waitFor(async () => (await handles()).length === before + 1, "SFTP window from the detached window");
-      await inDialog("SFTP", async () => {
-        await waitFor(async () => (await sftpPath("remote"))?.length > 0, "SFTP listing");
-        await closeSelf();
-      });
-      await windowGone("SFTP");
-      await wd("POST", s("/window"), { handle: detachedHandle });
-      // Re-attach: the handle where the title bar cannot be used (Wayland/macOS), else the same
-      // command the title-bar drop uses.
-      const handle = (await find('.reattach[aria-label="Re-attach"]'))[0];
-      if (handle) await click(handle);
-      else {
-        console.log("     (title-bar drag supported here: no re-attach handle; re-attaching through the command)");
-        await js(`window.__TAURI_INTERNALS__.invoke("window_reattach"); return true;`).catch(() => true);
-      }
-      await wd("POST", s("/window"), { handle: main });
-      await waitFor(async () => (await find(".tabs .tab")).length === n, "tab back in the main window");
-    } else {
-      console.log("     (WebDriver does not list the detached window: re-attach not checked)");
+    }, "detached window", 10000);
+    const detachedHandle = hsAll.find((x) => x !== main);
+    await wd("POST", s("/window"), { handle: detachedHandle });
+    await waitFor(async () => (await termText()).includes("alice@"), "terminal in the detached window");
+    // SFTP button of the detached window: an SFTP window on the same connection (no login).
+    const before = (await handles()).length;
+    await click((await waitFor(async () => (await find('.reattach[aria-label="SFTP"]'))[0], "SFTP button")));
+    await waitFor(async () => (await handles()).length === before + 1, "SFTP window from the detached window");
+    await inDialog("SFTP", async () => {
+      await waitFor(async () => (await sftpPath("remote"))?.length > 0, "SFTP listing");
+      await closeSelf();
+    });
+    await windowGone("SFTP");
+    await wd("POST", s("/window"), { handle: detachedHandle });
+    // Re-attach: the handle where the title bar cannot be used (Wayland/macOS), else the same
+    // command the title-bar drop uses.
+    const handle = (await find('.reattach[aria-label="Re-attach"]'))[0];
+    if (handle) await click(handle);
+    else {
+      console.log("     (title-bar drag supported here: no re-attach handle; re-attaching through the command)");
+      await js(`window.__TAURI_INTERNALS__.invoke("window_reattach"); return true;`).catch(() => true);
     }
+    await wd("POST", s("/window"), { handle: main });
+    await waitFor(async () => (await find(".tabs .tab")).length === n, "tab back in the main window");
   });
 
   // Optional measurements (E2E_PERF=1): memory (PSS of the app and its WebKit processes) and how

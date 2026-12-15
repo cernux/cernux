@@ -15,15 +15,16 @@ docker build -q --network host --build-arg TESTER_UID="$OWNER_UID" -t cernux-dem
 OUT="$ROOT/.cache/demo-out"
 mkdir -p "$OUT"
 if [ "$(id -u)" = 0 ]; then chown "$OWNER_UID" "$OUT"; fi
+. "$ROOT/scripts/container-mounts.sh"
 NET=cernux-demo-servers
 docker rm -f "$NET" >/dev/null 2>&1 || true
-docker run -d --rm --name "$NET" --hostname demo-servers --network none --cap-add NET_ADMIN -v "$ROOT:/work:ro" cernux-demo bash /work/tests/demo/servers.sh >/dev/null
+docker run -d --rm --name "$NET" --hostname demo-servers --network none --cap-add NET_ADMIN -v "$ROOT:/work:ro" "${RO_MOUNTS[@]}" cernux-demo bash /work/tests/demo/servers.sh >/dev/null
 trap 'docker rm -f "$NET" >/dev/null 2>&1 || true' EXIT
 for _ in $(seq 50); do docker exec "$NET" test -f /run/demo-ready 2>/dev/null && break; sleep 0.2; done
 docker run --rm --network "container:$NET" --shm-size 512m --user tester -e HOME=/home/tester -w /home/tester \
-  -v "$ROOT:/work:ro" -v "$OUT:/out" -e DEMO_OUT=/out -e DEMO_MODE="${DEMO_MODE:-full}" -e DEMO_ZOOM="${DEMO_ZOOM:-}" \
+  -v "$ROOT:/work:ro" "${RO_MOUNTS[@]}" -v "$OUT:/out" -e DEMO_OUT=/out -e DEMO_MODE="${DEMO_MODE:-full}" -e DEMO_ZOOM="${DEMO_ZOOM:-}" \
   cernux-demo bash /work/tests/demo/gui.sh
 # The video (captions, cross-fades, web encodes) from the recorded clips.
 if [ "${DEMO_MODE:-full}" = full ]; then
-  docker run --rm --network none -v "$ROOT:/work:ro" -v "$OUT:/out" --user tester cernux-demo bash /work/tests/demo/make-video.sh
+  docker run --rm --network none -v "$ROOT:/work:ro" "${RO_MOUNTS[@]}" -v "$OUT:/out" --user tester cernux-demo bash /work/tests/demo/make-video.sh
 fi

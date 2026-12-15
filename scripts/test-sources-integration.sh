@@ -20,6 +20,7 @@ declare -A WEB=(
   [7.0]="zabbix/zabbix-web-nginx-pgsql:alpine-7.0-latest@sha256:4f0fa1130e2aa8bb0080aa8cb63df4d8111431bb0927a91a5d18ed60f95addec"
   [6.0]="zabbix/zabbix-web-nginx-pgsql:alpine-6.0-latest@sha256:f0312ff9b458dfb80682f2e663b57e1ae1408365b59a317336de246a444567ee"
 )
+. "$ROOT/scripts/container-mounts.sh"
 NET=cernux-zbx-it
 cleanup() { docker rm -f "$NET-db" "$NET-server" "$NET-web" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -48,7 +49,7 @@ for ver in ${ZBX_VERSIONS:-7.0 6.0}; do
     (cd "$ROOT/src-tauri" && env "${IT_ENV[@]}" ZBX_IT_TOKEN="$TOKEN" ZBX_IT_VERSION="$ver" cargo test --locked --lib -- --ignored --test-threads=1 zabbix_it)
   else
     TOKEN="$(docker run --rm "${REST[@]}" -v "$ROOT/tests/sources:/t:ro" -u "$OWNER" ssh-client-build:local node /t/zabbix-provision.mjs)"
-    docker run --rm "${REST[@]}" -u "$OWNER" -v "$ROOT:/work" -v "$ROOT/.git:/work/.git:ro" -v "$ROOT/scripts:/work/scripts:ro" \
+    docker run --rm "${REST[@]}" -u "$OWNER" -v "$ROOT:/work" "${RO_MOUNTS[@]}" \
       -w /work/src-tauri -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo \
       -e "${IT_ENV[0]}" -e "${IT_ENV[1]}" -e ZBX_IT_TOKEN="$TOKEN" -e ZBX_IT_VERSION="$ver" \
       ssh-client-build:local cargo test --locked --lib -- --ignored --test-threads=1 zabbix_it

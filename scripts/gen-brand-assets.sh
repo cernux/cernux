@@ -13,10 +13,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OWNER="$(stat -c %u "$ROOT"):$(stat -c %g "$ROOT")"
 mkdir -p "$ROOT/.cache/home" "$ROOT/.cache/cargo" "$ROOT/src-tauri/installer"
-# --network host: this host has no bridge network. .git and scripts/ are read-only inside the
-# containers (the generators write only icons, installer bitmaps, brand/ and .cache/).
-RO_MOUNTS=(-v "$ROOT/scripts:/work/scripts:ro")
-if [ -e "$ROOT/.git" ]; then RO_MOUNTS+=(-v "$ROOT/.git:/work/.git:ro"); fi
+# --network host: this host has no bridge network. The generators write only icons, installer
+# bitmaps, brand/ and .cache/.
+. "$ROOT/scripts/container-mounts.sh"
 
 echo "== bundle icons (resvg)"
 docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" "${RO_MOUNTS[@]}" -w /work/src-tauri \

@@ -568,7 +568,7 @@ async fn ssh_it_key_file_auth() {
             assert!(has(&evs, "connected"), "{name}: {evs:?}");
         }
     }
-    // Lock: views detached, session kept (default policy), input refused while locked.
+    // Lock: the session is kept (default policy).
     h.app.lock("test").await;
     assert!(!h.app.is_unlocked());
     assert!(h.app.sessions.get(&sid).is_ok());

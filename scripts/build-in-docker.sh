@@ -35,13 +35,11 @@ case "$TARGET" in
   *) echo "usage: $0 linux|windows" >&2; exit 2 ;;
 esac
 # --network host: this host has no bridge network (npm and cargo download into .cache/).
-# The repository is mounted read-write for the build outputs, but .git and scripts/ are
-# re-mounted read-only on top, so a malicious build.rs or npm script cannot plant git hooks or
-# rewrite the scripts that run on the host (bump-version.sh runs on the host, before this).
+# The repository is mounted read-write for the build outputs, with what a malicious build.rs or
+# npm script must not change or read protected on top (container-mounts.sh).
 # The project's cargo bin directory comes LAST in PATH: a binary dropped there by a build cannot
 # shadow cargo, rustc, node or cargo-xwin.
-RO_MOUNTS=(-v "$ROOT/scripts:/work/scripts:ro")
-if [ -e "$ROOT/.git" ]; then RO_MOUNTS+=(-v "$ROOT/.git:/work/.git:ro"); fi
+. "$ROOT/scripts/container-mounts.sh"
 docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" "${RO_MOUNTS[@]}" -w /work \
   -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo -e npm_config_cache=/work/.cache/npm \
   -e XWIN_CACHE_DIR=/work/.cache/xwin -e APPIMAGE_EXTRACT_AND_RUN=1 \

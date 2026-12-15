@@ -11,9 +11,7 @@ OWNER="$(stat -c %u "$ROOT"):$(stat -c %g "$ROOT")"
 [ -f "$ROOT/node_modules/react/package.json" ] || { echo "Install node_modules first (scripts/build-in-docker.sh linux, or npm ci in the build image)" >&2; exit 2; }
 mkdir -p "$ROOT/.cache/home" "$ROOT/.cache/cargo" "$ROOT/public/licenses"
 # --network host: this host has no bridge network (only used if crates must be fetched).
-# .git and scripts/ are read-only inside, as in build-in-docker.sh.
-RO_MOUNTS=(-v "$ROOT/scripts:/work/scripts:ro")
-if [ -e "$ROOT/.git" ]; then RO_MOUNTS+=(-v "$ROOT/.git:/work/.git:ro"); fi
+. "$ROOT/scripts/container-mounts.sh"
 docker run --rm --network host -u "$OWNER" -v "$ROOT:/work" "${RO_MOUNTS[@]}" -w /work \
   -e HOME=/work/.cache/home -e CARGO_HOME=/work/.cache/cargo \
   ssh-client-build:local node scripts/gen-third-party-notices.mjs

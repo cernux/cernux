@@ -41,9 +41,9 @@ updates:
       npm:
         update-types: [minor, patch]
 
-  # Base images pinned by digest in the Dockerfiles (build image, e2e runner, test SSH server).
+  # Base images pinned by digest in the Dockerfiles (build image, e2e runner, test SSH server, demo).
   - package-ecosystem: docker
-    directories: [/build/docker, /tests/e2e, /tests/sshd]
+    directories: [/build/docker, /tests/e2e, /tests/sshd, /tests/demo]
     schedule:
       interval: weekly
     cooldown:
