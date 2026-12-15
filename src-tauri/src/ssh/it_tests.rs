@@ -1303,6 +1303,7 @@ async fn ssh_it_ai_tools() {
     // Before consent: only the tab's name.
     let (t, err) = call("list_sessions", json!({})).await.unwrap();
     assert!(!err && t.contains(&short) && t.contains("not authorized yet"), "{t}");
+    assert!(!t.contains("alice"), "the account is told only once authorized: {t}");
 
     // First command: the consent bar in the user's tab, with the registered name and what the
     // program says it is; allowed freely, the user's tab readable/writable.

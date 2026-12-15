@@ -265,7 +265,11 @@ mod it_tests {
         assert_eq!(all.skipped, 1);
         let web = fetch(&url, &token, &[" Web IT ".to_string()], &trust).await.unwrap();
         assert_eq!(web.hosts, vec![("10.20.0.11".to_string(), "Web 01".to_string())]);
-        assert!(matches!(fetch(&url, &token, &["No such group".to_string()], &trust).await, Err(LiveError::Api(_))));
+        // A missing group is named, also next to one that exists (never a shorter list).
+        for groups in [vec!["No such group".to_string()], vec!["Web IT".to_string(), "No such group".to_string()]] {
+            let r = fetch(&url, &token, &groups, &trust).await;
+            assert!(matches!(&r, Err(LiveError::Api(m)) if m.contains("No such group") && !m.contains("Web IT")), "{groups:?}: {r:?}");
+        }
         let wrong = "0".repeat(64);
         assert!(matches!(fetch(&url, &wrong, &[], &trust).await, Err(LiveError::Auth(_))), "a wrong token is reported as such");
         // Plain http is accepted for a server on this computer only.

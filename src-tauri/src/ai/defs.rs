@@ -12,7 +12,7 @@ pub const SERVER_NAME: &str = "cernux";
 pub const INSTRUCTIONS: &str = "Cernux is the user's SSH client. These tools reach the SSH sessions the user has open in Cernux \
 (list_sessions shows them); list_hosts shows the servers saved in Cernux and open_connection opens one (a new tab, with the \
 credentials Cernux uses for it). If the user has not decided yet what you may do on a server, your first use of its session asks \
-them (a bar above that tab); until then you only see the tab's name, and a call may answer that it is waiting: tell the user and \
+them (a bar above that tab); until then you only see the server's name, and a call may answer that it is waiting: tell the user and \
 call again. \
 Your commands run in your own terminal on that server: a separate tab named \"<tab> · <your name in Cernux>\" that the user sees. Depending on the \
 user's settings each command may need the user's approval in Cernux, so always give a short, honest reason. Your terminal runs as \
@@ -35,7 +35,7 @@ pub fn tools() -> Value {
         {
             "name": "list_sessions",
             "title": "List SSH sessions",
-            "description": "List the SSH sessions open in Cernux that you may use, with their ids, and what the user allowed for each (sessions you are not authorized for yet show only their tab name).",
+            "description": "List the SSH sessions open in Cernux that you may use, with their ids, and what the user allowed for each (sessions you are not authorized for yet show only the server's name).",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         },

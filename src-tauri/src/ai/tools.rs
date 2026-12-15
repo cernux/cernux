@@ -16,7 +16,7 @@ use crate::ssh::Session;
 use crate::state::AppState;
 
 use super::term::{self, Job, MAX_READ, MAX_TEXT};
-use super::{account, history_mark, screen, AiTerm, AiUi, Grant, Place, ANSWER_WAIT};
+use super::{account, history_mark, screen, tab_name, AiTerm, AiUi, Grant, Place, ANSWER_WAIT};
 
 /// A tool call never takes longer than this in total (MCP clients give up after about a minute).
 const CALL_BUDGET: Duration = Duration::from_secs(52);
@@ -300,7 +300,7 @@ impl Call<'_> {
                 None => format!(
                     "- session {}: tab \"{}\": not authorized yet (your first use of it asks the user in Cernux).",
                     short(&s.id),
-                    screen::clean_display(&s.title, 120)
+                    tab_name(&s)
                 ),
             });
         }
@@ -878,11 +878,10 @@ impl Call<'_> {
                 let root = if s.summary().elevated { " The user's tab is a root shell." } else { "" };
                 // While it is "Ask me", the account is told with the authorization, as in
                 // list_sessions and list_hosts.
-                let at = if ask { String::new() } else { format!(", {}", account(&s)) };
+                let (tab, at) = if ask { (tab_name(&s), String::new()) } else { (screen::clean_display(&s.title, 120), format!(", {}", account(&s))) };
                 return Ok(format!(
-                    "Connected: session {} (tab \"{}\"{at}).{root} Use this session id with the other tools.",
+                    "Connected: session {} (tab \"{tab}\"{at}).{root} Use this session id with the other tools.",
                     short(&s.id),
-                    screen::clean_display(&s.title, 120),
                 ));
             }
             if req.flow_ended() {

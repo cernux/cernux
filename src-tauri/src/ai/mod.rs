@@ -338,6 +338,14 @@ pub(crate) fn account(s: &Session) -> String {
     screen::clean_display(&format!("{}@{}{}", sum.user, sum.address, port), 200)
 }
 
+/// The session's name without its account ("alice@web01" -> "web01"): all an assistant is told
+/// before the user authorizes it there.
+pub(crate) fn tab_name(s: &Session) -> String {
+    let user = s.summary().user;
+    let name = s.title.strip_prefix(user.as_str()).and_then(|t| t.strip_prefix('@')).unwrap_or(&s.title);
+    screen::clean_display(name, 120)
+}
+
 /// The assistant's mark in shell history ("Claude Code" -> "claude-code"): only [a-z0-9-], so it
 /// is safe after `:` and `#` in any shell.
 pub(crate) fn history_mark(name: &str) -> String {
