@@ -154,6 +154,57 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_saved_in_both_places_stays_with_its_account() {
+        let prof = |user: &str, port: u16, auth: serde_json::Value| -> Profile {
+            serde_json::from_value(serde_json::json!({"id": "p1", "name": "P", "address": "10.0.0.1", "port": port, "username": user, "auth": auth})).unwrap()
+        };
+        let entry = |r: &str| serde_json::json!({"type": "provider_ref", "provider_id": "kp", "credential_ref": r});
+        let both = prof("u", 22, entry("e1"));
+        assert!(both.keeps_saved_password(&prof("u", 22, entry("e1"))), "any other change of the connection");
+        assert!(both.keeps_saved_password(&prof("u", 22, entry("e2"))), "another entry, same user name");
+        assert!(!both.keeps_saved_password(&prof("u", 2222, entry("e1"))), "another server");
+        assert!(!both.keeps_saved_password(&prof("root", 22, entry("e1"))), "another user");
+        assert!(!both.keeps_saved_password(&prof("u", 22, serde_json::json!({"type": "ask_password"}))));
+        // The entry gives the user name: another entry may be another account.
+        assert!(!prof("", 22, entry("e1")).keeps_saved_password(&prof("", 22, entry("e2"))));
+        // Choosing a manager for a connection that used only the saved password forgets it.
+        assert!(!prof("u", 22, serde_json::json!({"type": "saved_password"})).keeps_saved_password(&both));
+    }
+
+    #[test]
+    fn nothing_points_to_a_removed_password_manager() {
+        let entry = |p: &str| serde_json::json!({"provider_id": p, "credential_ref": "e"});
+        let sudo = |p: &str| serde_json::json!({"enabled": true, "source": {"type": "provider_ref", "provider_id": p, "credential_ref": "e"}});
+        let prof = |id: &str, auth: serde_json::Value| serde_json::json!({"id": id, "name": id, "address": "10.0.0.1", "port": 22, "username": "u", "auth": auth, "sudo": sudo("kp")});
+        let mut s: crate::model::State = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "contexts": [{"id": "c", "name": "C", "allowed_providers": ["kp", "bw"]}],
+            "hosts": [
+                {"id": "h1", "context_id": "c", "address": "10.0.0.1", "port": 22, "inventory_ids": [], "sudo": sudo("kp"),
+                 "preferred_reference": entry("kp"), "login_key": {"type": "file", "path": "/k", "passphrase_ref": entry("kp")}},
+                {"id": "h2", "context_id": "c", "address": "10.0.0.2", "port": 22, "inventory_ids": [], "sudo": sudo("bw"), "preferred_reference": entry("bw")}
+            ],
+            "profiles": [
+                prof("p1", serde_json::json!({"type": "provider_ref", "provider_id": "kp", "credential_ref": "e"})),
+                prof("p2", serde_json::json!({"type": "provider_ref", "provider_id": "kp", "credential_ref": "e"})),
+                prof("p3", serde_json::json!({"type": "key_file", "path": "/k", "passphrase_ref": entry("kp"), "entry": entry("bw")})),
+                prof("p4", serde_json::json!({"type": "agent", "fingerprint": null, "entry": entry("kp")}))
+            ]
+        }))
+        .unwrap();
+        s.profile_secrets.insert("p2".into(), ProfileSecret { password: "copy".into() });
+        s.forget_provider("kp");
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("\"kp\""), "{json}");
+        assert_eq!(s.profiles[0].auth, ProfileAuth::Search);
+        assert_eq!(s.profiles[1].auth, ProfileAuth::SavedPassword, "saved in both places: the copy is used");
+        assert!(matches!(&s.profiles[2].auth, ProfileAuth::KeyFile { passphrase_ref: None, entry: Some(e), .. } if e.provider_id == "bw"));
+        assert!(s.hosts[0].sudo.enabled && s.hosts[0].sudo.source == SudoSource::SamePassword);
+        assert!(matches!(&s.hosts[1].sudo.source, SudoSource::ProviderRef { provider_id, .. } if provider_id == "bw"));
+        assert_eq!(s.contexts[0].allowed_providers.as_deref(), Some(&["bw".to_string()][..]));
+    }
+
+    #[test]
     fn a_settings_patch_changes_only_its_keys() {
         let cur = Settings { auto_lock_minutes: 30, check_updates: false, ..Default::default() };
         let patch = |v: serde_json::Value| v.as_object().unwrap().clone();

@@ -212,6 +212,21 @@ pub fn ensure_private_dir(dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// Temporary files of writes that were cut short (power loss, killed process): `atomic_write`
+/// leaves them in the data folder, and the vault's are whole encrypted copies. Called at start,
+/// before anything writes, and when the data is erased.
+pub fn remove_leftovers(dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(n) = name.to_str() else { continue };
+        let temp = n.starts_with('.') && n.rsplit_once(".tmp-").is_some_and(|(_, r)| r.len() == 12 && r.bytes().all(|b| b.is_ascii_hexdigit()));
+        if (temp || n == format!(".{VAULT_FILE}.deleted")) && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Atomic write: temp file (0600) + fsync + rename + fsync(dir).
 pub fn atomic_write(path: &Path, data: &[u8]) -> AppResult<()> {
     let dir = path.parent().ok_or_else(|| AppError::Io("invalid path".into()))?;
@@ -501,6 +516,7 @@ impl PasswordCheck {
 
 /// Destructive local reset (spec §7.3, A32): only removes this application's vault.
 pub fn destroy(dir: &Path) -> AppResult<()> {
+    remove_leftovers(dir);
     let p = vault_path(dir);
     if !p.exists() {
         return Ok(());
@@ -526,6 +542,22 @@ mod tests {
     // Fast parameters for tests only (still within validate() bounds).
     const FAST: KdfParams = KdfParams { m_kib: 19 * 1024, t: 2, p: 1 };
     const PW: &str = "correct horse battery staple";
+
+    #[test]
+    fn leftovers_of_interrupted_writes_are_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let touch = |n: &str| fs::write(d.path().join(n), b"x").unwrap();
+        for n in [".vault.json.tmp-0123456789ab", ".window-state.json.tmp-aabbccddeeff", ".vault.json.deleted", "vault.json", "window-state.json", ".vault.json.tmp-notes", "x.tmp-0123456789ab"] {
+            touch(n);
+        }
+        remove_leftovers(d.path());
+        let mut left: Vec<String> = fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [".vault.json.tmp-notes", "vault.json", "window-state.json", "x.tmp-0123456789ab"]);
+        touch(".vault.json.tmp-0123456789ab");
+        destroy(d.path()).unwrap();
+        assert!(!d.path().join(".vault.json.tmp-0123456789ab").exists() && !d.path().join("vault.json").exists());
+    }
 
     #[test]
     fn create_unlock_roundtrip_and_no_plaintext_on_disk() {

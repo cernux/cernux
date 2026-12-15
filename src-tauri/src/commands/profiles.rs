@@ -12,7 +12,9 @@ pub struct ProfileInput {
     pub(super) port: u16,
     pub(super) username: String,
     pub(super) auth: ProfileAuth,
-    pub(super) sudo: SudoConfig,
+    /// Absent = keep the stored value.
+    #[serde(default)]
+    pub(super) sudo: Option<SudoConfig>,
     /// Absent = keep the stored value; null = forget.
     #[serde(default, deserialize_with = "double_option")]
     pub(super) login_key: Option<Option<LoginKey>>,
@@ -65,8 +67,8 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
                 ProfileAuth::ProviderRef { provider_id, .. } => Some(provider_id),
                 _ => None,
             },
-            match &input.sudo.source {
-                SudoSource::ProviderRef { provider_id, .. } => Some(provider_id),
+            match input.sudo.as_ref().map(|c| &c.source) {
+                Some(SudoSource::ProviderRef { provider_id, .. }) => Some(provider_id),
                 _ => None,
             },
         ]
@@ -129,7 +131,10 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             port: input.port,
             username,
             auth: input.auth.clone(),
-            sudo: clean_sudo(s, input.sudo.clone())?,
+            sudo: match input.sudo.clone() {
+                Some(c) => clean_sudo(s, c)?,
+                None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).map(|x| x.sudo.clone()).unwrap_or_default(),
+            },
             login_key: match &login_key {
                 Some(k) => k.clone(),
                 None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).and_then(|x| x.login_key.clone()),
@@ -146,10 +151,8 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
         // A saved password belongs to one server account and to an auth that uses it: another
         // address/port/user, or an auth that never sends it, forgets it (it would otherwise be
         // sent to the new server).
-        if let Some(x) = s.profiles.iter().find(|x| x.id == id) {
-            if !p.auth.uses_saved_password() || !x.same_account(&p) {
-                s.profile_secrets.remove(&id);
-            }
+        if s.profiles.iter().find(|x| x.id == id).is_some_and(|x| !x.keeps_saved_password(&p)) {
+            s.profile_secrets.remove(&id);
         }
         match s.profiles.iter_mut().find(|x| x.id == id) {
             Some(x) => *x = p,
@@ -198,9 +201,9 @@ pub(super) fn remember_entry(s: &mut crate::model::State, profile_id: &str, r: C
         // The connection's way of logging in changed meanwhile: nothing to remember.
         _ => return Err(AppError::invalid("This connection no longer uses that kind of entry.")),
     };
+    let before = p.clone();
     p.auth = new;
-    // A password-manager login never uses a password saved in Cernux.
-    if !p.auth.uses_saved_password() {
+    if !before.keeps_saved_password(p) {
         s.profile_secrets.remove(profile_id);
     }
     Ok(())
@@ -324,6 +327,11 @@ pub async fn password_save(w: WebviewWindow, st: S<'_>, token: String, provider_
             p.auth = ProfileAuth::SavedPassword;
         }
         if app {
+            // The saved password belongs to this account: without the name, the connection would
+            // ask for it each time.
+            if p.username.is_empty() {
+                p.username = offer.username.clone();
+            }
             s.profile_secrets.insert(id, ProfileSecret { password: offer.password.as_str().to_string() });
         }
         Ok(())

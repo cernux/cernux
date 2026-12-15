@@ -1113,6 +1113,45 @@ async fn ssh_it_sftp_odd_files() {
     h.app.sessions.close_all().await;
 }
 
+/// Server that wants a password and then the key (AuthenticationMethods password,publickey).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_password_then_key() {
+    let Some((addr, port, key)) = env() else { return };
+    let h = harness(&addr, port, "henry").await;
+    h.app
+        .mutate(|s| {
+            s.hosts[0].login_key = Some(crate::model::LoginKey::File { path: key.clone(), passphrase_ref: None });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let answers = || vec![("password", Some("henry-pass-123".into())), ("key_passphrase", Some("key-pass-123".into()))];
+    let evs = drive(&h, req(CredentialChoice::AskPassword, None), answers(), true).await;
+    let c = evs.iter().find(|e| e["type"] == "connected").unwrap_or_else(|| panic!("{evs:?}"));
+    let login = c["summary"]["login"].as_str().unwrap();
+    assert!(login.starts_with("Password") && login.contains("+ SSH key"), "{c:?}");
+    // A wrong password is still reported as one, and the key is not offered.
+    let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![("password", Some("wrong".into()))], false).await;
+    let f = evs.iter().find(|e| e["type"] == "failed").unwrap_or_else(|| panic!("{evs:?}"));
+    assert!(f["message"].as_str().unwrap().contains("rejected the password"), "{f}");
+    // The password was right and the key is not: not blamed on the password, and no search for
+    // another credential follows.
+    let other = std::env::var("SSHC_IT_KEY_3DES").unwrap();
+    h.app
+        .mutate(|s| {
+            s.hosts[0].login_key = Some(crate::model::LoginKey::File { path: other, passphrase_ref: None });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![("password", Some("henry-pass-123".into())), ("key_passphrase", Some("k$y@pass,123".into()))], false).await;
+    let f = evs.iter().find(|e| e["type"] == "failed").unwrap_or_else(|| panic!("{evs:?}"));
+    let m = f["message"].as_str().unwrap();
+    assert!(m.contains("accepted the first step") && !m.contains("rejected") && f["credential_status"].is_null(), "{f}");
+    h.app.sessions.close_all().await;
+}
+
 /// Server that wants the key AND a password (AuthenticationMethods publickey,password): the
 /// password is asked after the key; a manual connection with a password saved in Cernux
 /// (D34) asks nothing; a typed password is offered for saving, unless declined.

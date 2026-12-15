@@ -328,15 +328,35 @@ fn last_line_has(out: &[u8], marker: &[u8]) -> bool {
 /// the last `tag`: the rest of its line when it is sudo's prompt (or the echo, without the start
 /// marker), or the rest of the output when it is the start marker's.
 fn cut_exchange(held: &[u8], tag: &[u8], prefix: &[u8]) -> Vec<u8> {
+    let find_last = |what: &[u8]| held.windows(what.len()).rposition(|w| w == what);
     let first = held.windows(tag.len()).position(|w| w == tag);
-    let last = held.windows(tag.len()).rposition(|w| w == tag);
-    let (Some(first), Some(last)) = (first, last) else { return held.to_vec() };
+    let (Some(first), Some(mut last)) = (first, find_last(tag)) else { return held.to_vec() };
+    // A shell that puts each command in the window title (a DEBUG trap) repeats our sudo command,
+    // tag included, after the start marker. Without a prompt of sudo, what follows that title is
+    // the root shell's; with one, the prompt is what counts.
+    let start = find_last(&[tag, sudo::START_MARKER_END].concat());
+    let prompt = find_last(&[b"SSHC%", tag, b"%"].concat());
+    let mut title_end = None;
+    if let Some(start) = start.filter(|&s| s < last) {
+        match prompt.filter(|&p| p > start) {
+            Some(p) => last = p + b"SSHC%".len(),
+            None => {
+                let rest = &held[last..];
+                let end = rest.iter().position(|&b| b == 0x07).map(|i| i + 1);
+                let st = rest.windows(2).position(|w| w == b"\x1b\\").map(|i| i + 2);
+                title_end = end.into_iter().chain(st).min().map(|i| last + i);
+                last = if title_end.is_some() { last } else { start };
+            }
+        }
+    }
     let line_start = held[..first].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     let after = last + tag.len();
     // sudo did not ask (NOPASSWD, cached credentials): the last tag is the start marker's, printed
     // without a line break right before sudo ran, and the root shell's prompt follows it on the
     // same line (cutting to the end of that line left the terminal without a prompt).
-    let line_end = if held[after..].starts_with(sudo::START_MARKER_END) {
+    let line_end = if let Some(end) = title_end {
+        end
+    } else if held[after..].starts_with(sudo::START_MARKER_END) {
         after + sudo::START_MARKER_END.len()
     } else {
         held[after..].iter().position(|&b| b == b'\n').map_or(held.len(), |i| after + i + 1)
@@ -1255,6 +1275,24 @@ mod tests {
         held.extend_from_slice(b"mesg: ttyname failed\r\nroot@h:~# ");
         let shown = cut_exchange(&held, plan.tag.as_bytes(), b"\r\x1b[2K");
         assert_eq!(shown, b"\r\x1b[2Kmesg: ttyname failed\r\nroot@h:~# ".to_vec());
+    }
+
+    #[test]
+    fn root_prompt_stays_when_the_shell_titles_each_command() {
+        // A bash DEBUG trap that shows $BASH_COMMAND in the window title.
+        let plan = sudo::plan(crate::model::SudoMethod::SudoS);
+        let title = |cmd: &str, end: &str| format!("\x1b]0;{cmd}{end}").into_bytes();
+        let sudo_cmd = format!("sudo -p '%p password (SSHC%%{}%%): ' -s", plan.tag);
+        for end in ["\x07", "\x1b\\"] {
+            let mut held = format!("{}\n", plan.command).into_bytes();
+            held.extend(title(&format!("printf '...' {}-s", plan.tag), end));
+            held.extend_from_slice(&plan.start_marker);
+            held.extend(title(&sudo_cmd, end));
+            let asked = [&held[..], format!("u password (SSHC%{}%): \r\nroot@h:/# ", plan.tag).as_bytes()].concat();
+            held.extend_from_slice(b"root@h:/# ");
+            assert_eq!(cut_exchange(&held, plan.tag.as_bytes(), b"P"), b"Proot@h:/# ".to_vec());
+            assert_eq!(cut_exchange(&asked, plan.tag.as_bytes(), b"P"), b"Proot@h:/# ".to_vec());
+        }
     }
 
     #[test]

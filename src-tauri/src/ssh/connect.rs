@@ -26,6 +26,14 @@ use crate::state::AppState;
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 const TCP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Longest the SSH greeting and key exchange may take, without the time the user takes to check
+/// a host key: a server (or another program on that port) that accepts the connection and then
+/// says nothing must not leave it "connecting" for ever.
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(30);
+/// Longest wait for the SSH agent's list of keys, and for a signature (it may ask the user, or
+/// wait for a touch on a security key).
+const AGENT_TIMEOUT: Duration = Duration::from_secs(15);
+const AGENT_SIGN_TIMEOUT: Duration = Duration::from_secs(120);
 const SUDO_TIMEOUT: Duration = Duration::from_secs(60);
 /// Output quiet for this long is classified (sudo's prompt, a question, a root shell).
 const SUDO_SETTLE: Duration = Duration::from_millis(300);
@@ -246,6 +254,8 @@ pub struct ClientHandler {
     known: Option<KnownHostKey>,
     replace: Option<KeyReplace>,
     outcome: Arc<std::sync::Mutex<HostKeyOutcome>>,
+    /// The user is being asked about the key (does not count for HANDSHAKE_LIMIT).
+    asking: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ClientHandler {
@@ -291,10 +301,12 @@ impl client::Handler for ClientHandler {
             return Ok(false);
         }
         let (host, port) = (self.host.clone(), self.port);
+        self.asking.store(true, std::sync::atomic::Ordering::SeqCst);
         let resp = self
             .ctx
             .ask(|id| ConnectEvent::HostKeyUnknown { request_id: id, host, port, algorithm: alg.clone(), fingerprint: fp.clone() })
             .await;
+        self.asking.store(false, std::sync::atomic::Ordering::SeqCst);
         match resp {
             Ok(ConnectResponse::HostKey { accept: true }) => {
                 let public_key = key.to_openssh().unwrap_or_default();
@@ -567,6 +579,8 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     // The first method was a password (so a "password" asked after it is not a second step).
     let mut password_first = false;
     let mut used_key_login = false;
+    // A first step was accepted and a later one was not (or could not be done here).
+    let mut stopped_after_first = false;
     let mut login_desc = if authed { "No authentication required by the server".to_string() } else { String::new() };
     let mut detail: Option<String> = None;
 
@@ -686,6 +700,19 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                         }
                     }
                 }
+                // The other order (AuthenticationMethods password,publickey): the password was
+                // accepted and the server also wants the host's key.
+                if partial && password_first && has(&remaining, MethodKind::PublicKey) && !has(&remaining, MethodKind::KeyboardInteractive) {
+                    let (r, key) = key_login(ctx, &mut handle, &username, &plan, &query).await?;
+                    login_desc.push_str(&match &key {
+                        LoginKey::File { path, .. } => format!(" + SSH key {path}"),
+                        LoginKey::Agent { fingerprint } => format!(" + SSH agent key {fingerprint}"),
+                    });
+                    match r {
+                        AuthResult::Success => authed = true,
+                        AuthResult::Failure { remaining_methods, .. } => remaining = remaining_methods,
+                    }
+                }
                 // Continue only into keyboard-interactive (MFA / KI-only servers), answered by the user.
                 if !authed && (partial || ki_uses_credential) && has(&remaining, MethodKind::KeyboardInteractive) {
                     authed = keyboard_interactive(ctx, &mut handle, &username, password.as_ref()).await?;
@@ -693,6 +720,8 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                         login_desc.push_str(" + keyboard-interactive (MFA)");
                     }
                 }
+                // (With keyboard-interactive as the first method nothing was accepted before it.)
+                stopped_after_first = !authed && partial && !login_desc.starts_with("Keyboard");
                 methods = remaining;
             }
         }
@@ -705,6 +734,16 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
             _ => "password",
         };
         let accepted: Vec<String> = methods.iter().map(String::from).collect();
+        if stopped_after_first {
+            // Nothing wrong with the first credential: no other one is offered.
+            return Err((
+                format!(
+                    "The server accepted the first step of the login for '{username}' ({login_desc}) but not the next one. It asks for: {}.",
+                    if accepted.is_empty() { "nothing listed".to_string() } else { accepted.join(", ") }
+                ),
+                None,
+            ));
+        }
         return Err((
             format!(
                 "The server rejected the {what} for '{username}'. Accepted methods: {}. No other credential was tried.",
@@ -791,7 +830,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         CredentialChoice::ProviderRef { provider_id, credential_ref } => {
             refs.push(CredentialRef { provider_id: provider_id.clone(), credential_ref: credential_ref.clone() })
         }
-        CredentialChoice::KeyFile { entry: Some(e), .. } => refs.push(e.clone()),
+        CredentialChoice::KeyFile { entry: Some(e), .. } | CredentialChoice::Agent { entry: Some(e), .. } => refs.push(e.clone()),
         _ => {}
     }
     for r in &plan.known_refs {
@@ -848,6 +887,26 @@ const MAX_BCRYPT_ROUNDS: u32 = 10_000;
 
 /// `decode_key` on the blocking pool (bcrypt/PBKDF2 take up to seconds per attempt and must not
 /// stall the async workers). The copies are wiped.
+/// `fut`, or None once it took longer than `limit`, not counting the time `paused` was set.
+async fn within_handshake_limit<T>(fut: impl std::future::Future<Output = T>, limit: Duration, paused: &std::sync::atomic::AtomicBool) -> Option<T> {
+    tokio::pin!(fut);
+    let step = Duration::from_millis(250);
+    let mut left = limit;
+    loop {
+        tokio::select! {
+            r = &mut fut => return Some(r),
+            _ = tokio::time::sleep(step) => {
+                if !paused.load(std::sync::atomic::Ordering::SeqCst) {
+                    left = left.saturating_sub(step);
+                    if left.is_zero() {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Phase 1 of a connection: TCP, key exchange and the server's key checked (a key you confirm
 /// now is saved). Returns the connection and how its key was verified (for the summary).
 async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<ClientHandler>, String), Fail> {
@@ -866,7 +925,9 @@ async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<Cl
         ..Default::default()
     });
     let outcome = Arc::new(std::sync::Mutex::new(HostKeyOutcome::Pending));
+    let asking = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let handler = ClientHandler {
+        asking: asking.clone(),
         ctx: ctx.clone(),
         scope: plan.scope.clone(),
         host: plan.address.clone(),
@@ -875,7 +936,9 @@ async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<Cl
         replace: plan.replace_key.clone(),
         outcome: outcome.clone(),
     };
-    let conn = client::connect_stream(config, stream, handler).await;
+    let conn = within_handshake_limit(client::connect_stream(config, stream, handler), HANDSHAKE_LIMIT, &asking)
+        .await
+        .ok_or_else(|| ("The server accepted the connection but did not answer as an SSH server.".to_string(), None))?;
     let hk = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let handle = match (conn, hk) {
         (_, HostKeyOutcome::Changed { algorithm, expected, presented }) => {
@@ -1304,7 +1367,7 @@ async fn choose_login_key(ctx: &Ctx) -> Result<LoginKey, Fail> {
     }
     match options.len() {
         0 => Err((
-            "This server accepts only SSH keys and none was found: set one in the host's Edit dialog."
+            "The server asks for an SSH key and none was found: set one in the host's Edit dialog."
                 .into(),
             None,
         )),
@@ -1384,6 +1447,25 @@ async fn provider_name(app: &AppState, id: &str) -> String {
 
 #[cfg(test)]
 mod summary_tests {
+    #[tokio::test]
+    async fn the_handshake_limit_waits_for_the_user_only() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let limit = Duration::from_millis(500);
+        // A server that never speaks.
+        let asking = AtomicBool::new(false);
+        assert!(super::within_handshake_limit(std::future::pending::<()>(), limit, &asking).await.is_none());
+        // The user takes much longer than the limit to check the key.
+        asking.store(true, Ordering::SeqCst);
+        let slow_user = async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            asking.store(false, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            7
+        };
+        assert_eq!(super::within_handshake_limit(slow_user, limit, &asking).await, Some(7));
+    }
+
     #[test]
     fn date_format() {
         assert_eq!(super::fmt_date(0), "1970-01-01");
@@ -1436,6 +1518,10 @@ mod summary_tests {
 type DynAgent = russh::keys::agent::client::AgentClient<Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>>;
 
 pub async fn connect_agent() -> Result<DynAgent, String> {
+    tokio::time::timeout(AGENT_TIMEOUT, open_agent()).await.unwrap_or_else(|_| Err("The SSH agent did not answer.".into()))
+}
+
+async fn open_agent() -> Result<DynAgent, String> {
     #[cfg(unix)]
     {
         russh::keys::agent::client::AgentClient::connect_env()
@@ -1457,7 +1543,11 @@ pub async fn connect_agent() -> Result<DynAgent, String> {
 
 pub async fn agent_identities() -> Result<Vec<(PublicKey, AgentIdentityView)>, String> {
     let mut agent = connect_agent().await?;
-    let ids = agent.request_identities().await.map_err(|_| "The SSH agent did not answer.".to_string())?;
+    let ids = tokio::time::timeout(AGENT_TIMEOUT, agent.request_identities())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| "The SSH agent did not answer.".to_string())?;
     Ok(ids
         .into_iter()
         .filter_map(|i| match i {
@@ -1497,9 +1587,9 @@ async fn agent_auth(ctx: &Ctx, handle: &mut client::Handle<ClientHandler>, user:
     };
     let mut agent = connect_agent().await.map_err(|m| (m, None))?;
     let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
-    handle
-        .authenticate_publickey_with(user.to_string(), key, hash, &mut agent)
+    tokio::time::timeout(AGENT_SIGN_TIMEOUT, handle.authenticate_publickey_with(user.to_string(), key, hash, &mut agent))
         .await
+        .map_err(|_| ("The SSH agent did not answer.".to_string(), None))?
         .map_err(|_| ("The SSH agent refused or failed to sign.".to_string(), None))
 }
 

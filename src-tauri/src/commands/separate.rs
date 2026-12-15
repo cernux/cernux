@@ -49,7 +49,9 @@ pub async fn main_window_layout(app: AppHandle, w: WebviewWindow, st: S<'_>, sid
         }
         let maximized = w.is_maximized().unwrap_or(false);
         if let (Some(s), Some(p)) = (size, pos) {
-            let normal = crate::winstate::Geo { x: p.x, y: p.y, w: s.width, h: s.height, max: maximized, auto: false };
+            let now = crate::winstate::Geo { x: p.x, y: p.y, w: s.width, h: s.height, max: maximized, auto: false, scale: Some(sf) };
+            // Maximized: the size to come back to is the remembered one, not the whole screen.
+            let normal = if maximized { st.winstate.get(&["main:tabs".to_string()]).map_or(now, |g| crate::winstate::Geo { max: true, ..g }) } else { now };
             *st.main_normal.lock().unwrap_or_else(|e| e.into_inner()) = Some(normal);
         }
         if maximized {
@@ -121,6 +123,7 @@ pub(super) fn place_window(w: &WebviewWindow, r: crate::arrange::Rect) -> Option
         h: (ih as f64 / sf).round(),
         max: false,
         auto: true,
+        scale: Some(sf),
     })
 }
 

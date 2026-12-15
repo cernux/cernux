@@ -77,8 +77,10 @@ pub async fn window_detach(
         if let Some(g) = geo {
             b = b.inner_size(g.w, g.h);
         }
-        if let Some((x, y)) = cursor_logical(&app) {
-            b = b.position((x - 120.0).max(0.0), (y - 20.0).max(0.0));
+        if let Some((x, y, left, top)) = cursor_logical(&app) {
+            // Within the monitor under the mouse (one left of or above the main one has negative
+            // coordinates).
+            b = b.position((x - 120.0).max(left), (y - 20.0).max(top));
         }
     } else if let Some(g) = geo {
         b = crate::winstate::apply_to_builder(&app, b, &g, offset);
@@ -168,10 +170,11 @@ pub struct ReattachEvent {
 }
 
 /// Mouse position on the screen, in logical pixels.
-pub(super) fn cursor_logical(app: &AppHandle) -> Option<(f64, f64)> {
+pub(super) fn cursor_logical(app: &AppHandle) -> Option<(f64, f64, f64, f64)> {
     let p = app.cursor_position().ok()?;
-    let sf = app.monitor_from_point(p.x, p.y).ok().flatten().map(|m| m.scale_factor()).unwrap_or(1.0);
-    Some((p.x / sf, p.y / sf))
+    let m = app.monitor_from_point(p.x, p.y).ok().flatten();
+    let (sf, left, top) = m.map_or((1.0, 0.0, 0.0), |m| (m.scale_factor(), m.position().x as f64, m.position().y as f64));
+    Some((p.x / sf, p.y / sf, left / sf, top / sf))
 }
 
 /// Mouse position relative to the main window's content, in logical pixels, if the mouse is

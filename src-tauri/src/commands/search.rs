@@ -83,14 +83,14 @@ pub async fn credentials_search(
     let associated: Vec<String> = host
         .as_ref()
         .map(|h| {
-            let mut v: Vec<String> = h
-                .associations
+            let mut seen = std::collections::HashSet::new();
+            h.associations
                 .iter()
                 .filter(|a| a.is_usable() && allowed.contains(&a.provider_instance_id))
                 .map(|a| a.provider_instance_id.clone())
-                .collect();
-            v.dedup();
-            v
+                // Each manager once (it would be searched twice), in order.
+                .filter(|p| seen.insert(p.clone()))
+                .collect()
         })
         .unwrap_or_default();
     let (scope_used, targets) = if scope == SearchScope::Associated && !associated.is_empty() {

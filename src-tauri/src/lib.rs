@@ -100,8 +100,38 @@ fn harden_process() {
     }
 }
 
-/// Is Windows shutting down, restarting or signing the user out? The event loop then goes straight
-/// to `RunEvent::Exit` (WM_ENDSESSION), without `CloseRequested` or `ExitRequested`.
+/// Linux and macOS: the system asked Cernux to end (log-out, shutdown, `kill`).
+#[cfg(unix)]
+static TERMINATED: AtomicBool = AtomicBool::new(false);
+
+/// Log-out, shutdown and `kill` send a signal, which would end the process at once: the CLI data
+/// would stay on disk until the next start, and half-copied files on servers. Leave as when
+/// Windows shuts down instead; a second signal, or an exit that does not finish, ends it anyway.
+#[cfg(unix)]
+fn exit_on_signals(app: tauri::AppHandle) {
+    use tokio::signal::unix::{signal, SignalKind};
+    tauri::async_runtime::spawn(async move {
+        let (Ok(mut term), Ok(mut hup), Ok(mut int)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup()), signal(SignalKind::interrupt())) else {
+            return;
+        };
+        for first in [true, false] {
+            tokio::select! { _ = term.recv() => {} _ = hup.recv() => {} _ = int.recv() => {} }
+            if !first {
+                std::process::exit(1);
+            }
+            TERMINATED.store(true, Ordering::SeqCst);
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                std::process::exit(1);
+            });
+            app.exit(0);
+        }
+    });
+}
+
+/// Is the system ending the user's session? Windows (shutting down, restarting, signing out): the
+/// event loop then goes straight to `RunEvent::Exit` (WM_ENDSESSION), without `CloseRequested` or
+/// `ExitRequested`. Elsewhere: see `exit_on_signals`.
 fn session_ending() -> bool {
     #[cfg(windows)]
     {
@@ -110,7 +140,7 @@ fn session_ending() -> bool {
         unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
     }
     #[cfg(not(windows))]
-    false
+    TERMINATED.load(Ordering::SeqCst)
 }
 
 /// `cernux mcp`: the MCP server an AI assistant starts (D43). Returns the exit code.
@@ -136,6 +166,7 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             vault::ensure_private_dir(&dir)?;
+            vault::remove_leftovers(&dir);
             // First start after the rename from "SSH Client": copy its data (D35).
             let imported = legacy::import(&dir);
             app.manage(brand::Brand::load(&dir));
@@ -150,6 +181,8 @@ pub fn run() {
             }
             let _ = st.app.set(app.handle().clone());
             st.spawn_auto_lock();
+            #[cfg(unix)]
+            exit_on_signals(app.handle().clone());
             sources::spawn_watcher(st.clone());
             app.manage(update::Updates::default());
             update::spawn_scheduler(app.handle().clone(), st.clone());

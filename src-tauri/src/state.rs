@@ -60,8 +60,9 @@ pub struct AppState {
     last_activity: std::sync::Mutex<Instant>,
     /// Failed master-password checks (unlock and re-authentication): progressive delay.
     failures: std::sync::Mutex<u32>,
-    /// Serializes lock / unlock / create / restore so they can never interleave (an unlock
-    /// finishing in the middle of a lock left `unlocked = true` with no vault).
+    /// Serializes lock / unlock / create so they can never interleave (an unlock finishing in the
+    /// middle of a lock left `unlocked = true` with no vault). A restore replaces the data under
+    /// the vault's own lock, and a lock meanwhile makes the rest of it stop (`rebuild_provider`).
     lifecycle: Mutex<()>,
     /// Master-password checks run one at a time (parallel attempts would skip the delay).
     password_checks: Mutex<()>,
@@ -322,11 +323,24 @@ impl AppState {
         T: Send + 'static,
     {
         let _one = self.password_checks.lock().await;
+        self.failure_delay().await;
+        self.check_now(check).await
+    }
+
+    /// Progressive local delay after failures (in addition to the Argon2id cost).
+    async fn failure_delay(&self) {
         let n = *self.failures.lock().unwrap_or_else(|e| e.into_inner());
         if n > 0 {
             let secs = (1u64 << (n - 1).min(5)).min(30);
             tokio::time::sleep(Duration::from_secs(secs)).await;
         }
+    }
+
+    /// One check, counted (the caller holds `password_checks`).
+    async fn check_now<T>(&self, check: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T>
+    where
+        T: Send + 'static,
+    {
         let res = tokio::task::spawn_blocking(check).await.map_err(|_| AppError::Other("internal error".into()))?;
         let mut f = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         match &res {
@@ -376,13 +390,17 @@ impl AppState {
 
     pub async fn unlock(&self, password: String) -> AppResult<()> {
         let password = zeroize::Zeroizing::new(password);
+        // The delay comes before `lifecycle`: closing the app meanwhile must not wait for it.
+        let _one = self.password_checks.lock().await;
+        if !self.is_unlocked() {
+            self.failure_delay().await;
+        }
         let _life = self.lifecycle.lock().await;
         if self.is_unlocked() {
             return Ok(());
         }
-        // Progressive local delay after failures (in addition to the Argon2id cost).
         let dir = self.data_dir.clone();
-        let u = self.checked_password(move || Unlocked::unlock(&dir, &password)).await?;
+        let u = self.check_now(move || Unlocked::unlock(&dir, &password)).await?;
         self.finish_unlock(u).await;
         Ok(())
     }
@@ -682,12 +700,17 @@ fn merge_kept_secrets(cur: &State, new: &mut State) {
     for p in &new.providers {
         let same = cur.providers.iter().find(|c| c.id == p.id).is_some_and(|c| c.same_secret_scope(p));
         if let (true, Some(sec)) = (same, cur.provider_secrets.get(&p.id)) {
-            new.provider_secrets.insert(p.id.clone(), sec.clone());
+            let mut sec = sec.clone();
+            if !p.remember_master_password {
+                // The restored configuration does not remember it.
+                sec.forget_master_password();
+            }
+            new.provider_secrets.insert(p.id.clone(), sec);
         }
     }
     for p in &new.profiles {
-        let same = cur.profiles.iter().find(|c| c.id == p.id).is_some_and(|c| c.same_account(p));
-        if let (true, true, Some(sec)) = (same, p.auth.uses_saved_password(), cur.profile_secrets.get(&p.id)) {
+        let keep = cur.profiles.iter().find(|c| c.id == p.id).is_some_and(|c| c.keeps_saved_password(p));
+        if let (true, Some(sec)) = (keep, cur.profile_secrets.get(&p.id)) {
             new.profile_secrets.insert(p.id.clone(), sec.clone());
         }
     }

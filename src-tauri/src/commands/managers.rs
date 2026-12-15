@@ -118,19 +118,7 @@ pub async fn provider_delete(w: WebviewWindow, st: S<'_>, id: String) -> AppResu
     st.mutate(|s| {
         s.providers.retain(|p| p.id != id);
         s.provider_secrets.remove(&id);
-        for h in s.hosts.iter_mut() {
-            for a in h.associations.iter_mut().filter(|a| a.provider_instance_id == id) {
-                a.status = AssociationStatus::ProviderRemoved;
-            }
-            if h.preferred_reference.as_ref().is_some_and(|r| r.provider_id == id) {
-                h.preferred_reference = None;
-            }
-        }
-        for c in s.contexts.iter_mut() {
-            if let Some(list) = c.allowed_providers.as_mut() {
-                list.retain(|p| p != &id);
-            }
-        }
+        s.forget_provider(&id);
         Ok(())
     })
     .await?;

@@ -30,6 +30,10 @@ pub struct Geo {
     /// Placed by "organize windows" (not by the user): may be re-arranged when windows open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    /// Scale of the monitor it was on: with different scales, the same logical position can be
+    /// on two monitors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
 }
 
 impl Geo {
@@ -115,15 +119,16 @@ impl WinState {
         let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
         let prev = m.get(&keys[0]).copied();
         let mut g = if max {
-            // Keep the normal geometry to come back to.
+            // Keep the normal geometry to come back to, on the monitor it is maximized on now
+            // (Win+Shift+Arrow moves a maximized window to another one).
             match prev {
-                Some(p) => Geo { max: true, ..p },
+                Some(p) => Geo { max: true, ..w.current_monitor().ok().flatten().map_or(p, |m| moved_to(&p, &Screen::of(&m))) },
                 None => return,
             }
         } else {
             let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size()) else { return };
             let (pos, size) = (pos.to_logical::<f64>(sf), size.to_logical::<f64>(sf));
-            Geo { x: pos.x.round(), y: pos.y.round(), w: size.width.round(), h: size.height.round(), max: false, auto: false }
+            Geo { x: pos.x.round(), y: pos.y.round(), w: size.width.round(), h: size.height.round(), max: false, auto: false, scale: Some(sf) }
         };
         // Still where the app put it (or the app's own move events): automatic; otherwise the
         // user moved/resized it and it keeps its place from now on.
@@ -175,16 +180,52 @@ impl WinState {
     }
 }
 
+/// A monitor: physical position and size, and its scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Screen {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    scale: f64,
+}
+
+impl Screen {
+    fn of(m: &tauri::Monitor) -> Screen {
+        let (p, s) = (m.position(), m.size());
+        Screen { x: p.x as f64, y: p.y as f64, w: s.width as f64, h: s.height as f64, scale: m.scale_factor() }
+    }
+
+    /// The title bar of a window at this logical position (in this monitor's scale) is on it.
+    fn holds(&self, g: &Geo) -> bool {
+        let (px, py) = ((g.x + 60.0) * self.scale, (g.y + 12.0) * self.scale);
+        px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    }
+}
+
+/// The monitor a remembered geometry is on: one with the scale it was measured in, then the one
+/// whose corner is nearest.
+fn screen_for(screens: &[Screen], g: &Geo) -> Option<Screen> {
+    let far = |s: &Screen| (g.x * s.scale - s.x).powi(2) + (g.y * s.scale - s.y).powi(2);
+    let other_scale = |s: &Screen| g.scale.is_some_and(|k| (k - s.scale).abs() > 0.01);
+    screens.iter().filter(|s| s.holds(g)).min_by(|a, b| other_scale(a).cmp(&other_scale(b)).then(far(a).total_cmp(&far(b)))).copied()
+}
+
+/// `g` on `to`: unchanged when it is already there, otherwise near that monitor's corner.
+fn moved_to(g: &Geo, to: &Screen) -> Geo {
+    if to.holds(g) && g.scale.is_none_or(|k| (k - to.scale).abs() <= 0.01) {
+        return *g;
+    }
+    Geo { x: (to.x / to.scale + 40.0).round(), y: (to.y / to.scale + 40.0).round(), scale: Some(to.scale), ..*g }
+}
+
+fn screens<R: Runtime>(app: &AppHandle<R>) -> Vec<Screen> {
+    app.available_monitors().map(|m| m.iter().map(Screen::of).collect()).unwrap_or_default()
+}
+
 /// Is a window at this logical position reachable (its title bar on some monitor)?
 pub fn on_screen<R: Runtime>(app: &AppHandle<R>, g: &Geo) -> bool {
-    let Ok(monitors) = app.available_monitors() else { return false };
-    let (px, py) = (g.x + 60.0, g.y + 12.0);
-    monitors.iter().any(|m| {
-        let sf = m.scale_factor();
-        let pos = m.position().to_logical::<f64>(sf);
-        let size = m.size().to_logical::<f64>(sf);
-        px >= pos.x && py >= pos.y && px < pos.x + size.width && py < pos.y + size.height
-    })
+    screen_for(&screens(app), g).is_some()
 }
 
 /// Apply a remembered geometry to a window builder: size always, position only if reachable.
@@ -207,10 +248,17 @@ pub fn apply_to_builder<'a, R: Runtime, M: Manager<R>>(
 
 /// Apply a remembered geometry to an existing window.
 pub fn apply_to_window<R: Runtime>(app: &AppHandle<R>, w: &WebviewWindow<R>, g: &Geo) {
-    let _ = w.set_size(LogicalSize::new(g.w, g.h));
-    if on_screen(app, g) {
-        let _ = w.set_position(LogicalPosition::new(g.x, g.y));
+    // The place first: the size then uses the scale of the monitor it is on.
+    if let Some(s) = screen_for(&screens(app), g) {
+        // Windows converts a logical position with the scale of the monitor the window is on now,
+        // not of the one it goes to. (macOS and GTK positions are logical for all monitors.)
+        if cfg!(windows) {
+            let _ = w.set_position(tauri::PhysicalPosition::new((g.x * s.scale).round() as i32, (g.y * s.scale).round() as i32));
+        } else {
+            let _ = w.set_position(LogicalPosition::new(g.x, g.y));
+        }
     }
+    let _ = w.set_size(LogicalSize::new(g.w, g.h));
     if g.max {
         let _ = w.maximize();
     }
@@ -231,10 +279,31 @@ mod tests {
         )
         .unwrap();
         let ws = WinState::load(d.path());
-        assert_eq!(ws.get(&["main:tabs".into()]), Some(Geo { x: 10.0, y: 20.0, w: 900.0, h: 600.0, max: false, auto: false }));
+        assert_eq!(ws.get(&["main:tabs".into()]), Some(Geo { x: 10.0, y: 20.0, w: 900.0, h: 600.0, max: false, auto: false, scale: None }));
         assert!(ws.get(&["bad".into()]).is_none());
         assert!(ws.get(&["inf".into()]).is_none());
         assert_eq!(ws.get(&["missing".into(), "main:tabs".into()]).map(|g| g.w), Some(900.0));
+    }
+
+    #[test]
+    fn the_right_monitor_is_found_when_scales_differ() {
+        let at = |x: f64, scale: Option<f64>| Geo { x, y: 100.0, w: 900.0, h: 600.0, max: false, auto: false, scale };
+        // Primary at 100 %, second at 150 % to its right: physical 2000 was saved as 1333.
+        let (a, b) = (Screen { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, scale: 1.0 }, Screen { x: 1920.0, y: 0.0, w: 3840.0, h: 2160.0, scale: 1.5 });
+        assert_eq!(screen_for(&[a, b], &at(1333.0, Some(1.5))), Some(b));
+        assert_eq!(screen_for(&[a, b], &at(1333.0, Some(1.0))), Some(a));
+        // Saved before the scale was: the monitor whose corner is nearest.
+        assert_eq!(screen_for(&[a, b], &at(1333.0, None)), Some(b));
+        assert_eq!(screen_for(&[a, b], &at(100.0, None)), Some(a));
+        // The monitor is gone: nowhere.
+        assert_eq!(screen_for(&[a], &at(2500.0, Some(1.5))), None);
+        // Left of the primary.
+        let left = Screen { x: -1920.0, y: 0.0, w: 1920.0, h: 1080.0, scale: 1.0 };
+        assert_eq!(screen_for(&[a, left], &at(-1800.0, Some(1.0))), Some(left));
+        // A maximized window moved to the other monitor comes back there.
+        let m = moved_to(&at(100.0, Some(1.0)), &b);
+        assert_eq!((m.x, m.y, m.scale), (1320.0, 40.0, Some(1.5)));
+        assert_eq!(moved_to(&at(100.0, Some(1.0)), &a), at(100.0, Some(1.0)));
     }
 
     #[test]
@@ -250,7 +319,7 @@ mod tests {
         assert_eq!(ws.open_with_key("term:windows:h1"), 1);
         assert!(ws.keys_for("term-9", false).is_empty());
         // Placed by the app: automatic until forgotten (or moved by the user, see record()).
-        ws.placed_auto("term-2", Geo { x: 0.0, y: 0.0, w: 800.0, h: 600.0, max: false, auto: false });
+        ws.placed_auto("term-2", Geo { x: 0.0, y: 0.0, w: 800.0, h: 600.0, max: false, auto: false, scale: None });
         assert!(ws.is_auto("term-2"));
         ws.forget("term-2");
         assert!(!ws.is_auto("term-2"));

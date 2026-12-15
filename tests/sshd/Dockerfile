@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
  && useradd -m -s /bin/bash erin && echo 'erin:erin-pass-123' | chpasswd \
  && useradd -m -s /bin/bash frank && echo 'frank:frank-pass-123' | chpasswd \
  && useradd -m -s /bin/bash gina && echo 'gina:gina-pass-123' | chpasswd \
+ && useradd -m -s /bin/bash henry && echo 'henry:henry-pass-123' | chpasswd \
  && echo 'root:root-pass-123' | chpasswd \
  && echo 'alice ALL=(ALL) ALL' > /etc/sudoers.d/alice \
  && echo 'bob ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/bob \
@@ -20,11 +21,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
  && chmod 0440 /etc/sudoers.d/* && mkdir -p /run/sshd
 # carol: key-only login (password disabled for SSH), password still needed for sudo.
 # dave: key AND password required (AuthenticationMethods publickey,password).
+# henry: password first, then the key (AuthenticationMethods password,publickey).
 # erin: sudo without a password only for the shell (sudo -i / sudo -s); frank: only for
 # "sudo su -"; gina: sudo asks for root's password (rootpw), so her own is rejected; root's
 # password is for the "su -" and gina tests (root cannot log in over SSH).
 RUN printf '%s\n' 'Port 2222' 'ListenAddress 127.0.0.1' 'UsePAM yes' 'PasswordAuthentication yes' \
       'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'StrictModes no' \
       'AuthorizedKeysFile /keys/%u.pub' 'PrintMotd no' 'Subsystem sftp internal-sftp' 'Match User carol' '    PasswordAuthentication no' \
-      'Match User dave' '    AuthenticationMethods publickey,password' > /etc/ssh/test_sshd_config
+      'Match User dave' '    AuthenticationMethods publickey,password' \
+      'Match User henry' '    AuthenticationMethods password,publickey' > /etc/ssh/test_sshd_config
 CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/test_sshd_config"]

@@ -9,7 +9,9 @@ pub struct HostPatch {
     pub(super) hostname: Option<String>,
     pub(super) label: Option<String>,
     pub(super) username: Option<String>,
-    pub(super) sudo: SudoConfig,
+    /// Absent = keep (a window open for a while must not bring back an older choice).
+    #[serde(default)]
+    pub(super) sudo: Option<SudoConfig>,
     /// Absent = keep; null = forget; value = set.
     #[serde(default, deserialize_with = "double_option")]
     pub(super) login_key: Option<Option<LoginKey>>,
@@ -69,7 +71,7 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         None => None,
     };
     let changes = st.mutate(|s| {
-        let sudo = clean_sudo(s, patch.sudo)?;
+        let sudo = patch.sudo.map(|c| clean_sudo(s, c)).transpose()?;
         let h = s.host(&host_id)?.clone();
         if s.hosts.iter().any(|o| o.id != h.id && o.context_id == h.context_id && o.address == h.address && o.port == patch.port) {
             return Err(AppError::invalid("This host/port already exists in this context."));
@@ -80,7 +82,9 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         h.hostname = hostname;
         h.label = label;
         h.username = username;
-        h.sudo = sudo;
+        if let Some(c) = sudo {
+            h.sudo = c;
+        }
         if let Some(k) = login_key {
             h.login_key = k;
         }

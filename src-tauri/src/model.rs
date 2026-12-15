@@ -779,6 +779,16 @@ pub enum ProviderSecret {
     },
 }
 
+impl ProviderSecret {
+    /// Drop a remembered master password (the API key stays). Returns whether there was one.
+    pub fn forget_master_password(&mut self) -> bool {
+        match self {
+            ProviderSecret::Bitwarden { master_password, .. } => master_password.take().is_some(),
+            ProviderSecret::Keepass { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LoginKey {
@@ -877,6 +887,71 @@ impl Profile {
     /// same address in another context can be another machine).
     pub fn same_account(&self, o: &Profile) -> bool {
         self.context_id == o.context_id && self.address == o.address && self.port == o.port && self.username == o.username
+    }
+
+    /// Does a password saved in Cernux for this connection still belong to it as `new`? It must
+    /// be the same server account, and a login that can use it: one that always may (see
+    /// `uses_saved_password`), or the same manager login it was saved together with ("both",
+    /// D34: used when the manager cannot answer). With another entry, the account is the same
+    /// only if the user name is the connection's, not the entry's.
+    pub fn keeps_saved_password(&self, new: &Profile) -> bool {
+        let both = matches!((&self.auth, &new.auth), (ProfileAuth::ProviderRef { .. }, ProfileAuth::ProviderRef { .. }))
+            && (self.auth == new.auth || !new.username.is_empty());
+        self.same_account(new) && (new.auth.uses_saved_password() || both)
+    }
+}
+
+impl State {
+    /// A password manager was removed: nothing keeps pointing to it (a connection that did could
+    /// not even be saved again). Logins go back to a search, or to the copy saved in Cernux.
+    pub fn forget_provider(&mut self, id: &str) {
+        let gone = |r: &Option<CredentialRef>| r.as_ref().is_some_and(|r| r.provider_id == id);
+        let sudo = |c: &mut SudoConfig| {
+            if matches!(&c.source, SudoSource::ProviderRef { provider_id, .. } if provider_id == id) {
+                c.source = SudoSource::SamePassword;
+            }
+        };
+        let key = |k: &mut Option<LoginKey>| {
+            if let Some(LoginKey::File { passphrase_ref, .. }) = k {
+                if gone(passphrase_ref) {
+                    *passphrase_ref = None;
+                }
+            }
+        };
+        for h in self.hosts.iter_mut() {
+            for a in h.associations.iter_mut().filter(|a| a.provider_instance_id == id) {
+                a.status = AssociationStatus::ProviderRemoved;
+            }
+            if gone(&h.preferred_reference) {
+                h.preferred_reference = None;
+            }
+            sudo(&mut h.sudo);
+            key(&mut h.login_key);
+        }
+        for p in self.profiles.iter_mut() {
+            sudo(&mut p.sudo);
+            key(&mut p.login_key);
+            match &mut p.auth {
+                ProfileAuth::ProviderRef { provider_id, .. } if provider_id == id => {
+                    p.auth = if self.profile_secrets.contains_key(&p.id) && !p.username.is_empty() { ProfileAuth::SavedPassword } else { ProfileAuth::Search };
+                }
+                ProfileAuth::KeyFile { passphrase_ref, entry, .. } => {
+                    if gone(passphrase_ref) {
+                        *passphrase_ref = None;
+                    }
+                    if gone(entry) {
+                        *entry = None;
+                    }
+                }
+                ProfileAuth::Agent { entry, .. } if gone(entry) => *entry = None,
+                _ => {}
+            }
+        }
+        for c in self.contexts.iter_mut() {
+            if let Some(list) = c.allowed_providers.as_mut() {
+                list.retain(|p| p != id);
+            }
+        }
     }
 }
 
