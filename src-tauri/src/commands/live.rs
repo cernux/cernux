@@ -61,6 +61,10 @@ pub(super) fn live_from_spec(spec: &LiveSourceSpec, existing: Option<&LiveSource
         has_token: false,
         known: Default::default(),
     });
+    if l.kind != spec.kind || crate::live::proxmox::base(&l.url) != crate::live::proxmox::base(&spec.url) {
+        // Another server: its guests have the same numbers as other machines.
+        l.known.clear();
+    }
     l.kind = spec.kind;
     l.name = spec.name.trim().to_string();
     l.url = spec.url.trim().to_string();
@@ -143,10 +147,9 @@ pub async fn live_source_save(w: WebviewWindow, st: S<'_>, spec: LiveSourceSpec,
     st.mutate(move |s| {
         if let Some(id) = &spec.id {
             let (inv_id, old) = find_live(s, id).map(|(i, l)| (i.id.clone(), l.clone())).ok_or_else(|| AppError::NotFound("source".into()))?;
-            let mut new = live_from_spec(&spec, Some(&old));
-            if new.url != old.url {
-                new.cert_sha256 = spec.cert_sha256.as_deref().and_then(crate::net::parse_fingerprint).map(hex::encode).filter(|_| spec.cert_sha256 != old.cert_sha256);
-            }
+            // (The form clears the trusted certificate when the address changes: one that comes
+            // with a new address was confirmed for it.)
+            let new = live_from_spec(&spec, Some(&old));
             crate::live::validate(&new).map_err(AppError::invalid)?;
             // Another server, token id or trust: the stored token must not follow it.
             if !old.same_secret_scope(&new) {

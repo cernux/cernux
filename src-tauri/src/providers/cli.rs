@@ -128,32 +128,64 @@ pub async fn run(exes: &[String], args: &[&str], env: &[(&str, &std::ffi::OsStr)
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
             cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
         }
-        let mut child = match cmd.spawn() {
+        let child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(CliErr::Failed(format!("could not start '{exe}': {e}"))),
         };
-        if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+        let out = finish(child, input, timeout).await.map_err(|e| match e {
+            WaitErr::Timeout => CliErr::Timeout,
+            WaitErr::Io(e) => CliErr::Failed(e.to_string()),
+        })?;
+        return Ok(CliOut { stdout: Zeroizing::new(out.stdout), stderr: String::from_utf8_lossy(&out.stderr).to_string(), ok: out.status.success() });
+    }
+    Err(CliErr::NotInstalled)
+}
+
+pub(super) enum WaitErr {
+    Timeout,
+    Io(std::io::Error),
+}
+
+/// Write `input` to a started tool and wait for its output. However this ends (an answer, the
+/// time limit, the caller giving up on a lock or a cancelled connection), nothing of the tool
+/// stays running: on Windows `bw.cmd` is cmd.exe with node as its child, which has the secrets in
+/// its environment, and ending only the first would leave node alone.
+pub(super) async fn finish(mut child: tokio::process::Child, input: Option<&[u8]>, timeout: Duration) -> Result<std::process::Output, WaitErr> {
+    struct Tree(Option<u32>);
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            #[cfg(windows)]
+            if let Some(pid) = self.0.take() {
+                super::bitwarden::kill_tree(pid);
+            }
+        }
+    }
+    let stdin = child.stdin.take();
+    let pid = child.id();
+    let wait = child.wait_with_output();
+    tokio::pin!(wait);
+    // Declared after `wait`, so dropped before it: the first process is still there and its
+    // children can be found.
+    let mut tree = Tree(pid);
+    let all = async {
+        if let (Some(data), Some(mut stdin)) = (input, stdin) {
             use tokio::io::AsyncWriteExt;
             // A tool that exits without reading is not an error here; its answer tells.
             let _ = stdin.write_all(data).await;
             drop(stdin);
         }
-        #[cfg(windows)]
-        let pid = child.id();
-        let out = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-            Ok(r) => r.map_err(|e| CliErr::Failed(e.to_string()))?,
-            Err(_) => {
-                #[cfg(windows)]
-                if let Some(pid) = pid {
-                    super::bitwarden::kill_tree(pid);
-                }
-                return Err(CliErr::Timeout);
-            }
-        };
-        return Ok(CliOut { stdout: Zeroizing::new(out.stdout), stderr: String::from_utf8_lossy(&out.stderr).to_string(), ok: out.status.success() });
+        (&mut wait).await
+    };
+    let res = tokio::time::timeout(timeout, all).await;
+    if matches!(res, Ok(Ok(_))) {
+        tree.0 = None;
     }
-    Err(CliErr::NotInstalled)
+    match res {
+        Ok(Ok(out)) => Ok(out),
+        Ok(Err(e)) => Err(WaitErr::Io(e)),
+        Err(_) => Err(WaitErr::Timeout),
+    }
 }
 
 /// First meaningful line of a tool's error output (never stdout, which may hold secrets).

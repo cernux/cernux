@@ -22,7 +22,7 @@ const CA_FILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 pub struct Fetched {
     pub hosts: Vec<(String, String)>,
     pub skipped: usize,
-    /// Proxmox VE: address of each listed guest ("qemu/100"), current or last known.
+    /// Proxmox VE: address of each listed guest ("qemu/100/web01"), current or last known.
     pub known: std::collections::BTreeMap<String, String>,
 }
 

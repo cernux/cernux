@@ -372,7 +372,7 @@ pub struct LiveSource {
     /// An API token is stored for this source (computed for the UI, never the token itself).
     #[serde(default)]
     pub has_token: bool,
-    /// Proxmox VE: last address of each guest it lists ("qemu/100" -> address), kept while the
+    /// Proxmox VE: last address of each guest it lists ("qemu/100/web01" -> address), kept while the
     /// guest is still listed but shows no address (stopped with DHCP, agent not answering).
     #[serde(default)]
     pub known: BTreeMap<String, String>,
@@ -786,6 +786,11 @@ impl ProviderSecret {
             ProviderSecret::Bitwarden { master_password, .. } => master_password.take().is_some(),
             ProviderSecret::Keepass { .. } => false,
         }
+    }
+
+    /// The remembered master password is `m`.
+    pub fn remembers(&self, m: &Sensitive) -> bool {
+        matches!(self, ProviderSecret::Bitwarden { master_password: Some(x), .. } if x.expose() == m.expose())
     }
 }
 

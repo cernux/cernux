@@ -137,6 +137,14 @@ pub fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= 1024 && token.chars().all(|c| c.is_ascii_graphic())
 }
 
+/// The wanted host groups that are not in the answer of `hostgroup.get`.
+fn missing_groups<'a>(wanted: &[&'a str], found: &Value) -> Vec<&'a str> {
+    let has = |w: &str| {
+        found.as_array().is_some_and(|l| l.iter().any(|g| g.get("groupid").is_some() && g.get("name").and_then(Value::as_str).is_some_and(|n| n.trim().eq_ignore_ascii_case(w))))
+    };
+    wanted.iter().filter(|w| !has(w)).copied().collect()
+}
+
 pub async fn fetch(base: &str, token: &str, groups: &[String], trust: &Trust) -> Result<Fetched, LiveError> {
     if !valid_token(token) {
         return Err(LiveError::Config("The Zabbix API token must contain only letters and digits: copy it again.".into()));
@@ -157,10 +165,13 @@ pub async fn fetch(base: &str, token: &str, groups: &[String], trust: &Trust) ->
     let wanted: Vec<&str> = groups.iter().map(|g| g.trim()).filter(|g| !g.is_empty()).collect();
     if !wanted.is_empty() {
         let found = c.call("hostgroup.get", json!({ "output": ["groupid", "name"], "filter": { "name": wanted } }), true).await?;
-        let ids: Vec<Value> = found.as_array().map(|a| a.iter().filter_map(|g| g.get("groupid").cloned()).collect()).unwrap_or_default();
-        if ids.is_empty() {
-            return Err(LiveError::Api(format!("Zabbix has no host group named {}.", wanted.join(", "))));
+        // One group missing (renamed, deleted, not visible to the token) would make all its hosts
+        // look removed: said, and nothing changes.
+        let missing = missing_groups(&wanted, &found);
+        if !missing.is_empty() {
+            return Err(LiveError::Api(format!("Zabbix has no host group named {}, or the token may not see it.", missing.join(", "))));
         }
+        let ids: Vec<Value> = found.as_array().map(|a| a.iter().filter_map(|g| g.get("groupid").cloned()).collect()).unwrap_or_default();
         params["groupids"] = Value::Array(ids);
     }
     let result = c.call("host.get", params, true).await?;
@@ -180,6 +191,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn groups_that_zabbix_does_not_have_are_named() {
+        let found = json!([{ "groupid": "2", "name": "Linux servers" }, { "groupid": "7", "name": "Web" }]);
+        assert!(missing_groups(&["Linux servers", "Web"], &found).is_empty());
+        assert_eq!(missing_groups(&["Web", "Databases", "Old"], &found), ["Databases", "Old"]);
+        assert_eq!(missing_groups(&["Web"], &json!([])), ["Web"]);
+    }
 
     #[test]
     fn endpoints_and_versions() {

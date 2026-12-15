@@ -57,6 +57,8 @@ pub struct BitwardenProvider {
     /// Set when the app locks (`close`): no new login/unlock may start any more, even from a task
     /// that obtained this provider before the lock.
     closed: std::sync::atomic::AtomicBool,
+    id: String,
+    rejected: RejectedMasters,
 }
 
 #[derive(Debug)]
@@ -346,6 +348,8 @@ impl BitwardenProvider {
             client_secret,
             runtime_dir,
             inner: Mutex::new(Inner { session: None, last_sync: None, stored_master: None }),
+            id: inst.id.clone(),
+            rejected: RejectedMasters::default(),
             remember_master: inst.remember_master_password,
             closed: std::sync::atomic::AtomicBool::new(false),
         }
@@ -368,6 +372,11 @@ impl BitwardenProvider {
             _ => "",
         };
         BwErr::Failed(format!("could not start the Bitwarden CLI '{exe}': {e}{hint}"))
+    }
+
+    /// Where a rejected remembered master password is reported.
+    pub fn report_rejected_to(&mut self, r: RejectedMasters) {
+        self.rejected = r;
     }
 
     pub fn set_stored_master(&self, m: Option<Sensitive>) {
@@ -418,8 +427,10 @@ impl BitwardenProvider {
         match self.unlock_with(inner, master.expose()).await {
             Ok(()) => Ok(inner.session.clone().unwrap_or_default()),
             Err(BwErr::BadPassword) => {
-                // Probably changed in Vaultwarden: forget it for this session and ask.
+                // Probably changed in Vaultwarden: forgotten here now, in Cernux's vault soon
+                // (`AppState::forget_rejected_masters`), and the user is asked.
                 inner.stored_master = None;
+                self.rejected.lock().unwrap_or_else(|e| e.into_inner()).insert(self.id.clone(), master);
                 Err((
                     ProviderState::Locked,
                     "The remembered master password was rejected: enter it again.".into(),
@@ -509,30 +520,15 @@ impl BitwardenProvider {
                 // cmd.exe: don't search the current directory for programs either.
                 cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
             }
-            let mut child = match cmd.spawn() {
+            let child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(Self::spawn_error(&exe, &e)),
             };
-            if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
-                use tokio::io::AsyncWriteExt;
-                stdin.write_all(data).await.map_err(|_| BwErr::Failed("Bitwarden CLI failed".into()))?;
-                drop(stdin);
-            }
-            #[cfg(windows)]
-            let pid = child.id();
-            let out = match tokio::time::timeout(CMD_TIMEOUT, child.wait_with_output()).await {
-                Ok(r) => r.map_err(|_| BwErr::Failed("Bitwarden CLI failed".into()))?,
-                Err(_) => {
-                    // kill_on_drop only stops cmd.exe for bw.cmd: end node (which has the session
-                    // and secrets in its environment) too.
-                    #[cfg(windows)]
-                    if let Some(pid) = pid {
-                        kill_tree(pid);
-                    }
-                    return Err(BwErr::Timeout);
-                }
-            };
+            let out = super::cli::finish(child, input, CMD_TIMEOUT).await.map_err(|e| match e {
+                super::cli::WaitErr::Timeout => BwErr::Timeout,
+                super::cli::WaitErr::Io(_) => BwErr::Failed("Bitwarden CLI failed".into()),
+            })?;
             let stdout = Zeroizing::new(out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr).to_string();
             return Ok(BwOut { stdout, stderr, ok: out.status.success() });
@@ -1039,6 +1035,7 @@ esac
         let s = p.search(&q).await;
         assert_eq!(s.state, ProviderState::Locked);
         assert!(s.message.unwrap_or_default().contains("rejected"));
+        assert_eq!(p.rejected.lock().unwrap().get("bw1").map(|m| m.expose().to_string()).as_deref(), Some("old-password"));
         let s = p.search(&q).await;
         assert_eq!(s.action, Some(ProviderAction::EnterMasterPassword));
     }

@@ -1462,6 +1462,23 @@ async fn ssh_it_ai_tools() {
     let (t, err) = call("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
     assert!(err && t.contains("did not allow"), "{t}");
 
+    // Refused once, then the user allows it in the host's settings: they apply at once, without
+    // a new connection of the assistant.
+    h.app.ai.revoke(&h.app, &sid);
+    h.app.mutate(|s| s.set_ai_config("h1", "ai-a", AiConfig::default())).await.unwrap();
+    let mut ask = call("request_access", json!({"session": short}));
+    let u = wait_ai_ui(&user, &mut ask).await;
+    h.app.ai.answer_consent(&sid, ui_id(&u), ConsentAnswer { allow: false, access: AiAccess::Approve, tab: AiTab::None, never: false }).unwrap();
+    assert!(ask.await.unwrap().1);
+    let (t, err) = call("request_access", json!({"session": short})).await.unwrap();
+    assert!(err && t.contains("denied"), "not asked again: {t}");
+    h.app.ai.settings_changed(&h.app, "h1", &[("ai-a".to_string(), false)]);
+    let mut ask = call("request_access", json!({"session": short}));
+    let u = wait_ai_ui(&user, &mut ask).await;
+    assert!(matches!(&u, AiUi::Consent { .. }), "{u:?}");
+    h.app.ai.stop(&h.app, &sid).await;
+    assert!(ask.await.unwrap().1);
+
     // "Never for this host": forbidden for that assistant, invisible to it.
     h.app.ai.revoke(&h.app, &sid);
     let (t, _) = call("list_sessions", json!({})).await.unwrap();

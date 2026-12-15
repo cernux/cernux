@@ -60,6 +60,10 @@ struct Conn {
     host_public: Option<PublicKey>,
     associated: bool,
     buf: Vec<u8>,
+    /// A request was sent and its reply not read yet. Found set by the next request when the one
+    /// before was abandoned (the user cancelled the connection while KeePassXC was asking): its
+    /// reply would be taken for the new one's.
+    waiting: bool,
 }
 
 struct Inner {
@@ -363,8 +367,10 @@ impl Conn {
         if trigger_unlock {
             outer["triggerUnlock"] = json!("true");
         }
+        self.waiting = true;
         self.write_json(&outer).await?;
         let r = self.read_reply(action).await?;
+        self.waiting = false;
         if let Some(e) = parse_error(&r) {
             return Err(e);
         }
@@ -424,6 +430,7 @@ impl KeePassProvider {
                     host_public: None,
                     associated: false,
                     buf: Vec::new(),
+                    waiting: false,
                 };
                 tokio::time::timeout(T_NORMAL, c.handshake()).await.map_err(|_| KpError::Timeout)??;
                 return Ok(c);
@@ -437,7 +444,8 @@ impl KeePassProvider {
             inner.conn = None;
             return Err(KpError::Closed);
         }
-        if inner.conn.is_none() {
+        if inner.conn.as_ref().is_none_or(|c| c.waiting) {
+            inner.conn = None;
             inner.conn = Some(self.connect().await?);
         }
         Ok(inner.conn.as_mut().expect("just set"))
@@ -850,6 +858,13 @@ mod tests {
                 let pt = box_open(&cp, &host_secret, &orig, &B64.decode(req["message"].as_str().unwrap()).unwrap()).unwrap();
                 let inner: Value = serde_json::from_slice(&pt).unwrap();
                 assert_eq!(inner["action"], action);
+                if action == "get-logins" && inner["url"].as_str().is_some_and(|u| u.contains("10.0.0.77")) {
+                    // The user answers KeePassXC's question late, with a refusal.
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let e = json!({"action": action, "errorCode": "6", "error": "Action cancelled or denied"});
+                    let _ = s.write_all(&serde_json::to_vec(&e).unwrap()).await;
+                    continue;
+                }
                 let body = match action.as_str() {
                     "get-databasehash" => json!({"hash": "abc"}),
                     "associate" => {
@@ -930,6 +945,12 @@ mod tests {
         assert!(matches!(p.resolve("zzz", &q).await, Err(ResolveError::NotMatching)));
         let none = p.search(&HostQuery { address: "10.0.0.99".into(), port: 22 }).await;
         assert!(none.complete && none.candidates.is_empty());
+        // A request given up while KeePassXC was asking: its late refusal is not the next one's.
+        let late = HostQuery { address: "10.0.0.77".into(), port: 22 };
+        assert!(tokio::time::timeout(Duration::from_millis(100), p.search(&late)).await.is_err());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let s = p.search(&q).await;
+        assert!(s.complete && s.candidates.len() == 2, "{:?}", s.message);
         // Saving a typed password creates an entry and returns its reference.
         let new = super::super::NewLogin { title: "srv", address: "10.0.0.11", port: 22, username: "deploy", password: "typed-pw" };
         let r = p.save_login(&new).await.unwrap();

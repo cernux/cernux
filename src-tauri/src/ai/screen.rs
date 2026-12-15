@@ -155,7 +155,11 @@ pub fn clean_display(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control() && !is_invisible(*c) && !matches!(c, '\u{2028}' | '\u{2029}')).take(max).collect()
 }
 
+/// Furthest column a cursor move goes to.
 const MAX_COL: usize = 1000;
+/// Longest line of printed text: more than a tool reads at once (`term::MAX_READ`), so a long
+/// line (JSON, a certificate, a log) is never cut here without a word.
+const MAX_LINE: usize = 1024 * 1024;
 const MAX_ROWS: usize = 20_000;
 
 struct Grid {
@@ -168,7 +172,7 @@ struct Grid {
 
 impl Grid {
     fn put(&mut self, c: char) {
-        if self.concealed || self.col >= MAX_COL {
+        if self.concealed || self.col >= MAX_LINE {
             return;
         }
         let line = &mut self.rows[self.row];
@@ -225,9 +229,9 @@ impl Grid {
                 }
                 _ => {}
             },
-            (false, 'C') => self.col = (self.col + n).min(MAX_COL),
+            (false, 'C') => self.col = (self.col + n).min(MAX_COL.max(self.col)),
             (false, 'D') => self.col = self.col.saturating_sub(n),
-            (false, 'G') => self.col = (n - 1).min(MAX_COL),
+            (false, 'G') => self.col = (n - 1).min(MAX_COL.max(self.rows[self.row].len())),
             (false, 'A') => self.row = self.row.saturating_sub(n),
             (false, 'B') => self.down(n),
             (false, 'm') => self.concealed = sgr_conceal(params, self.concealed),
@@ -335,7 +339,7 @@ pub fn to_text_from(bytes: &[u8], concealed: bool) -> String {
             '\r' => g.col = 0,
             '\u{8}' => g.col = g.col.saturating_sub(1),
             // A tab moves the cursor (what it passes over is kept, as in a terminal).
-            '\t' => g.col = (((g.col / 8) + 1) * 8).min(MAX_COL),
+            '\t' => g.col = (((g.col / 8) + 1) * 8).min(MAX_LINE),
             '\u{1b}' => match it.next() {
                 Some('[') => {
                     let mut params = String::new();
@@ -462,6 +466,16 @@ mod tests {
     fn huge_cursor_moves_are_bounded() {
         let t = to_text(b"\x1b[99999999Cx\x1b[99999999B");
         assert!(t.len() < 2 * MAX_COL);
+        // Moves past the limit never bring the cursor back.
+        let t = to_text([&b"y".repeat(1500)[..], b"\x1b[5Cz"].concat().as_slice());
+        assert_eq!(t, format!("{}z", "y".repeat(1500)));
+    }
+
+    #[test]
+    fn long_lines_are_whole() {
+        let line = "x".repeat(60_000);
+        assert_eq!(to_text(format!("{line}\r\nend\r\n").as_bytes()), format!("{line}\nend"));
+        assert!(to_text("a\tb".repeat(1000).as_bytes()).ends_with('b'));
     }
 
     #[test]

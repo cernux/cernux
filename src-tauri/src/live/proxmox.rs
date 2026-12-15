@@ -52,8 +52,14 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Key of its last known address ("qemu/100"; vmids are unique in a cluster).
+    /// Key of its last known address ("qemu/100/web01"). The name is part of it: the number of a
+    /// deleted guest is given to the next one created.
     pub fn key(&self) -> String {
+        format!("{}/{}/{}", self.kind, self.vmid, self.name)
+    }
+
+    /// The same without the name, as saved until 0.3.6.
+    fn old_key(&self) -> String {
         format!("{}/{}", self.kind, self.vmid)
     }
 }
@@ -299,9 +305,12 @@ async fn fetch_guests(api: Api, filter: &[String], known: &BTreeMap<String, Stri
     let mut hosts = Vec::new();
     let mut now_known = BTreeMap::new();
     let mut skipped = 0;
+    // A last known address that another guest has now is not this one's any more (DHCP).
+    let in_use: std::collections::HashSet<String> = results.iter().filter_map(|(_, _, a)| a.clone()).collect();
     for (_, g, current) in results {
         let key = g.key();
-        match current.or_else(|| known.get(&key).cloned()) {
+        let last = || known.get(&key).or_else(|| known.get(&g.old_key())).filter(|a| !in_use.contains(*a)).cloned();
+        match current.or_else(last) {
             Some(a) => {
                 now_known.insert(key, a.clone());
                 hosts.push((a, g.name));
@@ -437,6 +446,12 @@ mod tests {
         assert_eq!(g.skipped, 0);
         assert_eq!(g.known.len(), 6);
         assert!(!g.known.contains_key("qemu/999"));
+        assert_eq!(g.known.get("qemu/103/nobody").map(String::as_str), Some("10.20.0.99"), "kept under its name from now on");
+        // The number given to another guest, and an address another guest has now: not used.
+        let stale = BTreeMap::from([("qemu/103/deleted", "10.20.0.99"), ("qemu/104/flaky", "10.20.0.11")].map(|(k, a)| (k.to_string(), a.to_string())));
+        let h = fetch(&url, "cernux@pve!sync", secret, &[], &stale, &pinned(&p)).await.unwrap();
+        assert_eq!((h.hosts.len(), h.skipped), (3, 3));
+        assert_eq!(h.hosts[0], ("10.20.0.11".to_string(), "web01".to_string()));
 
         let web = fetch(&url, "cernux@pve!sync", secret, &["web".to_string()], &none, &pinned(&p)).await.unwrap();
         assert_eq!(web.hosts.len(), 1);
@@ -458,6 +473,6 @@ mod tests {
         assert_eq!(offline_nodes(&nodes).into_iter().collect::<Vec<_>>(), vec!["b".to_string()]);
         let g = parse_guests(&json!([{ "type": "qemu", "vmid": 7, "node": "b", "status": "unknown" }]), &[]).unwrap();
         assert!(g[0].offline && !g[0].running);
-        assert_eq!(g[0].key(), "qemu/7");
+        assert_eq!(g[0].key(), "qemu/7/qemu 7");
     }
 }

@@ -57,7 +57,7 @@ pub async fn provider_save(w: WebviewWindow, st: S<'_>, input: ProviderInput) ->
     };
     inst_tmp.normalize();
     // Static validation through the connector itself.
-    crate::providers::build(&inst_tmp, None, &st.runtime_dir())
+    crate::providers::build(&inst_tmp, None, &st.runtime_dir(), &Default::default())
         .validate_config()
         .map_err(AppError::Invalid)?;
     let client_id = trim(input.client_id).map(Sensitive::new);

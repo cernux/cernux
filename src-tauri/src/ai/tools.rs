@@ -16,10 +16,12 @@ use crate::ssh::Session;
 use crate::state::AppState;
 
 use super::term::{self, Job, MAX_READ, MAX_TEXT};
-use super::{account, history_mark, screen, AiTerm, AiUi, Grant, Place};
+use super::{account, history_mark, screen, AiTerm, AiUi, Grant, Place, ANSWER_WAIT};
 
 /// A tool call never takes longer than this in total (MCP clients give up after about a minute).
 const CALL_BUDGET: Duration = Duration::from_secs(52);
+/// An approval bar is shown only if the user has at least this long to read and answer it.
+const MIN_APPROVAL: Duration = Duration::from_secs(12);
 const MAX_COMMAND: usize = 8000;
 const NO_SESSION: &str = "No such session. Call list_sessions to see the sessions available to you.";
 
@@ -229,11 +231,21 @@ impl Call<'_> {
 
     async fn authorized(&self) -> Result<(Arc<Session>, Grant), String> {
         let (s, cfg) = self.session().await?;
-        let g = self.st.ai.consent(self.client, &s, cfg).await?;
+        let g = self.st.ai.consent(self.client, &s, cfg, self.left(ANSWER_WAIT)).await?;
         if !self.st.is_unlocked() {
             return Err(LOCKED.into());
         }
         Ok((s, g))
+    }
+
+    /// Ask the user to approve something, within what is left of this call: the question before
+    /// it (the authorization) may have taken most of it.
+    async fn approval(&self, s: &Session, on: &Arc<Session>, make: impl FnOnce(u64, String) -> AiUi) -> Result<(), String> {
+        let left = self.left(ANSWER_WAIT);
+        if left < MIN_APPROVAL {
+            return Err("No time left in this call to ask the user for approval: nothing was sent. Call again.".into());
+        }
+        self.st.ai.approve(self.client, &s.id, on, left, make).await
     }
 
     fn describe(&self, s: &Session, g: &Grant) -> String {
@@ -544,7 +556,7 @@ impl Call<'_> {
             return Err(BUSY.into());
         }
         if g.access != AiAccess::Free {
-            hub.approve(self.client, &s.id, &t, self.approval_ui(&s, Place::AiTerminal, false, &cmd, None)).await?;
+            self.approval(&s, &t, self.approval_ui(&s, Place::AiTerminal, false, &cmd, None)).await?;
         }
         if !self.st.is_unlocked() || t.is_closed() {
             return Err("Cernux was locked or your terminal closed: nothing was sent.".into());
@@ -633,7 +645,7 @@ impl Call<'_> {
             // The line the keys go to (a program's question, or the prompt of a shell opened by
             // the running command, maybe root's: the account may no longer be the login user).
             let line = t.last_line().map(|l| screen::clean_display(&l, 200));
-            self.st.ai.approve(self.client, &s.id, &t, self.approval_ui(&s, Place::AiTerminal, true, &shown, line)).await?;
+            self.approval(&s, &t, self.approval_ui(&s, Place::AiTerminal, true, &shown, line)).await?;
         }
         if !self.st.is_unlocked() || t.is_closed() {
             return Err("Cernux was locked or your terminal closed: nothing was sent.".into());
@@ -730,7 +742,7 @@ impl Call<'_> {
         let cmd = ssh_connect::root_command(self.st, &s.meta.subject).await;
         // Always approved by the user, whatever the host's settings.
         let make = self.approval_ui(&s, Place::AiTerminal, false, cmd, None);
-        hub.approve(self.client, &s.id, &t, move |id, ai| match make(id, ai) {
+        self.approval(&s, &t, move |id, ai| match make(id, ai) {
             AiUi::Approval { id, ai, place, account, root, keys, text, reason, line, .. } => {
                 AiUi::Approval { id, ai, place, account, root, keys, become_root: true, text, reason, line }
             }
@@ -851,9 +863,9 @@ impl Call<'_> {
         }
         let before: std::collections::HashSet<String> = all.iter().map(|s| s.id.clone()).collect();
         let Some(app) = self.st.app.get() else { return Err("Cernux's window is not available.".into()) };
-        let req = self.st.ai.new_id();
+        let req = self.st.ai.open_request();
         // "Ask me" servers: the user agrees before anything is sent to the server.
-        let ev = json!({"id": req, "subject": id, "as_root": as_root, "ask": ask, "ai": self.name, "name": screen::clean_display(&name, 80), "reason": self.reason()});
+        let ev = json!({"id": req.id, "subject": id, "as_root": as_root, "ask": ask, "ai": self.name, "name": screen::clean_display(&name, 80), "reason": self.reason()});
         app.emit_to("main", "ai-open", ev).map_err(|_| "Cernux's main window is not available.".to_string())?;
         let fresh = || self.st.sessions.all().into_iter().find(|s| s.parent.is_none() && !s.is_closed() && !before.contains(&s.id) && s.meta.subject == id);
         let end = Instant::now() + self.left(Duration::from_secs(45));
@@ -864,14 +876,16 @@ impl Call<'_> {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                 }
                 let root = if s.summary().elevated { " The user's tab is a root shell." } else { "" };
+                // While it is "Ask me", the account is told with the authorization, as in
+                // list_sessions and list_hosts.
+                let at = if ask { String::new() } else { format!(", {}", account(&s)) };
                 return Ok(format!(
-                    "Connected: session {} (tab \"{}\", {}).{root} Use this session id with the other tools.",
+                    "Connected: session {} (tab \"{}\"{at}).{root} Use this session id with the other tools.",
                     short(&s.id),
                     screen::clean_display(&s.title, 120),
-                    account(&s)
                 ));
             }
-            if self.st.ai.take_open_done(req) {
+            if req.flow_ended() {
                 if fresh().is_some() {
                     continue;
                 }
@@ -919,7 +933,7 @@ impl Call<'_> {
         };
         let prompt = ready(&s)?;
         let line = screen::clean_display(&prompt, 200);
-        self.st.ai.approve(self.client, &s.id, &s, self.approval_ui(&s, Place::UserTab, false, &cmd, Some(line))).await?;
+        self.approval(&s, &s, self.approval_ui(&s, Place::UserTab, false, &cmd, Some(line))).await?;
         if !self.st.is_unlocked() {
             return Err("Cernux was locked: nothing was typed.".into());
         }

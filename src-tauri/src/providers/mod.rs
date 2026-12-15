@@ -158,11 +158,16 @@ pub trait CredentialProvider: Send + Sync {
     }
 }
 
+/// Remembered Bitwarden master passwords that the CLI rejected (password manager id -> the
+/// password), until they are deleted from the vault.
+pub type RejectedMasters = Arc<std::sync::Mutex<std::collections::HashMap<String, Sensitive>>>;
+
 /// Build a provider runtime from configuration + decrypted auth material.
 pub fn build(
     inst: &ProviderInstance,
     secret: Option<&ProviderSecret>,
     runtime_dir: &std::path::Path,
+    rejected: &RejectedMasters,
 ) -> Arc<dyn CredentialProvider> {
     match inst.kind {
         ProviderKind::Keepassxc | ProviderKind::Keepass2Natmsg => {
@@ -181,7 +186,8 @@ pub fn build(
                 ),
                 _ => (None, None, None),
             };
-            let p = bitwarden::BitwardenProvider::new(inst, id, sec, runtime_dir.join(format!("bw-{}", inst.id)));
+            let mut p = bitwarden::BitwardenProvider::new(inst, id, sec, runtime_dir.join(format!("bw-{}", inst.id)));
+            p.report_rejected_to(rejected.clone());
             p.set_stored_master(master);
             Arc::new(p)
         }

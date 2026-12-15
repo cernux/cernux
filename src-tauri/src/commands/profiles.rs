@@ -10,8 +10,12 @@ pub struct ProfileInput {
     pub(super) context_id: Option<String>,
     pub(super) address: String,
     pub(super) port: u16,
-    pub(super) username: String,
-    pub(super) auth: ProfileAuth,
+    /// User name and way of logging in. Absent = keep the stored value: a connection may remember
+    /// the entry that worked while its editor is open.
+    #[serde(default)]
+    pub(super) username: Option<String>,
+    #[serde(default)]
+    pub(super) auth: Option<ProfileAuth>,
     /// Absent = keep the stored value.
     #[serde(default)]
     pub(super) sudo: Option<SudoConfig>,
@@ -24,7 +28,7 @@ pub struct ProfileInput {
     /// Create a new list with this name and put the connection in it.
     #[serde(default)]
     pub(super) new_list_name: Option<String>,
-    /// Each AI assistant's settings (D43); absent = keep the stored value.
+    /// AI assistants' settings (D43), the changed ones; the others keep theirs.
     #[serde(default)]
     pub(super) ai: Option<BTreeMap<String, AiConfig>>,
 }
@@ -34,12 +38,6 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
     data_window(&w)?;
     let name = clean_name(&input.name, "name")?;
     let address = normalize_address(&input.address)?;
-    let username = input.username.trim().to_string();
-    // The username may come from the password-manager entry.
-    let from_entry = matches!(input.auth, ProfileAuth::Search | ProfileAuth::ProviderRef { .. });
-    if !(username.is_empty() && from_entry) {
-        validate_username(&username)?;
-    }
     if input.port == 0 {
         return Err(AppError::invalid("Invalid port."));
     }
@@ -49,21 +47,32 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
         Some(k) => Some(clean_login_key(k)?),
         None => None,
     };
-    if let ProfileAuth::KeyFile { path, .. } = &mut input.auth {
+    if let Some(ProfileAuth::KeyFile { path, .. }) = &mut input.auth {
         *path = clean_path(path).unwrap_or_default();
         if path.is_empty() || path.chars().any(|c| c.is_control()) {
             return Err(AppError::invalid("Select a private key file."));
         }
     }
     let (id, changes) = st.mutate(|s| {
+        let old = match &input.id {
+            Some(id) => Some(s.profile(id)?.clone()),
+            None => None,
+        };
+        let auth = input.auth.clone().or_else(|| old.as_ref().map(|o| o.auth.clone())).ok_or_else(|| AppError::invalid("Choose how to log in."))?;
+        let username = input.username.as_deref().map(|u| u.trim().to_string()).or_else(|| old.as_ref().map(|o| o.username.clone())).unwrap_or_default();
+        // The username may come from the password-manager entry.
+        let from_entry = matches!(auth, ProfileAuth::Search | ProfileAuth::ProviderRef { .. });
+        if !(username.is_empty() && from_entry) {
+            validate_username(&username)?;
+        }
         if let Some(c) = &input.context_id {
             if s.context(c).is_none() {
                 return Err(AppError::NotFound("context".into()));
             }
         }
-        let auth_refs = input.auth.provider_refs().into_iter().map(|r| &r.provider_id);
+        let auth_refs = auth.provider_refs().into_iter().map(|r| &r.provider_id);
         for pid in [
-            match &input.auth {
+            match &auth {
                 ProfileAuth::ProviderRef { provider_id, .. } => Some(provider_id),
                 _ => None,
             },
@@ -130,28 +139,28 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             address,
             port: input.port,
             username,
-            auth: input.auth.clone(),
+            auth,
             sudo: match input.sudo.clone() {
                 Some(c) => clean_sudo(s, c)?,
-                None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).map(|x| x.sudo.clone()).unwrap_or_default(),
+                None => old.as_ref().map(|x| x.sudo.clone()).unwrap_or_default(),
             },
             login_key: match &login_key {
                 Some(k) => k.clone(),
-                None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).and_then(|x| x.login_key.clone()),
+                None => old.as_ref().and_then(|x| x.login_key.clone()),
             },
             has_saved_password: false,
-            save_offer_declined: input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).is_some_and(|x| x.save_offer_declined),
+            save_offer_declined: old.as_ref().is_some_and(|x| x.save_offer_declined),
             ai: match input.ai.clone() {
-                Some(m) => clean_ai_map(s, m),
-                None => input.id.as_ref().and_then(|id| s.profiles.iter().find(|x| &x.id == id)).map(|x| x.ai.clone()).unwrap_or_default(),
+                Some(m) => merged_ai(s, old.as_ref().map(|x| &x.ai).unwrap_or(&BTreeMap::new()), m),
+                None => old.as_ref().map(|x| x.ai.clone()).unwrap_or_default(),
             },
         };
         let id = p.id.clone();
-        let changes = ai_changes(s.profiles.iter().find(|x| x.id == id).map(|x| &x.ai).unwrap_or(&BTreeMap::new()), &p.ai);
+        let changes = ai_changes(old.as_ref().map(|x| &x.ai).unwrap_or(&BTreeMap::new()), &p.ai);
         // A saved password belongs to one server account and to an auth that uses it: another
         // address/port/user, or an auth that never sends it, forgets it (it would otherwise be
         // sent to the new server).
-        if s.profiles.iter().find(|x| x.id == id).is_some_and(|x| !x.keeps_saved_password(&p)) {
+        if old.as_ref().is_some_and(|x| !x.keeps_saved_password(&p)) {
             s.profile_secrets.remove(&id);
         }
         match s.profiles.iter_mut().find(|x| x.id == id) {

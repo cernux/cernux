@@ -15,9 +15,17 @@ pub struct HostPatch {
     /// Absent = keep; null = forget; value = set.
     #[serde(default, deserialize_with = "double_option")]
     pub(super) login_key: Option<Option<LoginKey>>,
-    /// Each AI assistant's settings for this host (D43); absent = keep.
+    /// AI assistants' settings for this host (D43), the changed ones: the others keep theirs (the
+    /// user may answer an assistant's bar while the editor is open).
     #[serde(default)]
     pub(super) ai: Option<BTreeMap<String, AiConfig>>,
+}
+
+/// `stored` with the changes of an editor.
+pub(super) fn merged_ai(s: &crate::model::State, stored: &BTreeMap<String, AiConfig>, changes: BTreeMap<String, AiConfig>) -> BTreeMap<String, AiConfig> {
+    let mut m = stored.clone();
+    m.extend(changes);
+    clean_ai_map(s, m)
 }
 
 /// AI settings as saved: only registered assistants, defaults left out.
@@ -76,7 +84,7 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
         if s.hosts.iter().any(|o| o.id != h.id && o.context_id == h.context_id && o.address == h.address && o.port == patch.port) {
             return Err(AppError::invalid("This host/port already exists in this context."));
         }
-        let ai = patch.ai.map(|m| clean_ai_map(s, m));
+        let ai = patch.ai.map(|m| merged_ai(s, &h.ai, m));
         let h = s.host_mut(&host_id)?;
         h.port = patch.port;
         h.hostname = hostname;

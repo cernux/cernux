@@ -51,7 +51,7 @@ use crate::ssh::Session;
 use crate::state::AppState;
 
 /// How long a tool call waits for the user's answer (MCP clients give up after about a minute).
-const ANSWER_WAIT: Duration = Duration::from_secs(45);
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(45);
 /// A click on a bar right as it appears is refused (a double click meant for something else;
 /// the interface ignores clicks a little longer).
 const MIN_ANSWER_DELAY: Duration = Duration::from_millis(250);
@@ -300,8 +300,9 @@ pub struct AiHub {
     open_lock: tokio::sync::Mutex<()>,
     /// One connection opened for an assistant at a time.
     open_conn: tokio::sync::Mutex<()>,
-    /// Connections asked by assistants whose flow ended in the main window (connected or not).
-    open_done: Mutex<HashSet<u64>>,
+    /// The connection an assistant asked for (one at a time), and whether its flow ended in the
+    /// main window (connected or not).
+    open_req: Mutex<Option<(u64, bool)>>,
     /// An "ai-state" event is scheduled (see `changed`).
     emit_pending: AtomicBool,
 }
@@ -318,7 +319,7 @@ impl Default for AiHub {
             next: AtomicU64::new(1),
             open_lock: tokio::sync::Mutex::new(()),
             open_conn: tokio::sync::Mutex::new(()),
-            open_done: Mutex::new(HashSet::new()),
+            open_req: Mutex::new(None),
             emit_pending: AtomicBool::new(false),
         }
     }
@@ -447,16 +448,18 @@ impl AiHub {
         }
     }
 
-    /// The main window's flow for a connection an assistant asked for ended.
-    pub fn open_done(&self, id: u64) {
-        let mut d = lock(&self.open_done);
-        if d.len() < 64 {
-            d.insert(id);
-        }
+    /// An assistant's request for a connection starts; it ends when the guard is dropped.
+    pub(crate) fn open_request(&self) -> OpenRequest<'_> {
+        let id = self.new_id();
+        *lock(&self.open_req) = Some((id, false));
+        OpenRequest { hub: self, id }
     }
 
-    fn take_open_done(&self, id: u64) -> bool {
-        lock(&self.open_done).remove(&id)
+    /// The main window's flow for a connection an assistant asked for ended.
+    pub fn open_done(&self, id: u64) {
+        if let Some((_, done)) = lock(&self.open_req).as_mut().filter(|(x, _)| *x == id) {
+            *done = true;
+        }
     }
 
     fn set_listen_error(&self, e: Option<String>) {
@@ -540,8 +543,9 @@ impl AiHub {
         }
     }
 
-    /// The connection's authorization for `sess`, asking the user if there is none yet.
-    pub(crate) async fn consent(&self, client: u64, sess: &Arc<Session>, cfg: AiConfig) -> Result<Grant, String> {
+    /// The connection's authorization for `sess`, asking the user if there is none yet (for at
+    /// most `limit`).
+    pub(crate) async fn consent(&self, client: u64, sess: &Arc<Session>, cfg: AiConfig, limit: Duration) -> Result<Grant, String> {
         let title = screen::clean_display(&sess.title, 120);
         let rx = {
             let mut hub = self.hub();
@@ -587,7 +591,7 @@ impl AiHub {
         };
         self.changed();
         self.attention(sess);
-        match wait(rx, ANSWER_WAIT).await {
+        match wait(rx, limit).await {
             // The user's answer replaces the host's settings (saved by the command): the settings
             // read before asking are stale.
             Waited::Answer(Consent::Allow(g)) => Ok(g),
@@ -600,8 +604,9 @@ impl AiHub {
     }
 
     /// Ask the user to approve something above the terminal `on`; `make` builds the bar from its
-    /// id and the assistant's name. Removed from the screen when the call gives up waiting.
-    pub(crate) async fn approve(&self, client: u64, user_sid: &str, on: &Arc<Session>, make: impl FnOnce(u64, String) -> AiUi) -> Result<(), String> {
+    /// id and the assistant's name. Removed from the screen when the call gives up waiting, after
+    /// `limit`.
+    pub(crate) async fn approve(&self, client: u64, user_sid: &str, on: &Arc<Session>, limit: Duration, make: impl FnOnce(u64, String) -> AiUi) -> Result<(), String> {
         let (rx, id) = {
             let mut hub = self.hub();
             let Some(info) = hub.clients.get(&client).cloned() else { return Err("This connection is no longer known to Cernux: call again.".into()) };
@@ -618,11 +623,11 @@ impl AiHub {
         self.changed();
         self.attention(on);
         let _guard = PendingApproval { hub: self, user_sid, id };
-        match wait(rx, ANSWER_WAIT).await {
+        match wait(rx, limit).await {
             Waited::Answer(true) => Ok(()),
             Waited::Answer(false) => Err("The user did not approve it in Cernux: nothing was sent.".into()),
             Waited::Gone => Err("The request was withdrawn in Cernux: nothing was sent.".into()),
-            Waited::Timeout => Err("No answer in Cernux within 45 seconds: nothing was sent. Ask the user to watch for the approval bar, then try again.".into()),
+            Waited::Timeout => Err("No answer in Cernux in time: nothing was sent. Ask the user to watch for the approval bar, then try again.".into()),
         }
     }
 
@@ -892,12 +897,13 @@ impl AiHub {
     }
 
     /// The host's settings for this assistant changed: its connections lose the authorization
-    /// they hold on the session (and a question still open is withdrawn).
+    /// they hold on the session, or the refusal (and a question still open is withdrawn).
     fn withdraw(&self, user_sid: &str, ai: &str) {
         let mut hub = self.hub();
         let mine = hub.conns_of(ai);
         if let Some(ss) = hub.sessions.get_mut(user_sid) {
             ss.grants.retain(|c, _| !mine.contains(c));
+            ss.denied.retain(|c| !mine.contains(c));
             ss.cancel_asks(Some(ai), Consent::Withdrawn);
         }
     }
@@ -918,6 +924,24 @@ impl AiHub {
 pub(crate) async fn call_tool(st: &Arc<AppState>, client: u64, name: &str, args: serde_json::Value) -> (String, bool) {
     let o = tools::call(st, client, name, &args).await;
     (o.text, o.is_error)
+}
+
+/// A connection an assistant asked for, until its tool call ends (see `AiHub::open_request`).
+pub(crate) struct OpenRequest<'a> {
+    hub: &'a AiHub,
+    pub id: u64,
+}
+
+impl OpenRequest<'_> {
+    pub fn flow_ended(&self) -> bool {
+        matches!(*lock(&self.hub.open_req), Some((id, true)) if id == self.id)
+    }
+}
+
+impl Drop for OpenRequest<'_> {
+    fn drop(&mut self) {
+        lock(&self.hub.open_req).take_if(|(id, _)| *id == self.id);
+    }
 }
 
 /// Removes an approval request nobody waits for any more (the tool call ended or was cancelled).
@@ -962,6 +986,22 @@ mod tests {
         let g = Grant { access: AiAccess::Approve, tab: AiTab::None, since: 0 };
         let h = g.with_host(AiConfig { access: AiAccess::Free, tab: AiTab::ReadWrite, root: false });
         assert_eq!((h.access, h.tab), (AiAccess::Approve, AiTab::None));
+    }
+
+    #[test]
+    fn only_the_current_connection_request_is_tracked() {
+        let hub = AiHub::default();
+        let first = hub.open_request();
+        let id = first.id;
+        hub.open_done(id + 100);
+        assert!(!first.flow_ended());
+        hub.open_done(id);
+        assert!(first.flow_ended());
+        drop(first);
+        // Told again after the call ended: nothing is kept, and the next request is not affected.
+        hub.open_done(id);
+        assert!(lock(&hub.open_req).is_none());
+        assert!(!hub.open_request().flow_ended());
     }
 
     #[test]

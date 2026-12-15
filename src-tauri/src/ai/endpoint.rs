@@ -66,12 +66,22 @@ mod imp {
         unsafe { libc::getuid() }
     }
 
-    /// Where the app listens (its data folder; `CERNUX_MCP_SOCKET` overrides it for tests).
-    pub fn client_path() -> Option<PathBuf> {
+    /// Where the app listens (its data folder; `CERNUX_MCP_SOCKET` overrides it for tests). An
+    /// assistant may start the bridge with its own XDG_DATA_HOME (VS Code installed as a snap
+    /// does), while Cernux runs with the user's: the usual folder is tried too.
+    fn client_path() -> Option<PathBuf> {
         if let Some(p) = std::env::var_os("CERNUX_MCP_SOCKET") {
             return Some(PathBuf::from(p));
         }
-        dirs::data_dir().map(|d| d.join(IDENTIFIER).join("mcp.sock"))
+        let usual = dirs::home_dir().filter(|_| cfg!(target_os = "linux")).map(|h| h.join(".local/share"));
+        first_socket(dirs::data_dir().into_iter().chain(usual))
+    }
+
+    /// The socket in the first of these data folders that has one (else the first one's, for the
+    /// error).
+    pub(super) fn first_socket(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+        let paths: Vec<PathBuf> = dirs.map(|d| d.join(IDENTIFIER).join("mcp.sock")).collect();
+        paths.iter().find(|p| p.exists()).or_else(|| paths.first()).cloned()
     }
 
     pub struct Listener {
@@ -223,6 +233,18 @@ mod tests {
         let big = vec![b'x'; 300];
         let mut r = tokio::io::BufReader::new(&big[..]);
         assert!(read_line(&mut r, 100).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_socket_is_found_when_the_assistant_changed_the_data_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let (snap, usual) = (d.path().join("snap"), d.path().join("usual"));
+        let dirs = || [snap.clone(), usual.clone()].into_iter();
+        assert_eq!(imp::first_socket(dirs()), Some(snap.join(IDENTIFIER).join("mcp.sock")), "none: the first, for the error");
+        std::fs::create_dir_all(usual.join(IDENTIFIER)).unwrap();
+        std::fs::write(usual.join(IDENTIFIER).join("mcp.sock"), b"").unwrap();
+        assert_eq!(imp::first_socket(dirs()), Some(usual.join(IDENTIFIER).join("mcp.sock")));
     }
 
     #[cfg(unix)]

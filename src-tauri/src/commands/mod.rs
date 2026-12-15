@@ -205,6 +205,20 @@ mod tests {
     }
 
     #[test]
+    fn an_editor_changes_only_the_assistants_it_touched() {
+        let s: crate::model::State = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "ai_clients": [{"id": "a", "name": "A", "kind": "claude_code"}, {"id": "b", "name": "B", "kind": "cursor"}, {"id": "c", "name": "C", "kind": "cursor"}]
+        }))
+        .unwrap();
+        let cfg = |access| AiConfig { access, tab: AiTab::None, root: false };
+        // "b" was answered in its bar while the editor was open.
+        let stored = BTreeMap::from([("a".to_string(), cfg(AiAccess::Free)), ("b".to_string(), cfg(AiAccess::Approve))]);
+        let m = super::hosts::merged_ai(&s, &stored, BTreeMap::from([("a".to_string(), AiConfig::default()), ("c".to_string(), cfg(AiAccess::Forbidden))]));
+        assert_eq!(m, BTreeMap::from([("b".to_string(), cfg(AiAccess::Approve)), ("c".to_string(), cfg(AiAccess::Forbidden))]), "back to the default removes it");
+    }
+
+    #[test]
     fn a_settings_patch_changes_only_its_keys() {
         let cur = Settings { auto_lock_minutes: 30, check_updates: false, ..Default::default() };
         let patch = |v: serde_json::Value| v.as_object().unwrap().clone();

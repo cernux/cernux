@@ -28,6 +28,8 @@ pub struct AppState {
     epoch: AtomicU64,
     auto_lock_minutes: AtomicU32,
     pub providers: RwLock<HashMap<String, Arc<dyn CredentialProvider>>>,
+    /// Remembered master passwords that were rejected, to delete from the vault.
+    rejected_masters: providers::RejectedMasters,
     pub sessions: SessionManager,
     pub pending: std::sync::Mutex<HashMap<String, oneshot::Sender<ConnectResponse>>>,
     pub connects: std::sync::Mutex<HashMap<String, tokio::task::AbortHandle>>,
@@ -111,6 +113,7 @@ impl AppState {
             epoch: AtomicU64::new(0),
             auto_lock_minutes: AtomicU32::new(15),
             providers: RwLock::new(HashMap::new()),
+            rejected_masters: Default::default(),
             pending: std::sync::Mutex::new(HashMap::new()),
             connects: std::sync::Mutex::new(HashMap::new()),
             detached: std::sync::Mutex::new(HashMap::new()),
@@ -180,6 +183,31 @@ impl AppState {
     /// Wipe offers older than SAVE_OFFER_TTL (called periodically: nobody may answer them).
     fn prune_saves(&self) {
         self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, p| p.created.elapsed() < SAVE_OFFER_TTL);
+    }
+
+    /// A remembered master password that was rejected is deleted from the vault too (D18), unless
+    /// another one was saved meanwhile. Returns whether something changed (then to be saved).
+    fn drop_rejected_masters(&self, s: &mut State) -> bool {
+        let rejected = std::mem::take(&mut *self.rejected_masters.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut changed = false;
+        for (id, m) in &rejected {
+            if let Some(sec) = s.provider_secrets.get_mut(id).filter(|x| x.remembers(m)) {
+                changed |= sec.forget_master_password();
+            }
+        }
+        changed
+    }
+
+    async fn forget_rejected_masters(&self) {
+        if self.rejected_masters.lock().unwrap_or_else(|e| e.into_inner()).is_empty() || !self.is_unlocked() {
+            return;
+        }
+        let _ = self
+            .mutate(|s| {
+                self.drop_rejected_masters(s);
+                Ok(())
+            })
+            .await;
     }
 
     pub fn runtime_dir(&self) -> PathBuf {
@@ -364,7 +392,7 @@ impl AppState {
         let rt = self.runtime_dir();
         let mut map = HashMap::new();
         for p in &u.state.providers {
-            map.insert(p.id.clone(), providers::build(p, u.state.provider_secrets.get(&p.id), &rt));
+            map.insert(p.id.clone(), providers::build(p, u.state.provider_secrets.get(&p.id), &rt, &self.rejected_masters));
         }
         *self.providers.write().await = map;
         let ai = u.state.ai_wanted();
@@ -503,7 +531,8 @@ impl AppState {
         // Wipe the keys first (nothing below needs them); pending interface changes are written.
         let (disconnect, revoke_ai) = {
             let mut g = self.vault.lock().await;
-            if self.dirty.swap(false, Ordering::SeqCst) {
+            let rejected = g.as_mut().is_some_and(|u| self.drop_rejected_masters(&mut u.state));
+            if self.dirty.swap(false, Ordering::SeqCst) || rejected {
                 if let Some(u) = g.as_mut() {
                     let _ = blocking(|| u.save());
                 }
@@ -622,6 +651,7 @@ impl AppState {
                 last_wall = wall;
                 last_mono = mono;
                 me.prune_saves();
+                me.forget_rejected_masters().await;
                 if !me.is_unlocked() {
                     continue;
                 }
@@ -668,7 +698,7 @@ impl AppState {
             }
             let old = map.remove(id);
             if let Some(inst) = inst {
-                map.insert(id.to_string(), providers::build(&inst, secret.as_ref(), &self.runtime_dir()));
+                map.insert(id.to_string(), providers::build(&inst, secret.as_ref(), &self.runtime_dir(), &self.rejected_masters));
             }
             old
         };
@@ -814,6 +844,49 @@ mod tests {
         let again = AppState::new(data);
         again.unlock(master.into()).await.unwrap();
         assert_eq!(again.read(|s| s.settings.default_port).await.unwrap(), 2222);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rejected_master_password_leaves_the_vault() {
+        use crate::secret::Sensitive;
+        let d = tempfile::tempdir().unwrap();
+        let st = AppState::new(d.path().to_path_buf());
+        let master = "state test master password";
+        st.create(master.into()).await.unwrap();
+        let bw = |m: &str| crate::model::ProviderSecret::Bitwarden {
+            client_id: Sensitive::new("user.a".into()),
+            client_secret: Sensitive::new("sec".into()),
+            master_password: Some(Sensitive::new(m.into())),
+        };
+        let remembered = |s: &State, id: &str| matches!(s.provider_secrets.get(id), Some(crate::model::ProviderSecret::Bitwarden { master_password: Some(_), .. }));
+        st.mutate(|s| {
+            for id in ["a", "b", "c"] {
+                s.provider_secrets.insert(id.into(), bw("old"));
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let reject = |id: &str| st.rejected_masters.lock().unwrap().insert(id.into(), Sensitive::new("old".into()));
+        reject("a");
+        st.forget_rejected_masters().await;
+        assert!(!st.read(|s| remembered(s, "a")).await.unwrap());
+        assert!(st.read(|s| s.provider_secrets.contains_key("a") && remembered(s, "b")).await.unwrap(), "the API key stays, and the other managers");
+        // The new one was typed and remembered before the old one was deleted: it stays.
+        reject("b");
+        st.mutate(|s| {
+            s.provider_secrets.insert("b".into(), bw("new"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        st.forget_rejected_masters().await;
+        assert!(st.read(|s| remembered(s, "b")).await.unwrap());
+        // Locked (or closed) right after the rejection.
+        reject("c");
+        st.lock("test").await;
+        st.unlock(master.into()).await.unwrap();
+        assert!(st.read(|s| !remembered(s, "c") && remembered(s, "b")).await.unwrap());
     }
 
     #[tokio::test(flavor = "multi_thread")]
