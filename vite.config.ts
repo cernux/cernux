@@ -13,7 +13,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     // The backend's sources and build output are not part of the web app.
-    watch: { ignored: ["**/src-tauri/**"] },
+    watch: { ignored: ["**/src-tauri/**", "**/.cache/**"] },
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
   build: {
