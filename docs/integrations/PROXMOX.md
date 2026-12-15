@@ -24,7 +24,7 @@ Proxmox was available). Please tell us how it works with yours.
    them. Reading that needs one more privilege: **VM.GuestAgent.Audit** on Proxmox VE 9, or
    **VM.Monitor** on Proxmox VE 8. (Containers do not need the agent.)
 
-3. **Add Proxmox VE in Cernux.** Open *Settings › Sources › + Proxmox VE* and fill in:
+3. **Add Proxmox VE in Cernux.** Open *Settings › Lists › + Proxmox VE* and fill in:
    * **Server address:** `https://your-server:8006` (any node of the cluster).
    * **Token ID:** `user@realm!tokenid`, for example `cernux@pve!sync`.
    * **Token secret:** the secret from step 1.
@@ -53,8 +53,9 @@ ever changes (a renewal, or someone in between).
   cloud-init `ipconfig` of a VM or the `ip=` of a container's network device. DHCP has no
   address to read.
 * **Still listed, but no address now** (stopped with DHCP, agent not answering, node offline):
-  the last address Cernux saw, so the guest stays in the list. Guests on a node that is not
-  online are not asked.
+  the last address Cernux saw, so the guest stays in the list. It is not used once another guest
+  has that address, nor for a new guest that got the number of a deleted one. Guests on a node
+  that is not online are not asked.
 
 Cernux prefers IPv4, and ignores loopback, link-local and container-engine interfaces
 (`docker0`, `br-…`, `veth…`). Templates are never listed. Guests with no address at all are
@@ -94,6 +95,6 @@ last known address; if more than half fail, the sync fails and nothing changes.
 - [x] Simulated API: VMs with the guest agent, containers, stopped VM with a cloud-init address,
   VM without an address, templates skipped, tag filter, wrong token, self-signed certificate,
   last known addresses, offline node, a failing guest, most guests failing, the 10-minute limit
-  (unit tests, and the GUI test "Settings > Sources: Proxmox VE")
+  (unit tests, and the GUI test "Settings > Lists: Proxmox VE")
 - [ ] A real Proxmox VE 8 cluster (please report)
 - [ ] A real Proxmox VE 9 cluster (please report)

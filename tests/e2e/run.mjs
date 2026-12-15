@@ -1048,7 +1048,7 @@ try {
     assert.ok(after.some((l) => l.endsWith("(2)")) && !after.some((l) => l.endsWith("(1)")), `numbers kept: ${after}`);
   });
 
-  await step("Settings > Sources: Proxmox VE (simulated) with a self-signed certificate; VMs listed with their names", async () => {
+  await step("Settings > Lists: Proxmox VE (simulated) with a self-signed certificate; VMs listed with their names", async () => {
     const dir = `${OUT}/pve-mock`;
     mkdirSync(dir, { recursive: true });
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-keyout", `${dir}/key.pem`, "-out", `${dir}/cert.pem`], { stdio: "ignore" });

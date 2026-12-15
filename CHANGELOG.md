@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+The result of a full review of Cernux 0.3.6.
+
+**Fixed: SFTP**
+* Downloads no longer fail on slow connections (below about 400 KB/s).
+* A folder with a pipe, a socket, a device, a broken link or an unreadable file is copied: those
+  items are skipped and listed. A folder that stops answering half-way is reported as an error, not
+  taken as complete.
+* Names that are not valid UTF-8 can be copied, opened, renamed and deleted.
+* Copying over a link on the server writes to the file it points to; the link stays.
+* Windows: network folders and mapped drives work, and files with long paths can be renamed. Windows and macOS: copying names
+  that differ only in capitals asks first.
+* × stops a transfer from its first moment, and a failed delete says so.
+* A refresh or a finished transfer keeps the selection, and a slow folder you already left is no
+  longer shown over the new one.
+
+**Fixed: connecting**
+* A server that accepts the connection and then says nothing, or an SSH agent that does not answer,
+  no longer leaves Cernux connecting for ever.
+* Servers that ask for a password and then a key are supported, and when only the second step fails
+  Cernux says that, instead of calling the password or the key rejected.
+* Become root: the root prompt stays visible on servers whose shell shows each command in the window
+  title.
+* A password saved both in a password manager and in Cernux keeps its copy in Cernux when you
+  change something else in the connection, and saving a password also keeps its user name.
+* Another connection can be opened while the first one is still becoming root.
+
+**Fixed: lists and password managers**
+* Proxmox VE: a new guest no longer gets the last address of a deleted one with the same number, nor
+  a stopped guest an address another one has now.
+* Zabbix: when one of the chosen host groups no longer exists, Cernux says which and changes nothing
+  (its hosts looked removed).
+* Bitwarden: a remembered master password that was rejected is also deleted from Cernux's data.
+* KeePassXC: refusing a request late, after its connection was cancelled, no longer counts for the
+  next server.
+* Removing a password manager also clears what still pointed to it.
+* An import can be stopped, and files dropped meanwhile wait for it.
+
+**Fixed: AI assistants**
+* On a server still on "Ask me", an assistant is told the account only once you authorize it (the
+  tab's name gave it away).
+* Settings changed for a host apply at once, also after you refused an assistant there.
+* A question is only shown if there is time left to answer it, and commands are always shown left to
+  right.
+
+**Fixed: windows and settings**
+* Windows come back on the right monitor when monitors use different scales.
+* Linux and macOS: signing out or shutting down ends transfers and deletes the password manager
+  programs' data, as on Windows.
+* Editors save only what you changed, so a window left open cannot bring back an older setting.
+* The search also looks inside folded groups and in list names.
+* Locking answers No to any question that was open.
+* Windows: Ctrl+Shift+V pastes once. The main button is readable in the Dark and Mint themes.
+
 ## 0.3.6 — 2026-12-15
 
 **Fixed**

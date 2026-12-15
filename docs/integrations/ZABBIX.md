@@ -19,7 +19,7 @@ tokens appeared in 5.4).
    The token acts as the user who created it. A user who can *read* the host groups you want is
    enough; it does not need to be an administrator.
 
-2. **Add Zabbix in Cernux.** Open *Settings › Sources › + Zabbix* and fill in:
+2. **Add Zabbix in Cernux.** Open *Settings › Lists › + Zabbix* and fill in:
    * **Server address:** the address of the Zabbix web interface, for example
      `https://zabbix.example.com/zabbix`. (The full API address, ending in `api_jsonrpc.php`,
      works too.)
@@ -70,7 +70,7 @@ and Cernux asks for it again, so it can never end up at another server by mistak
 |---|---|
 | "Zabbix refused the API token" | The token is wrong, expired or disabled. Create a new one and edit the source. |
 | "No Zabbix API at …" | Check the address: it is the web interface's address, usually ending in `/zabbix`. |
-| "Zabbix has no host group named …" | Check the spelling of the group names (they must match exactly). |
+| "Zabbix has no host group named …, or the token may not see it." | Nothing was changed. Check the spelling of that group (it must match exactly), and that the token's user can read it. One missing group is enough: the list would otherwise lose its hosts. |
 | "… is too old" | API tokens need Zabbix 5.4 or later. |
 | Some hosts are "without an address" | Their default interface has no usable IP or DNS name. |
 | "The server listed no hosts this time" | Nothing was changed. Check the token's permissions (the user's host groups) and the filter. |

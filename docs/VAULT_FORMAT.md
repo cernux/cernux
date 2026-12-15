@@ -75,7 +75,7 @@ passwords (exception: passwords of manual connections the user chose to save in 
 `profile_secrets`, DECISIONS D34), key passphrases, private keys, `BW_SESSION`, terminal output.
 
 ## Encrypted backup file (`ssh-client-backup`, version 1)
-Settings > Backup. JSON header + ciphertext:
+Settings > Security > Backup. JSON header + ciphertext:
 `format, version, created_at, includes_secrets, kdf ("argon2id-v19"), kdf_params, salt (16 B),
 aead ("xchacha20poly1305"), nonce (24 B), ciphertext`.
 * Key: Argon2id(backup password, salt, 64 MiB / t=3 / p=4) — a separate backup password

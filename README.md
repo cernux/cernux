@@ -103,7 +103,7 @@ real Mac yet.
    [1Password](docs/integrations/ONEPASSWORD.md) · [Passbolt](docs/integrations/PASSBOLT.md).
 4. **Add your servers.** Drop files on the window or use *Import*. Or add
    [Zabbix](docs/integrations/ZABBIX.md) or [Proxmox VE](docs/integrations/PROXMOX.md) in
-   Settings › Sources. From files Cernux keeps only IP addresses: nothing in them is run, and
+   Settings › Lists. From files Cernux keeps only IP addresses: nothing in them is run, and
    CIDR ranges are listed but never expanded.
 5. **Click a server.** The first time, choose which credential to use. Next time Cernux connects
    straight away.

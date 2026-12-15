@@ -27,9 +27,9 @@ automated tests use a simulated `bw`. The Bitwarden cloud itself was not tried y
    items whose URI/name/notes/text fields contain the exact IP (boundary-checked) and discards
    the rest of the output (including secrets) immediately.
 5. Connect: `bw sync` if needed → `bw get item <id>` → current password (never cached).
-6. Lock / exit / next start after crash: `bw lock`, `bw logout`, directory deleted. When Windows is
-   shutting down or signing out, the directory is deleted without running `bw` (it would hold the
-   shutdown back).
+6. Lock / exit / next start after crash: `bw lock`, `bw logout`, directory deleted. When the
+   computer is shutting down or you sign out, the directory is deleted without running `bw` (it
+   would hold the shutdown back).
 
 Your personal `bw` login/config (default data dir) is never read or changed.
 

@@ -22,7 +22,7 @@ Legend: ✅ done and tested for real · 🧪 done, tested against a simulation o
 |---|---|---|
 | Master password, encrypted vault, lock/auto-lock/suspend detection, change password, destructive reset | ✅ | `vault.rs` tests (A01, A03, A04, A28 for vault file, A32) |
 | Text import (any extension), IPv4/IPv6, CIDR/netmask/special detection, dedupe, limits | ✅ | `discovery.rs` tests (A06, A07) |
-| Contexts, inventories, re-import with "missing hosts" confirmation | ✅ | `commands.rs` tests (A08 via context-scoped identity) |
+| Contexts, inventories, re-import with "missing hosts" confirmation | ✅ | `commands/mod.rs` tests (A08 via context-scoped identity) |
 | Search/filter, sidebar, tabs, detachable windows, context menu, states | ✅ | `logic.test.ts`; manual |
 | Manual profiles (ask password / provider ref / key file / agent), duplicate, edit | ✅ | integration tests (A21) |
 | SSH: host-key TOFU/change blocking, password, key (+passphrase), agent, keyboard-interactive, PTY, resize, keepalive | ✅ password/key/hostkey on Linux · agent/KI implemented, not yet integration-tested | `it_tests.rs` (A21, A22) |
@@ -47,7 +47,7 @@ Legend: ✅ done and tested for real · 🧪 done, tested against a simulation o
 |---|---|---|
 | HTTPS client: OS store, CA file, confirmed certificate (fingerprint) | ✅ | `net.rs` (local TLS server: untrusted, pinned, changed, CA, limits) |
 | Zabbix (6.0+) | ✅ real 7.0 and 6.0 | `scripts/test-sources-integration.sh`, `zabbix.rs` |
-| Proxmox VE (VMs + containers) | 🧪 | `proxmox.rs` (simulated API), GUI step "Settings > Sources: Proxmox VE" |
+| Proxmox VE (VMs + containers) | 🧪 | `proxmox.rs` (simulated API), GUI step "Settings > Lists: Proxmox VE" |
 
 ## Phase 3 — Cloud/enterprise ⏳
 HashiCorp Vault, Azure Key Vault, AWS Secrets Manager — not started.

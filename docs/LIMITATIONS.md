@@ -19,7 +19,7 @@ before relying on Cernux. If something here bothers you, please open an issue.
 | **SSH on Windows and macOS** | The automated SSH tests (against a real OpenSSH server) run on Linux; the CI runs the unit tests on Windows at every change and on macOS every week and before each release. Windows is used every day against real servers. |
 
 What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (daily use), Zabbix
-7.0 and 6.0 servers, OpenSSH servers, and the whole app through 31 automated GUI steps on Linux.
+7.0 and 6.0 servers, OpenSSH servers, and the whole app through 35 automated GUI steps on Linux.
 
 ## Finding the right password
 
@@ -75,6 +75,8 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   certificates are trusted by their key, not checked against a CA), hardware/FIDO keys (`sk-*`),
   and PKCS#8 keys encrypted with old schemes (PKCS#12 PBE, PBES1). Convert such keys with
   `ssh-keygen -p -f <key>`.
+* Servers that want a password **and** a key work in both orders, except one case: a manual
+  connection set to "Private key file" on a server that asks for the password first.
 * "Become root" types the chosen command (`sudo -i`, `sudo -s`, `sudo su -` or `su -`) followed
   by `; printf …` in the shell (D41, D42). It needs a shell where `;` and `printf` work (bash,
   zsh, sh, dash, fish, tcsh). Inside tmux or screen started by the login profile, Cernux cannot
@@ -93,7 +95,8 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   programs are approximate. A command's answer waits up to about 45 seconds (longer ones keep running).
 * SFTP is deliberately simple: no resuming interrupted transfers, no permission editing, at
   most two transfers at once per window (the others wait in a queue), no server-to-server copy. Remote symbolic links are not
-  followed (they are skipped and listed). Opening a server file opens a read-only copy: changes
+  followed, and pipes, sockets and devices have nothing to copy: inside a folder they are skipped
+  and listed. Opening a server file opens a read-only copy: changes
   are not sent back to the server (download the file, edit it, upload it again).
 
 ## Everything else

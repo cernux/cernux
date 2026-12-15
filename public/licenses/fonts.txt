@@ -1,4 +1,4 @@
-Fonts bundled with SSH Client (terminal fonts, Settings > General)
+Fonts bundled with Cernux (terminal fonts, Settings > General)
 ====================================================================
 
 The font files are redistributed unmodified from the Fontsource npm packages

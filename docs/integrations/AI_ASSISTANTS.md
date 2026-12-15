@@ -3,16 +3,17 @@
 AI assistants on the same computer as Cernux (Claude Code, Claude Desktop, Cursor, VS Code with
 Copilot, Gemini CLI, Codex CLI, or any other MCP client) can work in your SSH sessions: each one
 runs commands in a terminal of its own on the same connection, and, only if you allow it, reads
-your tab or types in it. You register each assistant in Cernux, you decide for each host what
-each assistant may do, you authorize each session the first time an assistant uses it, and you
-can stop it or take the access back with a click. No assistant ever sees your passwords, connects
-anywhere by itself, or sees a host you forbid it.
+your tab or types in it. It can also open a connection to a server saved in Cernux. You register
+each assistant in Cernux and decide for each host what each assistant may do: by default Cernux
+asks you the first time an assistant uses a host, or wants to connect to it, and remembers your
+answer. You can stop it or take the access back with a click. No assistant ever sees your
+passwords, or a host you forbid it.
 
 It is off until you register an assistant: nothing listens before that (nor while none is On),
 and an assistant you have not registered is refused.
 
 **Tested with:** the automated tests drive the whole path (an assistant's side of the protocol →
-the `cernux mcp` bridge → Cernux → a real OpenSSH server), with two registered assistants, and a
+the `cernux mcp` bridge → Cernux → a real OpenSSH server), with three registered assistants, and a
 GUI test on Linux registers an assistant in Settings and clicks its bars in the real app (tabs
 and separate windows). It has not been tried with the real programs yet (see the end of this
 page).
@@ -20,8 +21,8 @@ page).
 ## Setting it up
 
 1. **Register the assistant.** *Settings › AI assistants*: choose which one (Claude Code,
-   Cursor…), give it a name (shown in Cernux's bars and on its terminal's tab, "web01 · Claude
-   Code") and *Add*. Cernux makes a key for it, and listens (only for your user on this computer)
+   Cursor…), give it a name (shown in Cernux's bars and on its terminal's tab, "alice@web01 ·
+   Claude Code") and *Add*. Cernux makes a key for it, and listens (only for your user on this computer)
    while at least one registered assistant is On; the line at the top says so.
 2. **Tell the assistant about Cernux** (once): *Set up…* shows exactly what to do for that
    assistant, with its key, and *Copy* buttons. For example:
@@ -74,8 +75,9 @@ you to open it.
 
 ## How it works
 
-* **An assistant sees your open sessions by their tab name only** ("web01", "db (2)") until you
-  authorize them. Sessions of hosts forbidden to it are not listed.
+* **An assistant sees your open sessions by the server's name only** ("web01", not the account
+  "alice@web01"; a server without a name shows its address) until you authorize them. Sessions of
+  hosts forbidden to it are not listed.
 * **Asked once per host:** while a host's settings for an assistant are *Ask me* (the default),
   its first use of a session asks you in a bar above that tab: its registered name (and, in grey,
   what the program says it is: not verified), the host and the account, how its commands run
@@ -95,12 +97,13 @@ you to open it.
   method. On an *Ask me* server you are asked first, before anything is sent to it; on the others
   a notice says which assistant opened it and why. If the connection needs you (server key,
   password), Cernux asks you as usual.
-* **Its terminal:** an assistant's first command opens a "web01 · <its name>" tab next to yours
+* **Its terminal:** an assistant's first command opens an "alice@web01 · <its name>" tab next to yours
   (a window in "separate windows" mode, opened behind the one you are using). It is a second
   shell on the same connection (no new login, like SFTP), so it starts as the login user. Each
   assistant has its own. You can watch the tab, type in it, or close it; it closes with your tab.
 * **Root:** an assistant asks to make its terminal root (*become root*), and you approve it every
-  time, even on hosts where its commands run without asking. Cernux then does what *Connect as
+  time, even on hosts where its commands run without asking (unless you chose *Its tab opens as
+  root* there, see below). Cernux then does what *Connect as
   root* does: the host's method (`sudo -i`, `sudo su -`...) and, when sudo asks, the password
   from the entry learned for the host or the login password fetched again from where the
   connection got it (password manager, or saved in Cernux); a password you typed at login is not

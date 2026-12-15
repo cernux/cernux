@@ -1,4 +1,4 @@
-# Support matrix (0.2)
+# Support matrix
 
 What runs where, and how sure we are.
 
@@ -14,7 +14,7 @@ What runs where, and how sure we are.
 | SSH: password, key, server key, sudo | ✅ automated, against a real OpenSSH | ✅ daily use | ❔ |
 | SSH agent | 🔨 `SSH_AUTH_SOCK` | 🔨 OpenSSH agent pipe, then Pageant | 🔨 `SSH_AUTH_SOCK` |
 | Keyboard-interactive / MFA prompts | 🔨 | 🔨 | 🔨 |
-| Tabs, detached windows, SFTP | ✅ 31 automated GUI steps | ✅ daily use | ❔ |
+| Tabs, detached windows, SFTP | ✅ 35 automated GUI steps | ✅ daily use | ❔ |
 | In-app updates (D40) | 🧪 AppImage: a real update signed with a test key; .deb/.rpm (pkexec) 🔨 | ✅ setup.exe (a real update to 0.2.3); 🔨 MSI | 🔨 .app |
 
 Requirements: Linux with WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 38+); Windows 10 or 11

@@ -31,4 +31,5 @@ bash scripts/test-ssh-integration.sh       # real SSH server, requires docker
 bash scripts/test-sources-integration.sh   # real Zabbix servers, requires docker
 bash scripts/test-e2e.sh                   # the GUI tests, requires docker and a release build
 ```
-CI runs on Linux, Windows and macOS for every push and pull request. Add tests for new behaviour.
+CI runs on Linux and Windows for every push and pull request, and on macOS every week (or when
+started by hand). Add tests for new behaviour.
