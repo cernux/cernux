@@ -131,6 +131,11 @@ directory is treated as **sensitive and ephemeral**: created with 0700, `bw lock
 + recursive delete on app lock, exit, and at next start after a crash. Residual risk documented
 in `docs/LIMITATIONS.md`.
 
+When Windows is shutting down, restarting or signing out, the directory is deleted **without**
+running `bw lock` and `bw logout` (nor `op signout`): Windows reports an app that needs more than
+5 s as preventing the shutdown, and then may end it before the delete. Nothing is lost: in the
+CLI's source (Dec 2026) `logout` clears local data only, it does not revoke anything on the server.
+
 ## D08 — Sudo
 
 See the module documentation in `src-tauri/src/ssh/sudo.rs`. The command line is visible in the

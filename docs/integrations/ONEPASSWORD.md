@@ -39,7 +39,8 @@ The password itself is read only at the moment you connect, never in advance, an
 * It uses its own, empty configuration folder inside Cernux's data (`OP_CONFIG_DIR`), so your
   own `op` setup is never touched. The folder is deleted when Cernux locks.
 * No secret is ever passed on the command line.
-* When Cernux locks, it runs `op signout` for its own session. Your 1Password app is not locked by
+* When Cernux locks, it runs `op signout` for its own session (not when Windows is shutting down or
+  signing out: the folder is deleted, without starting `op`). Your 1Password app is not locked by
   Cernux; it follows its own settings (it usually asks again after 10 minutes without use).
 
 Commands used: `op whoami`, `op vault list` (to trigger the approval), `op item list` (metadata

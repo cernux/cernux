@@ -90,6 +90,8 @@ pub struct PendingSave {
 const SAVE_OFFER_TTL: Duration = Duration::from_secs(300);
 /// Longest the inactivity lock waits for SFTP transfers still running.
 const TRANSFER_GRACE: Duration = Duration::from_secs(8 * 3600);
+/// Longest `end_session` waits (Windows complains after 5 s).
+const SESSION_END_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(serde::Serialize, Clone)]
 pub struct LockedEvent {
@@ -468,9 +470,10 @@ impl AppState {
         Ok(())
     }
 
-    /// Lock everything (manual, inactivity, suspend, exit).
-    pub async fn lock(&self, reason: &str) {
-        let _life = self.lifecycle.lock().await;
+    /// The instant part of every lock: nothing can be read or started any more, the keys and the
+    /// typed passwords are wiped and no view gets output. Returns whether the app was unlocked and
+    /// the setting "disconnect on lock".
+    async fn seal(&self) -> (bool, bool) {
         let was_unlocked = self.unlocked.swap(false, Ordering::SeqCst);
         self.epoch.fetch_add(1, Ordering::SeqCst);
         // Cancel pending interactive prompts and in-flight connections/searches.
@@ -480,7 +483,7 @@ impl AppState {
         }
         self.pending_saves.lock().unwrap_or_else(|e| e.into_inner()).clear();
         // Wipe the keys first (nothing below needs them); pending interface changes are written.
-        let disconnect = {
+        let (disconnect, revoke_ai) = {
             let mut g = self.vault.lock().await;
             if self.dirty.swap(false, Ordering::SeqCst) {
                 if let Some(u) = g.as_mut() {
@@ -492,12 +495,18 @@ impl AppState {
             *g = None; // drops DEK/state key (zeroized)
             (d, r)
         };
-        let (disconnect, revoke_ai) = disconnect;
         // AI assistants: pending requests end now; their authorizations too (setting, D43).
         self.ai.on_lock(revoke_ai);
+        self.sessions.detach_views();
+        (was_unlocked, disconnect)
+    }
+
+    /// Lock everything (manual, inactivity, suspend, exit).
+    pub async fn lock(&self, reason: &str) {
+        let _life = self.lifecycle.lock().await;
         // The interface is locked at once (nothing is shown while the slower work below runs):
         // no view gets output, and the windows that show data are closed.
-        self.sessions.detach_views();
+        let (was_unlocked, disconnect) = self.seal().await;
         if let Some(app) = self.app.get() {
             // Detached terminal windows (sessions stay in the backend), SFTP windows (their
             // sessions are closed below), and dialogs (Settings, Import, editors).
@@ -540,6 +549,31 @@ impl AppState {
         providers::bitwarden::cleanup_runtime(&self.runtime_dir());
         // Never hang the lock on a stalled SSH connection.
         let _ = tokio::time::timeout(Duration::from_secs(10), self.sessions.on_lock(disconnect)).await;
+    }
+
+    /// The system is ending the user's session (Windows: shut down, restart, sign out) and the
+    /// process ends right after this. Leaves what `lock` leaves (keys wiped, pending changes
+    /// written, CLI data deleted), but within SESSION_END_LIMIT: 5 s after asking, Windows tells
+    /// the user that Cernux is preventing the shutdown.
+    ///
+    /// No password manager program is started: each start takes seconds, more so while the system
+    /// closes, and `bw lock` / `bw logout` only clear the CLI's own data, deleted here. It does
+    /// not wait for a lock or unlock in progress either.
+    pub async fn end_session(&self) {
+        let _ = tokio::time::timeout(SESSION_END_LIMIT, async {
+            self.seal().await;
+            for (_, p) in self.providers.write().await.drain() {
+                p.close();
+            }
+            providers::bitwarden::cleanup_runtime(&self.runtime_dir());
+            // Transfers remove their partial copies and servers are told, if they answer in time;
+            // the connections end with the process anyway.
+            self.sftp.close_all().await;
+            self.sessions.close_all().await;
+        })
+        .await;
+        // Again: a CLI call that was still running may have written its data meanwhile.
+        providers::bitwarden::cleanup_runtime(&self.runtime_dir());
     }
 
     /// Destructive local reset (forgotten password). External vaults are untouched.
@@ -686,6 +720,77 @@ mod tests {
         assert_eq!(*st.last_activity.lock().unwrap(), past);
         st.touch();
         assert!(st.last_activity.lock().unwrap().elapsed() < Duration::from_secs(5));
+    }
+
+    /// Windows shutting down: a slow password manager CLI (here one call is already running and
+    /// every call takes 30 s) or a lock in progress must not hold the exit back.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn session_end_is_fast_and_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let calls = d.path().join("calls.log");
+        let exe = d.path().join("bw");
+        let script = format!("#!/bin/sh\necho tokens > \"$BITWARDENCLI_APPDATA_DIR/data.json\"\necho \"$1\" >> '{}'\nexec sleep 30\n", calls.display());
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let master = "state test master password";
+        let st = AppState::new(data.clone());
+        st.create(master.into()).await.unwrap();
+        st.mutate(|s| {
+            s.providers.push(crate::model::ProviderInstance {
+                id: "bw".into(),
+                kind: crate::model::ProviderKind::Bitwarden,
+                name: "bw".into(),
+                enabled: true,
+                endpoint: None,
+                server_url: Some("https://vault.example.test".into()),
+                cli_path: Some(exe.to_string_lossy().into()),
+                ca_cert_path: None,
+                use_system_ca: false,
+                remember_master_password: false,
+                account: None,
+                vault: None,
+                key_path: None,
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+        st.rebuild_provider("bw").await.unwrap();
+        // A CLI call is running and its data is on disk.
+        let p = st.provider("bw").await.unwrap();
+        let auth = crate::providers::AuthInput::MasterPassword(crate::secret::Sensitive::new("pw".into()));
+        let running = tokio::spawn(async move { p.authenticate(auth).await });
+        let cli_dir = st.runtime_dir().join("bw-bw");
+        for _ in 0..100 {
+            if calls.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(cli_dir.join("data.json").exists());
+        let before = std::fs::read_to_string(&calls).unwrap();
+        // An interface change not written yet, and a lock in progress.
+        st.vault.lock().await.as_mut().unwrap().state.settings.default_port = 2222;
+        st.dirty.store(true, Ordering::SeqCst);
+        let _locking = st.lifecycle.lock().await;
+
+        let t = Instant::now();
+        st.end_session().await;
+        assert!(t.elapsed() < SESSION_END_LIMIT + Duration::from_secs(1), "{:?}", t.elapsed());
+
+        assert!(!st.is_unlocked() && st.vault.lock().await.is_none() && st.providers.read().await.is_empty());
+        assert!(!cli_dir.exists(), "CLI data deleted");
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), before, "no CLI started");
+        running.abort();
+        // Nothing lost: the pending change is there next time.
+        let again = AppState::new(data);
+        again.unlock(master.into()).await.unwrap();
+        assert_eq!(again.read(|s| s.settings.default_port).await.unwrap(), 2222);
     }
 
     #[tokio::test(flavor = "multi_thread")]

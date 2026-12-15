@@ -100,6 +100,19 @@ fn harden_process() {
     }
 }
 
+/// Is Windows shutting down, restarting or signing the user out? The event loop then goes straight
+/// to `RunEvent::Exit` (WM_ENDSESSION), without `CloseRequested` or `ExitRequested`.
+fn session_ending() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+        // SAFETY: plain query without pointers.
+        unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// `cernux mcp`: the MCP server an AI assistant starts (D43). Returns the exit code.
 pub fn mcp_main() -> i32 {
     ai::bridge::run()
@@ -331,8 +344,13 @@ pub fn run() {
                 let st = app.state::<Arc<state::AppState>>().inner().clone();
                 st.winstate.flush();
                 // Bounded: a stalled server or CLI must never keep the process alive (the
-                // single-instance plugin would then focus a hung instance forever).
+                // single-instance plugin would then focus a hung instance forever), and much
+                // sooner when the system is waiting for Cernux to shut down.
                 tauri::async_runtime::block_on(async move {
+                    if session_ending() {
+                        st.end_session().await;
+                        return;
+                    }
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(20), async {
                         st.lock("exit").await;
                         st.sessions.close_all().await;

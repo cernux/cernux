@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Fixed**
+* Windows: Cernux could hold back a shutdown, restart or sign-out ("This app is preventing
+  shutdown") while it locked the password managers and closed the connections. It now finishes
+  within about 2 seconds: keys are wiped and the Bitwarden, 1Password and Passbolt programs' data is
+  deleted as before, without starting those programs.
+
 ## 0.3.5 — 2026-12-13
 
 **Changed**
