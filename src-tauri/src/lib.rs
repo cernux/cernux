@@ -304,6 +304,7 @@ pub fn run() {
             commands::ai_bundle_save,
             commands::sftp_from_session,
             commands::sftp_open_window,
+            commands::sftp_discard,
             commands::sftp_window_info,
             commands::sftp_save_paths,
             commands::sftp_recent,

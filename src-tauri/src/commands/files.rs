@@ -64,7 +64,16 @@ pub async fn sftp_from_session(app: AppHandle, w: WebviewWindow, st: S<'_>, sess
         st.sftp.close(&c.id).await;
         return Err(AppError::Locked);
     }
-    open_sftp_window(&app, &st, &c.id, &c.title)
+    show_sftp(&app, &st, &c.id, &c.title).await
+}
+
+/// Open its window; without one the SFTP session would stay open with nobody to close it.
+async fn show_sftp(app: &AppHandle, st: &AppState, sftp_id: &str, title: &str) -> AppResult<()> {
+    let r = open_sftp_window(app, st, sftp_id, title);
+    if r.is_err() {
+        st.sftp.close(sftp_id).await;
+    }
+    r
 }
 
 /// Window for an SFTP connection opened by the connection flow (purpose "sftp").
@@ -73,7 +82,18 @@ pub async fn sftp_open_window(app: AppHandle, w: WebviewWindow, st: S<'_>, sftp_
     main_only(&w)?;
     st.require_unlocked()?;
     let c = st.sftp.get(&sftp_id)?;
-    open_sftp_window(&app, &st, &c.id, &c.title)
+    show_sftp(&app, &st, &c.id, &c.title).await
+}
+
+/// An SFTP connection whose window will not be opened after all (cancelled just as it became
+/// ready): closed. Never one that a window shows.
+#[tauri::command]
+pub async fn sftp_discard(w: WebviewWindow, st: S<'_>, sftp_id: String) -> AppResult<()> {
+    main_only(&w)?;
+    if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).values().any(|s| s == &sftp_id) {
+        st.sftp.close(&sftp_id).await;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -198,31 +218,32 @@ pub async fn sftp_list_local(w: WebviewWindow, st: S<'_>, path: String) -> AppRe
     if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
         return Err(AppError::Forbidden);
     }
-    crate::sftp::list_local(&path)
+    crate::sftp::off_thread(move || crate::sftp::list_local(&path)).await
 }
 
 #[tauri::command]
 pub async fn sftp_mkdir(w: WebviewWindow, st: S<'_>, sftp_id: String, dir: String, name: String) -> AppResult<()> {
     st.require_unlocked()?;
     sftp_window_ok(&st, &w, &sftp_id)?;
-    if !crate::sftp::safe_name(&name) {
+    if !crate::sftp::safe_remote_name(&name) {
         return Err(AppError::invalid("Invalid folder name."));
     }
     let c = st.sftp.get(&sftp_id)?;
     let p = crate::sftp::remote_join(&dir, &name);
-    c.sftp.create_dir(p.as_str()).await.map_err(|e| AppError::Other(format!("{p}: {e}")))
+    c.sftp.create_dir(crate::sftp::resolve_remote(&c, &dir).await.join(&name)).await.map_err(|e| AppError::Other(format!("{p}: {e}")))
 }
 
 #[tauri::command]
 pub async fn sftp_rename(w: WebviewWindow, st: S<'_>, sftp_id: String, dir: String, from: String, to: String) -> AppResult<()> {
     st.require_unlocked()?;
     sftp_window_ok(&st, &w, &sftp_id)?;
-    if !crate::sftp::safe_name(&from) || !crate::sftp::safe_name(&to) {
+    if !crate::sftp::safe_remote_name(&from) || !crate::sftp::safe_remote_name(&to) {
         return Err(AppError::invalid("Invalid name."));
     }
     let c = st.sftp.get(&sftp_id)?;
-    let (a, b) = (crate::sftp::remote_join(&dir, &from), crate::sftp::remote_join(&dir, &to));
-    c.sftp.rename(a.as_str(), b.as_str()).await.map_err(|e| AppError::Other(format!("{a}: {e}")))
+    let a = crate::sftp::remote_join(&dir, &from);
+    let (old, new) = (crate::sftp::resolve_remote(&c, &a).await, crate::sftp::resolve_remote(&c, &dir).await.join(&to));
+    c.sftp.rename(old, new).await.map_err(|e| AppError::Other(format!("{a}: {e}")))
 }
 
 #[tauri::command]
@@ -230,7 +251,10 @@ pub async fn sftp_remove(w: WebviewWindow, st: S<'_>, sftp_id: String, dir: Stri
     st.require_unlocked()?;
     sftp_window_ok(&st, &w, &sftp_id)?;
     let c = st.sftp.get(&sftp_id)?;
-    for n in names.iter().filter(|n| crate::sftp::safe_name(n)) {
+    if let Some(bad) = names.iter().find(|n| !crate::sftp::safe_remote_name(n)) {
+        return Err(AppError::invalid(format!("Invalid name: {bad}")));
+    }
+    for n in &names {
         crate::sftp::remove_remote(&c, &crate::sftp::remote_join(&dir, n)).await?;
     }
     Ok(())
@@ -250,10 +274,8 @@ pub async fn sftp_upload(
     st.require_unlocked()?;
     sftp_window_ok(&st, &w, &sftp_id)?;
     let c = st.sftp.get(&sftp_id)?;
-    let cancel = st.sftp.start_transfer(&sftp_id, &transfer_id)?;
-    let r = crate::sftp::upload(&c, locals, &remote_dir, overwrite, &on_event, &cancel).await;
-    st.sftp.end_transfer(&transfer_id);
-    r
+    let t = st.sftp.begin(&sftp_id, &transfer_id)?;
+    crate::sftp::upload(&c, locals, &remote_dir, overwrite, &on_event, &t.cancel).await
 }
 
 #[tauri::command]
@@ -271,11 +293,12 @@ pub async fn sftp_download(
     st.require_unlocked()?;
     sftp_window_ok(&st, &w, &sftp_id)?;
     let c = st.sftp.get(&sftp_id)?;
-    let remotes = names.iter().filter(|n| crate::sftp::safe_name(n)).map(|n| crate::sftp::remote_join(&remote_dir, n)).collect();
-    let cancel = st.sftp.start_transfer(&sftp_id, &transfer_id)?;
-    let r = crate::sftp::download(&c, remotes, &local_dir, overwrite, &on_event, &cancel).await;
-    st.sftp.end_transfer(&transfer_id);
-    r
+    if let Some(bad) = names.iter().find(|n| !crate::sftp::safe_remote_name(n)) {
+        return Err(AppError::invalid(format!("Invalid name: {bad}")));
+    }
+    let remotes = names.iter().map(|n| crate::sftp::remote_join(&remote_dir, n)).collect();
+    let t = st.sftp.begin(&sftp_id, &transfer_id)?;
+    crate::sftp::download(&c, remotes, &local_dir, overwrite, &on_event, &t.cancel).await
 }
 
 /// Open a file of this computer with its default application (only SFTP windows: double-click,
@@ -286,14 +309,14 @@ pub async fn sftp_open_local(w: WebviewWindow, st: S<'_>, dir: String, name: Str
     if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
         return Err(AppError::Forbidden);
     }
-    if !crate::sftp::safe_name(&name) {
+    if !crate::sftp::safe_local_item(&name) {
         return Err(AppError::invalid("Invalid name."));
     }
-    let base = std::path::PathBuf::from(crate::model::clean_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
-    let p = base.join(&name);
-    if !p.is_file() {
-        return Err(AppError::invalid(format!("{name} is not a file.")));
-    }
+    let p = crate::sftp::off_thread(move || {
+        let base = crate::sftp::local_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?;
+        crate::sftp::local_item(&base, &name).filter(|p| p.is_file()).ok_or_else(|| AppError::invalid(format!("{name} is not a file.")))
+    })
+    .await?;
     crate::sftp::open_with_system(&p).await
 }
 
@@ -328,25 +351,28 @@ pub async fn sftp_open_remote(
 ) -> AppResult<OpenOutcome> {
     st.require_unlocked()?;
     sftp_window_ok(&st, &w, &sftp_id)?;
-    if !crate::sftp::safe_name(&name) {
+    if !crate::sftp::safe_remote_name(&name) {
         return Err(AppError::invalid("Invalid name."));
     }
     let c = st.sftp.get(&sftp_id)?;
+    // Registered before anything is asked to the server: × works from the first moment.
+    let t = st.sftp.begin(&sftp_id, &transfer_id)?;
+    let cancelled = || t.cancel.load(std::sync::atomic::Ordering::SeqCst);
     let src = crate::sftp::remote_join(&dir, &name);
     let size = match crate::sftp::open_target(&c, &src).await? {
         crate::sftp::OpenTarget::Folder => return Ok(OpenOutcome::Folder),
         crate::sftp::OpenTarget::File { size } => size,
     };
+    if cancelled() {
+        return Ok(OpenOutcome::Cancelled);
+    }
     if size > crate::sftp::OPEN_ASK_ABOVE && size > allow_up_to {
         return Ok(OpenOutcome::TooBig { size });
     }
     let limit = allow_up_to.max(crate::sftp::OPEN_ASK_ABOVE);
     let root = crate::sftp::open_root(&app)?;
     let epoch = st.epoch();
-    let cancel = st.sftp.start_transfer(&sftp_id, &transfer_id)?;
-    let r = crate::sftp::fetch_copy(&c, &src, size, limit, &root, &on_event, &cancel).await;
-    st.sftp.end_transfer(&transfer_id);
-    let Some(copy) = r? else { return Ok(OpenOutcome::Cancelled) };
+    let Some(copy) = crate::sftp::fetch_copy(&c, &src, size, limit, &root, &on_event, &t.cancel).await? else { return Ok(OpenOutcome::Cancelled) };
     // Locked meanwhile, or no application opened it: the copy goes at once.
     if !st.is_unlocked() || st.epoch() != epoch {
         crate::sftp::discard_copy(&copy);
@@ -380,9 +406,11 @@ pub async fn sftp_mkdir_local(w: WebviewWindow, st: S<'_>, dir: String, name: St
     if !crate::sftp::safe_local_name(&name) {
         return Err(AppError::invalid("Invalid folder name."));
     }
-    let base = std::path::PathBuf::from(crate::model::clean_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
-    let p = base.join(&name);
-    std::fs::create_dir(&p).map_err(|e| AppError::Other(format!("{}: {e}", p.display())))
+    crate::sftp::off_thread(move || {
+        let p = crate::sftp::local_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?.join(&name);
+        std::fs::create_dir(&p).map_err(|e| AppError::Other(format!("{}: {e}", p.display())))
+    })
+    .await
 }
 
 /// Rename a file/folder of a local folder from the SFTP window (only SFTP windows). Never
@@ -393,18 +421,21 @@ pub async fn sftp_rename_local(w: WebviewWindow, st: S<'_>, dir: String, from: S
     if !st.sftp_windows.lock().unwrap_or_else(|e| e.into_inner()).contains_key(w.label()) {
         return Err(AppError::Forbidden);
     }
-    if !crate::sftp::safe_name(&from) || !crate::sftp::safe_local_name(&to) {
+    if !crate::sftp::safe_local_item(&from) || !crate::sftp::safe_local_name(&to) {
         return Err(AppError::invalid("Invalid name."));
     }
-    let base = std::path::PathBuf::from(crate::model::clean_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
-    let (a, b) = (base.join(&from), base.join(&to));
-    // Never replaces another item (also not between a check and the rename); a case-only rename
-    // of the same file is allowed.
-    match crate::sftp::rename_no_replace(&a, &b) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(AppError::invalid(format!("{to} already exists."))),
-        Err(e) => Err(AppError::Other(format!("{}: {e}", a.display()))),
-    }
+    crate::sftp::off_thread(move || {
+        let base = crate::sftp::local_path(&dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?;
+        let a = crate::sftp::local_item(&base, &from).ok_or_else(|| AppError::invalid(format!("{from} no longer exists.")))?;
+        // Never replaces another item (also not between a check and the rename); a case-only
+        // rename of the same file is allowed.
+        match crate::sftp::rename_no_replace(&a, &base.join(&to)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(AppError::invalid(format!("{to} already exists."))),
+            Err(e) => Err(AppError::Other(format!("{}: {e}", a.display()))),
+        }
+    })
+    .await
 }
 
 /// Stop a running transfer of this SFTP window (the file being copied is deleted).

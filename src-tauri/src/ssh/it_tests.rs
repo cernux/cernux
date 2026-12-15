@@ -971,6 +971,148 @@ async fn ssh_it_sftp() {
     h.app.sessions.close_all().await;
 }
 
+/// A TCP relay to the test server whose answers arrive at `rate` bytes per second.
+async fn slow_link(addr: &str, port: u16, rate: f64) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = l.local_addr().unwrap().port();
+    let to = (addr.to_string(), port);
+    tokio::spawn(async move {
+        while let Ok((client, _)) = l.accept().await {
+            let server = tokio::net::TcpStream::connect(to.clone()).await.unwrap();
+            let (mut cr, mut cw) = client.into_split();
+            let (mut sr, mut sw) = server.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut cr, &mut sw).await });
+            tokio::spawn(async move {
+                let (start, mut sent, mut buf) = (std::time::Instant::now(), 0f64, vec![0u8; 8192]);
+                while let Ok(n @ 1..) = sr.read(&mut buf).await {
+                    if cw.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                    sent += n as f64;
+                    if let Some(wait) = Duration::from_secs_f64(sent / rate).checked_sub(start.elapsed()) {
+                        tokio::time::sleep(wait).await;
+                    }
+                }
+            });
+        }
+    });
+    at
+}
+
+/// A download on a slow link (150 KB/s) takes longer than any single reply may, and ends well.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_sftp_slow_link() {
+    let Some((addr, port, _)) = env() else { return };
+    let port = slow_link(&addr, port, 150_000.0).await;
+    let h = harness("127.0.0.1", port, "alice").await;
+    add_test_vault(&h).await;
+    let cred = CredentialChoice::ProviderRef { provider_id: "vault".into(), credential_ref: "alice-entry".into() };
+    let mut r = req(cred, None);
+    r.purpose = connect::Purpose::Sftp;
+    let evs = drive(&h, r, vec![], true).await;
+    let ready = evs.iter().find(|e| e["type"] == "sftp_ready").unwrap_or_else(|| panic!("{evs:?}"));
+    let c = h.app.sftp.get(ready["sftp_id"].as_str().unwrap()).unwrap();
+    let data: Vec<u8> = (0..3 * 1024 * 1024).map(|i| (i * 7 % 251) as u8).collect();
+    c.sftp.create("/home/alice/slow.bin").await.unwrap();
+    c.sftp.write("/home/alice/slow.bin", &data).await.unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    let (ch, _rx) = json_channel::<crate::sftp::TransferEvent>();
+    let go = std::sync::atomic::AtomicBool::new(false);
+    crate::sftp::download(&c, vec!["/home/alice/slow.bin".into()], &dst.path().display().to_string(), false, &ch, &go).await.unwrap();
+    assert_eq!(std::fs::read(dst.path().join("slow.bin")).unwrap(), data);
+    c.sftp.remove_file("/home/alice/slow.bin").await.unwrap();
+    h.app.lock("test").await;
+}
+
+/// Folders with pipes, sockets, broken links, unreadable files and names that are not UTF-8:
+/// each is skipped and reported (or copied as it is), and the rest of the folder arrives.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_sftp_odd_files() {
+    use std::os::unix::ffi::OsStrExt;
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    add_test_vault(&h).await;
+    let cred = CredentialChoice::ProviderRef { provider_id: "vault".into(), credential_ref: "alice-entry".into() };
+    let shell = drive(&h, req(cred, None), vec![], true).await;
+    let sid = shell.iter().find(|e| e["type"] == "connected").unwrap()["session_id"].as_str().unwrap().to_string();
+    run_cmd(
+        &h,
+        &sid,
+        "rm -rf odd && mkdir -p odd/sub && cd odd && mkfifo pipe && echo no > secret && chmod 000 secret && mkdir closed && chmod 000 closed && echo latin > $'caf\\xe9' && echo 1 > 1:intro.txt && echo z > sub/z && echo real > real && ln -s real link && cd && echo READY-$((40+2))\n",
+        "READY-42",
+    )
+    .await;
+    let chan = h.app.sessions.get(&sid).unwrap().open_channel().await.unwrap();
+    let c = h.app.sftp.register("it".into(), String::new(), chan, None).await.unwrap();
+    let go = std::sync::atomic::AtomicBool::new(false);
+    let skipped = |rx: &mut mpsc::UnboundedReceiver<Value>| {
+        let mut v = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            if e["type"] == "skipped" {
+                v.push(format!("{}: {}", e["name"].as_str().unwrap(), e["reason"].as_str().unwrap()));
+            }
+        }
+        v.sort();
+        v
+    };
+
+    // Server to here.
+    let dst = tempfile::tempdir().unwrap();
+    let (ch, mut rx) = json_channel::<crate::sftp::TransferEvent>();
+    let into = dst.path().display().to_string();
+    let job = crate::sftp::download(&c, vec!["/home/alice/odd".into()], &into, false, &ch, &go);
+    tokio::time::timeout(Duration::from_secs(20), job).await.expect("no hang on the pipe").unwrap();
+    let got = dst.path().join("odd");
+    assert_eq!(std::fs::read_to_string(got.join("sub/z")).unwrap(), "z\n");
+    assert_eq!(std::fs::read_to_string(got.join("real")).unwrap(), "real\n");
+    assert_eq!(std::fs::read_to_string(got.join(std::ffi::OsStr::from_bytes(b"caf\xe9"))).unwrap(), "latin\n");
+    let s = skipped(&mut rx);
+    for want in ["odd/pipe: not a regular file", "odd/secret: no permission", "odd/closed: no permission", "odd/link: symbolic link"] {
+        assert!(s.iter().any(|x| x.contains(want)), "{want}: {s:?}");
+    }
+    // The name shown with U+FFFD reaches its file, also by itself.
+    let l = crate::sftp::list_remote(&c, "/home/alice/odd").await.unwrap();
+    assert!(l.entries.iter().any(|e| e.name == "1:intro.txt"), "listed");
+    let shown = l.entries.iter().find(|e| e.name.contains('\u{FFFD}')).expect("listed").name.clone();
+    crate::sftp::remove_remote(&c, &format!("/home/alice/odd/{shown}")).await.unwrap();
+
+    // Here to the server.
+    let src = tempfile::tempdir().unwrap();
+    let up = src.path().join("up");
+    std::fs::create_dir(&up).unwrap();
+    std::fs::write(up.join("ok.txt"), "ok").unwrap();
+    std::fs::write(up.join(std::ffi::OsStr::from_bytes(b"\xe7a")), "latin").unwrap();
+    std::os::unix::fs::symlink("nowhere", up.join("broken")).unwrap();
+    let _sock = std::os::unix::net::UnixListener::bind(up.join("sock")).unwrap();
+    let fifo = std::ffi::CString::new(up.join("pipe").as_os_str().as_bytes()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let (ch, mut rx) = json_channel::<crate::sftp::TransferEvent>();
+    let job = crate::sftp::upload(&c, vec![up.display().to_string()], "/home/alice/odd", false, &ch, &go);
+    tokio::time::timeout(Duration::from_secs(20), job).await.expect("no hang on the pipe").unwrap();
+    let s = skipped(&mut rx);
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert_eq!(crate::sftp::list_remote(&c, "/home/alice/odd/up").await.unwrap().entries.len(), 2);
+
+    // Replacing a link writes to its file; the link stays.
+    std::fs::write(src.path().join("link"), "new").unwrap();
+    let (ch, _rx) = json_channel::<crate::sftp::TransferEvent>();
+    crate::sftp::upload(&c, vec![src.path().join("link").display().to_string()], "/home/alice/odd", true, &ch, &go).await.unwrap();
+    assert!(c.sftp.symlink_metadata("/home/alice/odd/link").await.unwrap().file_type().is_symlink());
+    assert_eq!(c.sftp.read("/home/alice/odd/real").await.unwrap(), b"new");
+
+    // Deleting the folder also removes the names that are not UTF-8.
+    run_cmd(&h, &sid, "chmod 700 odd/closed; echo DONE-$((40+3))\n", "DONE-43").await;
+    crate::sftp::remove_remote(&c, "/home/alice/odd").await.unwrap();
+    assert!(!c.sftp.try_exists("/home/alice/odd").await.unwrap());
+    h.app.lock("test").await;
+    h.app.sessions.close_all().await;
+}
+
 /// Server that wants the key AND a password (AuthenticationMethods publickey,password): the
 /// password is asked after the key; a manual connection with a password saved in Cernux
 /// (D34) asks nothing; a typed password is offered for saving, unless declined.

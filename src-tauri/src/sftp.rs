@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{Config, SftpSession};
+use russh_sftp::protocol::SftpString;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -40,6 +41,27 @@ pub struct SftpManager {
     transfers: std::sync::Mutex<HashMap<String, (String, Arc<std::sync::atomic::AtomicBool>)>>,
 }
 
+/// A registered transfer: leaves the registry when dropped.
+pub struct RunningTransfer<'a> {
+    mgr: &'a SftpManager,
+    id: String,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for RunningTransfer<'_> {
+    fn drop(&mut self) {
+        self.mgr.end_transfer(&self.id);
+    }
+}
+
+/// Limits of an SFTP session. A reply is waited for up to a minute, and at most 8 reads
+/// (255 KiB each on OpenSSH) are asked for ahead: with the library's own values (10 s, 16 reads)
+/// the last of them cannot arrive in time below about 400 KB/s, and a download on a slow link
+/// fails. A connection that died is noticed by the SSH keepalive, not by this.
+fn session_config() -> Config {
+    Config { request_timeout_secs: 60, max_concurrent_reads: 8, ..Config::default() }
+}
+
 impl SftpManager {
     fn transfers(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, Arc<std::sync::atomic::AtomicBool>)>> {
         self.transfers.lock().unwrap_or_else(|e| e.into_inner())
@@ -61,6 +83,12 @@ impl SftpManager {
 
     pub fn end_transfer(&self, id: &str) {
         self.transfers().remove(id);
+    }
+
+    /// `start_transfer` that ends by itself (also when the command fails or is dropped).
+    pub fn begin(&self, sftp_id: &str, id: &str) -> AppResult<RunningTransfer<'_>> {
+        let cancel = self.start_transfer(sftp_id, id)?;
+        Ok(RunningTransfer { mgr: self, id: id.to_string(), cancel })
     }
 
     /// Ask a running transfer of this SFTP session to stop (false: not running).
@@ -99,10 +127,10 @@ impl SftpManager {
             .request_subsystem(true, "sftp")
             .await
             .map_err(|_| AppError::Other("The server refused the SFTP subsystem.".into()))?;
-        let sftp = SftpSession::new(channel.into_stream())
+        let sftp = SftpSession::new_with_config(channel.into_stream(), session_config())
             .await
             .map_err(|e| AppError::Other(format!("SFTP could not start: {e}")))?;
-        let home = sftp.canonicalize(".").await.unwrap_or_else(|_| "/".into());
+        let home = sftp.canonicalize(".").await.map_or_else(|_| "/".to_string(), |h| h.to_string());
         let c = Arc::new(SftpConn {
             id: uuid::Uuid::new_v4().to_string(),
             title,
@@ -184,15 +212,16 @@ pub struct Listing {
     pub entries: Vec<Entry>,
 }
 
-/// A single path component received from a server or typed by the user.
-pub fn safe_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains('\0')
-        && !(name.len() >= 2 && name.as_bytes()[1] == b':') // C: on Windows
+/// A single path component on the server (listed by it or typed by the user): never another
+/// folder. Anything else is the server's business (`1:intro.txt`, a backslash on Linux).
+pub fn safe_remote_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
+}
+
+/// A single path component of this computer, as its folder was listed. On Windows a backslash or
+/// a colon would name another folder or drive (no file there has them in its name).
+pub fn safe_local_item(name: &str) -> bool {
+    safe_remote_name(name) && !(cfg!(windows) && name.contains(['\\', ':']))
 }
 
 /// A name received from the server that becomes a LOCAL file/folder name (downloads).
@@ -200,7 +229,7 @@ pub fn safe_name(name: &str) -> bool {
 /// (`name:stream`), reserved characters, trailing dots/spaces (silently stripped by Windows,
 /// so ".. " would become ".."), reserved device names (CON, NUL, COM1...).
 pub fn safe_local_name(name: &str) -> bool {
-    if !safe_name(name) || name.chars().any(|c| c.is_control()) {
+    if !safe_remote_name(name) || name.contains('\\') || name.chars().any(|c| c.is_control()) {
         return false;
     }
     if cfg!(windows) || cfg!(test) {
@@ -246,10 +275,42 @@ fn sort_entries(v: &mut [Entry]) {
     v.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
 }
 
+/// What a lossy name (shown to the user) stands for: names that are not valid UTF-8 are shown
+/// with U+FFFD, and only their own bytes reach the file. Nothing to look up otherwise.
+fn is_lossy(s: &str) -> bool {
+    s.contains('\u{FFFD}')
+}
+
+/// The single item of `it`; None when there are none or several.
+fn only<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
+    let first = it.next()?;
+    it.next().is_none().then_some(first)
+}
+
+/// The server path behind a path the window shows (see `is_lossy`): each part that is not valid
+/// UTF-8 is looked up in its folder. A part that is not found, or that could be more than one
+/// item, stays as it is (and then names nothing: never another item than the one shown).
+pub async fn resolve_remote(c: &SftpConn, path: &str) -> SftpString {
+    if !is_lossy(path) {
+        return path.into();
+    }
+    let mut out = SftpString::from(if path.starts_with('/') { "/" } else { "" });
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        let found = if is_lossy(part) {
+            let dir = if out.is_empty() { SftpString::from(".") } else { out.clone() };
+            c.sftp.read_dir(dir).await.ok().and_then(|rd| only(rd.map(|e| e.file_name()).filter(|n| n.to_string_lossy() == part)))
+        } else {
+            None
+        };
+        out = out.join(found.unwrap_or_else(|| part.into()));
+    }
+    out
+}
+
 pub async fn list_remote(c: &SftpConn, path: &str) -> AppResult<Listing> {
     let path = if path.trim().is_empty() { c.home.clone() } else { path.to_string() };
-    let canon = c.sftp.canonicalize(path.as_str()).await.map_err(|e| AppError::Other(format!("{path}: {e}")))?;
-    let rd = c.sftp.read_dir(canon.as_str()).await.map_err(|e| AppError::Other(format!("{canon}: {e}")))?;
+    let canon = c.sftp.canonicalize(resolve_remote(c, &path).await).await.map_err(|e| AppError::Other(format!("{path}: {e}")))?;
+    let rd = c.sftp.read_dir(canon.clone()).await.map_err(|e| AppError::Other(format!("{canon}: {e}")))?;
     let mut entries: Vec<Entry> = rd
         .map(|e| {
             let m = e.metadata();
@@ -262,26 +323,80 @@ pub async fn list_remote(c: &SftpConn, path: &str) -> AppResult<Listing> {
                 mtime: m.mtime.unwrap_or(0) as u64,
             }
         })
-        .filter(|e| safe_name(&e.name))
+        .filter(|e| safe_remote_name(&e.name))
         .collect();
     sort_entries(&mut entries);
-    Ok(Listing { path: canon, entries })
+    Ok(Listing { path: canon.to_string(), entries })
 }
 
 pub fn local_home() -> String {
     crate::model::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|| "/".into())
 }
 
+/// A canonical Windows path as people write it: without the `\\?\` prefix, and a network folder
+/// (`\\?\UNC\server\share`) as `\\server\share`. Other systems' paths are not changed.
+fn plain_path(p: &str) -> String {
+    match p.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => p.strip_prefix(r"\\?\").unwrap_or(p).to_string(),
+    }
+}
+
+/// The opposite, for Windows calls that stop at 260 characters without it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn verbatim_path(p: &str) -> String {
+    let p = p.replace('/', r"\");
+    if p.starts_with(r"\\?\") || p.starts_with(r"\\.\") {
+        p
+    } else if let Some(rest) = p.strip_prefix(r"\\") {
+        format!(r"\\?\UNC\{rest}")
+    } else if p.as_bytes().get(1) == Some(&b':') {
+        format!(r"\\?\{p}")
+    } else {
+        p
+    }
+}
+
+/// An item of a local folder by the name it was listed with (see `is_lossy`); None: not there,
+/// or the name shown could be more than one item.
+pub fn local_item(dir: &Path, name: &str) -> Option<PathBuf> {
+    if is_lossy(name) {
+        return only(std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_name().to_string_lossy() == name)).map(|e| e.path());
+    }
+    Some(dir.join(name)).filter(|p| std::fs::symlink_metadata(p).is_ok())
+}
+
+/// A local path sent by the window. One that exists is used exactly as it is (a name may end
+/// with a quote or a space); otherwise it is what the user typed or pasted, cleaned.
+pub fn local_path(path: &str) -> Option<PathBuf> {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        if std::fs::symlink_metadata(p).is_ok() {
+            return Some(p.to_path_buf());
+        }
+        if is_lossy(path) {
+            let mut out = PathBuf::new();
+            for part in p.components() {
+                let name = part.as_os_str().to_string_lossy();
+                out = if is_lossy(&name) { local_item(&out, &name)? } else { out.join(part) };
+            }
+            return Some(out);
+        }
+    }
+    crate::model::clean_path(path).map(PathBuf::from)
+}
+
 pub fn list_local(path: &str) -> AppResult<Listing> {
-    let path = if path.trim().is_empty() { local_home() } else { crate::model::clean_path(path).unwrap_or_default() };
-    let p = std::fs::canonicalize(&path).map_err(|_| AppError::invalid(format!("Folder not found: {path}")))?;
-    let rd = std::fs::read_dir(&p).map_err(|_| AppError::invalid(format!("Cannot open: {}", p.display())))?;
+    let path = if path.trim().is_empty() { PathBuf::from(local_home()) } else { local_path(path).unwrap_or_default() };
+    let p = std::fs::canonicalize(&path).map_err(|_| AppError::invalid(format!("Folder not found: {}", path.display())))?;
+    let rd = std::fs::read_dir(&p).map_err(|_| AppError::invalid(format!("Cannot open: {}", plain_path(&p.to_string_lossy()))))?;
     let mut entries: Vec<Entry> = rd
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
             let link = e.file_type().ok()?.is_symlink();
-            let m = std::fs::metadata(e.path()).ok()?; // follows local links
+            // Follows local links; a broken one is listed as the link it is.
+            let m = std::fs::metadata(e.path()).or_else(|_| std::fs::symlink_metadata(e.path())).ok()?;
             Some(Entry {
                 name,
                 is_dir: m.is_dir(),
@@ -292,8 +407,12 @@ pub fn list_local(path: &str) -> AppResult<Listing> {
         })
         .collect();
     sort_entries(&mut entries);
-    let shown = p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-    Ok(Listing { path: shown, entries })
+    Ok(Listing { path: plain_path(&p.to_string_lossy()), entries })
+}
+
+/// Blocking work on local files (a network folder may take long to answer) off the async workers.
+pub async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|_| Err(AppError::Other("internal error".into())))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -372,12 +491,22 @@ fn is_linked_dir(p: &Path) -> bool {
 /// Temporary name next to the destination: the destination is only replaced once the copy is
 /// complete (a cancelled or failed transfer never destroys an existing file).
 fn part_name(name: &str) -> String {
-    format!(".{name}.cernux-part-{}", hex::encode(crate::vault::rand_bytes::<4>()))
+    side_name(name, "part")
 }
 
 /// Where a file being replaced waits until its replacement has its name.
 fn old_name(name: &str) -> String {
-    format!(".{name}.cernux-old-{}", hex::encode(crate::vault::rand_bytes::<4>()))
+    side_name(name, "old")
+}
+
+/// `.<name>.cernux-<what>-<random>`, the name cut so that the whole stays within the 255 bytes
+/// file systems allow.
+fn side_name(name: &str, what: &str) -> String {
+    let mut end = name.len().min(200);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(".{}.cernux-{what}-{}", &name[..end], hex::encode(crate::vault::rand_bytes::<4>()))
 }
 
 /// Rename that never replaces an existing item (except a case-only rename of the same file on
@@ -406,7 +535,12 @@ pub fn rename_no_replace(a: &Path, b: &Path) -> std::io::Result<()> {
     {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-        let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let wide = |p: &Path| {
+            // This call takes at most 260 characters unless the path has the long-path prefix.
+            let long = p.as_os_str().len() >= 240;
+            let p = if long { p.to_str().map(|s| PathBuf::from(verbatim_path(s))).unwrap_or_else(|| p.to_path_buf()) } else { p.to_path_buf() };
+            p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>()
+        };
         let (wa, wb) = (wide(a), wide(b));
         // SAFETY: NUL-terminated wide strings; flags 0 = fail if the destination exists.
         return if unsafe { MoveFileExW(wa.as_ptr(), wb.as_ptr(), 0) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
@@ -439,14 +573,33 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn local_size(p: &Path) -> u64 {
-    if is_linked_dir(p) {
+fn local_size(p: &Path, stop: &std::sync::atomic::AtomicBool) -> u64 {
+    if stop.load(std::sync::atomic::Ordering::Relaxed) || is_linked_dir(p) {
         return 0;
     }
     match std::fs::metadata(p) {
-        Ok(m) if m.is_dir() => std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| local_size(&e.path())).sum()).unwrap_or(0),
+        Ok(m) if m.is_dir() => std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| local_size(&e.path(), stop)).sum()).unwrap_or(0),
         Ok(m) => m.len(),
         Err(_) => 0,
+    }
+}
+
+/// Bytes to upload. Walking big local trees is blocking file-system work, and it stops when the
+/// transfer is cancelled.
+async fn total_size(locals: &[PathBuf], cancel: &std::sync::atomic::AtomicBool) -> u64 {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (l2, s2) = (locals.to_vec(), stop.clone());
+    let mut walk = tokio::task::spawn_blocking(move || l2.iter().map(|l| local_size(l, &s2)).sum());
+    loop {
+        tokio::select! {
+            r = &mut walk => return r.unwrap_or(0),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return 0;
+                }
+            }
+        }
     }
 }
 
@@ -459,11 +612,11 @@ pub async fn upload(
     ch: &Channel<TransferEvent>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> AppResult<()> {
-    // Walking big local trees is blocking file-system work.
-    let l2 = locals.clone();
-    let total = tokio::task::spawn_blocking(move || l2.iter().map(|l| local_size(Path::new(l))).sum()).await.unwrap_or(0);
+    let locals = off_thread(move || Ok(locals.iter().map(|l| local_path(l).unwrap_or_default()).collect::<Vec<_>>())).await?;
+    let total = total_size(&locals, cancel).await;
     let mut prog = Progress { ch, cancel, total, done: 0, files: 0, last: Instant::now(), skipped: 0 };
-    let r = upload_all(c, locals, remote_dir, overwrite, &mut prog).await;
+    let dir = resolve_remote(c, remote_dir).await;
+    let r = upload_all(c, locals, &dir, overwrite, &mut prog).await;
     finish(r, &prog)
 }
 
@@ -488,57 +641,139 @@ fn finish(r: AppResult<()>, prog: &Progress<'_>) -> AppResult<()> {
     }
 }
 
-async fn upload_all(c: &SftpConn, locals: Vec<String>, remote_dir: &str, overwrite: bool, prog: &mut Progress<'_>) -> AppResult<()> {
-    for l in locals {
+/// The server answered that this item cannot be used (no permission, gone, not possible there):
+/// the rest of the transfer can go on. None: the connection or the protocol failed.
+fn refused(e: &russh_sftp::client::error::Error) -> Option<String> {
+    match e {
+        russh_sftp::client::error::Error::Status(s) => Some(match s.status_code {
+            russh_sftp::protocol::StatusCode::PermissionDenied => "no permission".into(),
+            russh_sftp::protocol::StatusCode::NoSuchFile => "no longer there".into(),
+            _ => "the server could not read it".into(),
+        }),
+        _ => None,
+    }
+}
+
+/// Mode bits of a named pipe, a socket or a device: opening one can block for ever, and it has
+/// nothing to copy. (A server that sends no mode says nothing: the item is tried.)
+fn is_special(mode: Option<u32>) -> bool {
+    matches!(mode.unwrap_or(0) & 0o170000, 0o010000 | 0o140000 | 0o020000 | 0o060000)
+}
+
+const SPECIAL: &str = "not a regular file";
+
+/// The bytes of a local name (Linux: also when they are not valid UTF-8).
+fn name_bytes(name: &std::ffi::OsStr) -> Option<SftpString> {
+    #[cfg(unix)]
+    {
+        Some(SftpString::from(std::os::unix::ffi::OsStrExt::as_bytes(name)))
+    }
+    #[cfg(not(unix))]
+    {
+        name.to_str().map(SftpString::from)
+    }
+}
+
+async fn upload_all(c: &SftpConn, locals: Vec<PathBuf>, remote_dir: &SftpString, overwrite: bool, prog: &mut Progress<'_>) -> AppResult<()> {
+    // One item that cannot be read fails the transfer; among others it is skipped and reported.
+    let several = locals.len() > 1;
+    for src in locals {
         prog.check()?;
-        let src = PathBuf::from(crate::model::clean_path(&l).unwrap_or_default());
-        let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if !safe_name(&name) {
-            continue;
+        match src.file_name().and_then(name_bytes) {
+            Some(name) => upload_one(c, &src, remote_dir.join(&name), several, overwrite, prog).await?,
+            None => prog.skip(src.display().to_string(), "its name cannot be used on the server"),
         }
-        upload_one(c, &src, &remote_join(remote_dir, &name), overwrite, prog).await?;
     }
     Ok(())
 }
 
+/// `inside`: part of a folder or of a selection, so an item that cannot be read is skipped
+/// (reported) instead of ending the transfer.
 fn upload_one<'a>(
     c: &'a SftpConn,
     src: &'a Path,
-    dst: &'a str,
+    dst: SftpString,
+    inside: bool,
     overwrite: bool,
     prog: &'a mut Progress<'_>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + 'a>> {
     Box::pin(async move {
         prog.check()?;
-        let meta = tokio::fs::metadata(src).await.map_err(|_| AppError::invalid(format!("Cannot read {}", src.display())))?;
+        let meta = match tokio::fs::metadata(src).await {
+            Ok(m) => m,
+            Err(_) if inside => {
+                prog.skip(src.display().to_string(), "cannot be read (a broken link, or no permission)");
+                return Ok(());
+            }
+            Err(_) => return Err(AppError::invalid(format!("Cannot read {}", src.display()))),
+        };
         let linked = tokio::fs::symlink_metadata(src).await.map(|m| m.file_type().is_symlink()).unwrap_or(false);
         if meta.is_dir() && linked {
             prog.skip(src.display().to_string(), "linked folder (not followed)");
             return Ok(());
         }
         if meta.is_dir() {
-            if !c.sftp.try_exists(dst).await.unwrap_or(false) {
-                c.sftp.create_dir(dst).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
+            let mut rd = match tokio::fs::read_dir(src).await {
+                Ok(rd) => rd,
+                Err(_) if inside => {
+                    prog.skip(src.display().to_string(), "folder cannot be read");
+                    return Ok(());
+                }
+                Err(_) => return Err(AppError::invalid(format!("Cannot open {}", src.display()))),
+            };
+            if !c.sftp.try_exists(dst.clone()).await.unwrap_or(false) {
+                c.sftp.create_dir(dst.clone()).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
             }
-            let mut rd = tokio::fs::read_dir(src).await.map_err(|_| AppError::invalid(format!("Cannot open {}", src.display())))?;
-            while let Ok(Some(e)) = rd.next_entry().await {
-                let name = e.file_name().to_string_lossy().to_string();
-                if safe_name(&name) {
-                    upload_one(c, &e.path(), &remote_join(dst, &name), overwrite, prog).await?;
+            // A folder that stops answering half-way is an error, not its end.
+            while let Some(e) = rd.next_entry().await.map_err(|e| AppError::Other(format!("{}: {e}", src.display())))? {
+                match name_bytes(&e.file_name()) {
+                    Some(name) => upload_one(c, &e.path(), dst.join(&name), true, overwrite, prog).await?,
+                    None => prog.skip(e.path().display().to_string(), "its name cannot be used on the server"),
                 }
             }
             return Ok(());
         }
-        let existing = c.sftp.symlink_metadata(dst).await.ok();
+        if !meta.is_file() {
+            // A named pipe would block for ever on open.
+            prog.skip(src.display().to_string(), SPECIAL);
+            return Ok(());
+        }
+        let mut existing = c.sftp.symlink_metadata(dst.clone()).await.ok();
         if !overwrite && existing.is_some() {
             prog.skip(dst.to_string(), "already exists");
             return Ok(());
         }
-        let mut f = tokio::fs::File::open(src).await.map_err(|_| AppError::invalid(format!("Cannot read {}", src.display())))?;
+        // Replacing a link writes to the file it points to, as any program on the server would;
+        // the link itself stays. (A broken link is replaced: there is nothing behind it.)
+        let mut dst = dst;
+        if existing.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+            if let Ok(target) = c.sftp.metadata(dst.clone()).await {
+                if target.is_dir() {
+                    prog.skip(dst.to_string(), "a link to a folder has this name on the server");
+                    return Ok(());
+                }
+                dst = c.sftp.canonicalize(dst.clone()).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
+                existing = Some(target);
+            }
+        }
+        let shown = dst.to_string();
+        let mut f = match tokio::fs::File::open(src).await {
+            Ok(f) => f,
+            Err(_) if inside => {
+                prog.skip(src.display().to_string(), "cannot be read (no permission, or in use)");
+                return Ok(());
+            }
+            Err(_) => return Err(AppError::invalid(format!("Cannot read {}", src.display()))),
+        };
         // Upload to a temporary name in the same folder, then rename over the destination.
-        let (dir, name) = dst.rsplit_once('/').unwrap_or(("", dst));
-        let tmp = if dir.is_empty() { part_name(name) } else { format!("{dir}/{}", part_name(name)) };
-        let mut out = c.sftp.create(tmp.as_str()).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
+        let beside = |other: &dyn Fn(&str) -> String| {
+            let at = dst.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
+            let mut p = SftpString::from(&dst[..at]);
+            p.push_str(other(&String::from_utf8_lossy(&dst[at..])));
+            p
+        };
+        let tmp = beside(&part_name);
+        let mut out = c.sftp.create(tmp.clone()).await.map_err(|e| AppError::Other(format!("{shown}: {e}")))?;
         let mut buf = vec![0u8; CHUNK];
         let copied: AppResult<()> = async {
             loop {
@@ -547,32 +782,32 @@ fn upload_one<'a>(
                 if n == 0 {
                     break;
                 }
-                out.write_all(&buf[..n]).await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
-                prog.tick(dst, n as u64);
+                out.write_all(&buf[..n]).await.map_err(|e| AppError::Other(format!("{shown}: {e}")))?;
+                prog.tick(&shown, n as u64);
             }
-            out.shutdown().await.map_err(|e| AppError::Other(format!("{dst}: {e}")))?;
+            out.shutdown().await.map_err(|e| AppError::Other(format!("{shown}: {e}")))?;
             // Keep the permissions of the file being replaced (e.g. an executable script).
             if let Some(perm) = existing.as_ref().filter(|m| !m.file_type().is_symlink()).and_then(|m| m.permissions) {
                 let attrs = russh_sftp::protocol::FileAttributes { permissions: Some(perm), ..Default::default() };
-                let _ = c.sftp.set_metadata(tmp.as_str(), attrs).await;
+                let _ = c.sftp.set_metadata(tmp.clone(), attrs).await;
             }
             // Replace: atomic where the server supports posix-rename. Otherwise the old file moves
             // aside, the new one takes its name, and the old one is removed only then (or comes
             // back if that failed): a failure never loses both. No overwrite: plain SFTP rename
             // fails if the name appeared meanwhile.
-            let renamed = if overwrite { c.sftp.posix_rename(tmp.as_str(), dst).await.unwrap_or(false) } else { false };
+            let renamed = if overwrite { c.sftp.posix_rename(tmp.clone(), dst.clone()).await.unwrap_or(false) } else { false };
             if !renamed {
-                let err = |e: russh_sftp::client::error::Error| AppError::Other(format!("{dst}: {e}"));
+                let err = |e: russh_sftp::client::error::Error| AppError::Other(format!("{shown}: {e}"));
                 if overwrite && existing.as_ref().is_some_and(|m| !m.is_dir()) {
-                    let old = if dir.is_empty() { old_name(name) } else { format!("{dir}/{}", old_name(name)) };
-                    c.sftp.rename(dst, old.as_str()).await.map_err(err)?;
-                    if let Err(e) = c.sftp.rename(tmp.as_str(), dst).await {
-                        let _ = c.sftp.rename(old.as_str(), dst).await;
+                    let old = beside(&old_name);
+                    c.sftp.rename(dst.clone(), old.clone()).await.map_err(err)?;
+                    if let Err(e) = c.sftp.rename(tmp.clone(), dst.clone()).await {
+                        let _ = c.sftp.rename(old, dst.clone()).await;
                         return Err(err(e));
                     }
-                    let _ = c.sftp.remove_file(old.as_str()).await;
+                    let _ = c.sftp.remove_file(old).await;
                 } else {
-                    c.sftp.rename(tmp.as_str(), dst).await.map_err(err)?;
+                    c.sftp.rename(tmp.clone(), dst.clone()).await.map_err(err)?;
                 }
             }
             Ok(())
@@ -581,11 +816,11 @@ fn upload_one<'a>(
         if let Err(e) = copied {
             // Cancelled or failed: never leave a half-copied file behind.
             drop(out);
-            let _ = c.sftp.remove_file(tmp.as_str()).await;
+            let _ = c.sftp.remove_file(tmp).await;
             return Err(e);
         }
         prog.files += 1;
-        prog.tick(dst, 0);
+        prog.tick(&shown, 0);
         Ok(())
     })
 }
@@ -605,22 +840,49 @@ pub async fn download(
 }
 
 async fn download_all(c: &SftpConn, remotes: Vec<String>, local_dir: &str, overwrite: bool, prog: &mut Progress<'_>) -> AppResult<()> {
-    let base = PathBuf::from(crate::model::clean_path(local_dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
-    if !base.is_dir() {
-        return Err(AppError::invalid("The local folder does not exist."));
-    }
-    let root = std::fs::canonicalize(&base).map_err(|_| AppError::invalid("The local folder does not exist."))?;
+    let given = local_dir.to_string();
+    let (base, root) = off_thread(move || {
+        let base = local_path(&given).ok_or_else(|| AppError::invalid("Invalid local folder."))?;
+        let root = std::fs::canonicalize(&base).ok().filter(|r| r.is_dir()).ok_or_else(|| AppError::invalid("The local folder does not exist."))?;
+        Ok((base, root))
+    })
+    .await?;
+    let several = remotes.len() > 1;
     for r in remotes {
         prog.check()?;
-        let name = remote_basename(&r);
-        if !safe_local_name(&name) {
+        let src = resolve_remote(c, &r).await;
+        let Some(name) = local_name(&src) else {
+            prog.skip(remote_basename(&r), UNSAFE);
             continue;
-        }
-        let meta = c.sftp.symlink_metadata(r.as_str()).await.map_err(|e| AppError::Other(format!("{r}: {e}")))?;
-        prog.total += if meta.file_type().is_dir() { 0 } else { meta.size.unwrap_or(0) };
-        download_one(c, &r, &base.join(&name), &root, overwrite, prog).await?;
+        };
+        let size = match c.sftp.symlink_metadata(src.clone()).await {
+            Ok(m) if !m.file_type().is_dir() => m.size.unwrap_or(0),
+            _ => 0,
+        };
+        prog.total += size;
+        download_one(c, src, &base.join(name), &root, several, overwrite, prog).await?;
     }
     Ok(())
+}
+
+const UNSAFE: &str = "its name cannot be used on this computer";
+
+/// The local name of a server item; None when this computer cannot have it (see
+/// `safe_local_name`). Linux keeps names that are not valid UTF-8 byte for byte.
+fn local_name(src: &SftpString) -> Option<std::ffi::OsString> {
+    let at = src.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
+    let bytes = &src[at..];
+    let shown = String::from_utf8_lossy(bytes);
+    if !safe_local_name(&shown) {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Some(s.into()),
+        #[cfg(target_os = "linux")]
+        Err(_) => Some(std::os::unix::ffi::OsStrExt::from_bytes(bytes)).map(|s: &std::ffi::OsStr| s.to_owned()),
+        #[cfg(not(target_os = "linux"))]
+        Err(_) => None,
+    }
 }
 
 /// `dst` still goes into the chosen local folder `root` (canonical): a folder swapped for a link
@@ -632,21 +894,42 @@ fn still_inside(root: &Path, dst: &Path) -> AppResult<()> {
     }
 }
 
+/// `inside`: as in `upload_one`.
 fn download_one<'a>(
     c: &'a SftpConn,
-    src: &'a str,
+    src: SftpString,
     dst: &'a Path,
     root: &'a Path,
+    inside: bool,
     overwrite: bool,
     prog: &'a mut Progress<'_>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + 'a>> {
     Box::pin(async move {
         prog.check()?;
-        let meta = c.sftp.symlink_metadata(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
+        // An item of a folder the server refuses is skipped; anything else ends the transfer.
+        macro_rules! usable {
+            ($r:expr) => {
+                match $r {
+                    Ok(v) => v,
+                    Err(e) => match refused(&e).filter(|_| inside) {
+                        Some(why) => {
+                            prog.skip(src.to_string(), &why);
+                            return Ok(());
+                        }
+                        None => return Err(AppError::Other(format!("{src}: {e}"))),
+                    },
+                }
+            };
+        }
+        let meta = usable!(c.sftp.symlink_metadata(src.clone()).await);
         let ft = meta.file_type();
         if ft.is_symlink() {
             // Never follow remote links (they could point anywhere on the server).
             prog.skip(src.to_string(), "symbolic link (not followed)");
+            return Ok(());
+        }
+        if is_special(meta.permissions) {
+            prog.skip(src.to_string(), SPECIAL);
             return Ok(());
         }
         // Never write through a local link either (it could point outside the chosen folder).
@@ -656,6 +939,7 @@ fn download_one<'a>(
             return Ok(());
         }
         if ft.is_dir() {
+            let rd = usable!(c.sftp.read_dir(src.clone()).await);
             match &local {
                 Some(m) if m.is_dir() => {} // merge into the existing folder
                 Some(_) => return Err(AppError::Other(format!("{} exists and is not a folder.", dst.display()))),
@@ -664,17 +948,17 @@ fn download_one<'a>(
                     tokio::fs::create_dir(dst).await.map_err(|_| AppError::Other(format!("Cannot create {}", dst.display())))?
                 }
             }
-            let rd = c.sftp.read_dir(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
             for e in rd {
-                let name = e.file_name().to_string();
-                if !safe_local_name(&name) {
-                    prog.skip(name, "unsafe name");
+                let path = e.path();
+                let shown = e.file_name().to_string();
+                let Some(name) = local_name(&path).filter(|_| safe_remote_name(&shown)) else {
+                    prog.skip(shown, UNSAFE);
                     continue;
-                }
-                if !e.file_type().is_dir() {
+                };
+                if !e.file_type().is_dir() && !is_special(e.metadata().permissions) {
                     prog.total += e.metadata().size.unwrap_or(0);
                 }
-                download_one(c, &remote_join(src, &name), &dst.join(&name), root, overwrite, prog).await?;
+                download_one(c, path, &dst.join(name), root, true, overwrite, prog).await?;
             }
             return Ok(());
         }
@@ -685,7 +969,8 @@ fn download_one<'a>(
         if local.as_ref().is_some_and(|m| m.is_dir()) {
             return Err(AppError::Other(format!("{} is a folder.", dst.display())));
         }
-        let mut f = c.sftp.open(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
+        let shown = src.to_string();
+        let mut f = usable!(c.sftp.open(src.clone()).await);
         // Write to a new temporary file next to the destination (create_new: never opens an
         // existing file or link), then rename it into place once complete.
         let name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -697,7 +982,7 @@ fn download_one<'a>(
             .open(&tmp)
             .await
             .map_err(|_| AppError::Other(format!("Cannot write {}", dst.display())))?;
-        let copied = pump(&mut f, src, &mut out, dst, u64::MAX, prog).await;
+        let copied = pump(&mut f, &shown, &mut out, dst, u64::MAX, prog).await;
         drop(out);
         let placed = match copied {
             Ok(()) => {
@@ -717,7 +1002,7 @@ fn download_one<'a>(
             return Err(e);
         }
         prog.files += 1;
-        prog.tick(src, 0);
+        prog.tick(&shown, 0);
         Ok(())
     })
 }
@@ -758,7 +1043,7 @@ pub enum OpenTarget {
 }
 
 pub async fn open_target(c: &SftpConn, src: &str) -> AppResult<OpenTarget> {
-    let m = c.sftp.metadata(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
+    let m = c.sftp.metadata(resolve_remote(c, src).await).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
     let ft = m.file_type();
     if ft.is_dir() {
         Ok(OpenTarget::Folder)
@@ -829,7 +1114,7 @@ pub async fn fetch_copy(
     let dir = new_open_dir(root)?;
     let dst = dir.join(&name);
     let r = async {
-        let mut f = c.sftp.open(src).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
+        let mut f = c.sftp.open(resolve_remote(c, src).await).await.map_err(|e| AppError::Other(format!("{src}: {e}")))?;
         let mut out = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -957,6 +1242,7 @@ fn launch_env_changes(appdir: Option<std::ffi::OsString>, vars: impl Iterator<It
 #[cfg(windows)]
 fn shell_open(p: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let file: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
@@ -965,11 +1251,17 @@ fn shell_open(p: &Path) -> Result<(), String> {
         // folder are allowed. The result is a status code (> 32: success), not a real handle.
         unsafe { ShellExecuteW(std::ptr::null_mut(), verb, file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) as isize }
     };
+    // Some applications are started through COM, which this worker thread has to have ready.
+    let com = unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
     let mut code = run(std::ptr::null());
     // SE_ERR_NOASSOC: no application for this type.
     if code == 31 {
         let openas: Vec<u16> = "openas\0".encode_utf16().collect();
         code = run(openas.as_ptr());
+    }
+    // SAFETY: only undoes a successful call on this same thread.
+    if com >= 0 {
+        unsafe { CoUninitialize() };
     }
     if code > 32 {
         Ok(())
@@ -986,53 +1278,72 @@ fn shell_open(p: &Path) -> Result<(), String> {
 /// Delete local files/folders of `dir` (names as listed): to the Recycle Bin / Trash, or
 /// permanently (folders with their content; links are removed, never followed).
 pub async fn delete_local(dir: &str, names: &[String], permanent: bool) -> AppResult<()> {
-    let base = PathBuf::from(crate::model::clean_path(dir).ok_or_else(|| AppError::invalid("Invalid local folder."))?);
-    if !base.is_dir() {
-        return Err(AppError::invalid("The local folder does not exist."));
-    }
     if names.is_empty() || names.len() > 10_000 {
         return Err(AppError::invalid("Nothing to delete."));
     }
-    let mut paths = Vec::with_capacity(names.len());
-    for n in names {
-        if !safe_name(n) || n == "." || n.chars().any(|c| c.is_control()) {
-            return Err(AppError::invalid("Invalid name."));
-        }
-        let p = base.join(n);
-        if std::fs::symlink_metadata(&p).is_ok() {
-            paths.push(p);
-        }
+    if let Some(bad) = names.iter().find(|n| !safe_local_item(n)) {
+        return Err(AppError::invalid(format!("Invalid name: {bad}")));
     }
-    tokio::task::spawn_blocking(move || -> AppResult<()> {
-        if !permanent {
-            return trash::delete_all(&paths).map_err(|e| AppError::Other(format!("Could not move to the recycle bin: {e}")));
+    let (dir, names) = (dir.to_string(), names.to_vec());
+    off_thread(move || {
+        let base = local_path(&dir).filter(|b| b.is_dir()).ok_or_else(|| AppError::invalid("The local folder does not exist."))?;
+        let mut paths = Vec::with_capacity(names.len());
+        let mut gone = Vec::new();
+        for n in &names {
+            match local_item(&base, n) {
+                Some(p) => paths.push(p),
+                None => gone.push(n.as_str()),
+            }
         }
-        for p in &paths {
-            let m = std::fs::symlink_metadata(p).map_err(|_| AppError::Other(format!("Cannot read {}", p.display())))?;
-            let r = if m.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
-            r.map_err(|e| AppError::Other(format!("{}: {e}", p.display())))?;
+        if !permanent && !paths.is_empty() {
+            trash::delete_all(&paths).map_err(|e| AppError::Other(format!("Could not move to the recycle bin: {e}")))?;
+        } else {
+            for p in &paths {
+                remove_local(p).map_err(|e| AppError::Other(format!("{}: {e}", p.display())))?;
+            }
         }
-        Ok(())
+        // Never reported as deleted.
+        match gone.first() {
+            None => Ok(()),
+            Some(first) => Err(AppError::Other(format!("Not found in this folder, so not deleted: {first}{}", if gone.len() > 1 { format!(" and {} more", gone.len() - 1) } else { String::new() }))),
+        }
     })
     .await
-    .map_err(|_| AppError::Other("internal error".into()))?
+}
+
+/// Delete one local item for good: a folder with its content, a link only itself.
+fn remove_local(p: &Path) -> std::io::Result<()> {
+    let t = std::fs::symlink_metadata(p)?.file_type();
+    if t.is_dir() {
+        return std::fs::remove_dir_all(p);
+    }
+    // Windows: a link to a folder, or a junction, is removed as a folder.
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&t) {
+        return std::fs::remove_dir(p);
+    }
+    std::fs::remove_file(p)
 }
 
 /// Remove a remote file, or a folder recursively (links are removed, never followed).
-pub fn remove_remote<'a>(c: &'a SftpConn, path: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + 'a>> {
+pub async fn remove_remote(c: &SftpConn, path: &str) -> AppResult<()> {
+    remove_item(c, resolve_remote(c, path).await).await
+}
+
+fn remove_item(c: &SftpConn, path: SftpString) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + '_>> {
     Box::pin(async move {
-        let meta = c.sftp.symlink_metadata(path).await.map_err(|e| AppError::Other(format!("{path}: {e}")))?;
+        let err = |e: russh_sftp::client::error::Error| AppError::Other(format!("{path}: {e}"));
+        let meta = c.sftp.symlink_metadata(path.clone()).await.map_err(err)?;
         if meta.file_type().is_dir() {
-            let rd = c.sftp.read_dir(path).await.map_err(|e| AppError::Other(format!("{path}: {e}")))?;
-            for e in rd {
-                let name = e.file_name().to_string();
-                if safe_name(&name) {
-                    remove_remote(c, &remote_join(path, &name)).await?;
+            for e in c.sftp.read_dir(path.clone()).await.map_err(err)? {
+                // A name with a separator would reach another folder (no real server sends one).
+                if safe_remote_name(&e.file_name().to_string_lossy()) {
+                    remove_item(c, e.path()).await?;
                 }
             }
-            c.sftp.remove_dir(path).await.map_err(|e| AppError::Other(format!("{path}: {e}")))
+            c.sftp.remove_dir(path.clone()).await.map_err(err)
         } else {
-            c.sftp.remove_file(path).await.map_err(|e| AppError::Other(format!("{path}: {e}")))
+            c.sftp.remove_file(path.clone()).await.map_err(err)
         }
     })
 }
@@ -1053,12 +1364,97 @@ mod tests {
 
     #[test]
     fn rejects_traversal_names() {
-        for bad in ["..", ".", "", "../etc", "a/b", "a\\b", "C:", "c:evil", "x\0y"] {
-            assert!(!safe_name(bad), "{bad:?}");
+        for bad in ["..", ".", "", "../etc", "a/b", "x\0y"] {
+            assert!(!safe_remote_name(bad) && !safe_local_item(bad) && !safe_local_name(bad), "{bad:?}");
         }
         for ok in ["file.txt", ".bashrc", "my folder", "résumé.log"] {
-            assert!(safe_name(ok), "{ok}");
+            assert!(safe_remote_name(ok) && safe_local_item(ok) && safe_local_name(ok), "{ok}");
         }
+        // Fine on a server; never a new name here (on Windows they would name another place).
+        for remote_only in ["a\\b", "C:", "c:evil", "1:intro.txt"] {
+            assert!(safe_remote_name(remote_only) && !safe_local_name(remote_only), "{remote_only:?}");
+            assert_eq!(safe_local_item(remote_only), !cfg!(windows), "{remote_only:?}");
+        }
+    }
+
+    #[test]
+    fn windows_network_folders_keep_a_usable_path() {
+        assert_eq!(plain_path(r"\\?\UNC\server\share\docs"), r"\\server\share\docs");
+        assert_eq!(plain_path(r"\\?\C:\Users\a"), r"C:\Users\a");
+        assert_eq!(plain_path("/home/a"), "/home/a");
+        assert_eq!(verbatim_path(r"\\server\share\docs"), r"\\?\UNC\server\share\docs");
+        assert_eq!(verbatim_path(r"C:\Users/a"), r"\\?\C:\Users\a");
+        assert_eq!(verbatim_path(r"\\?\C:\a"), r"\\?\C:\a");
+    }
+
+    #[test]
+    fn temporary_names_fit_the_file_system() {
+        for name in ["a.txt".to_string(), "x".repeat(255), "文".repeat(85)] {
+            let t = part_name(&name);
+            assert!(t.len() <= 255, "{} bytes", t.len());
+            assert!(t.starts_with('.') && t.contains(".cernux-part-"));
+        }
+    }
+
+    #[test]
+    fn special_files_are_recognised_by_their_mode() {
+        for m in [0o010644, 0o140755, 0o020666, 0o060660] {
+            assert!(is_special(Some(m)), "{m:o}");
+        }
+        for m in [Some(0o100644), Some(0o040755), Some(0o120777), Some(0o644), None] {
+            assert!(!is_special(m), "{m:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_listing_shows_broken_links_and_odd_names() {
+        let d = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("nowhere", d.path().join("broken")).unwrap();
+        let odd = d.path().join("it's '");
+        std::fs::create_dir(&odd).unwrap();
+        let l = list_local(&d.path().to_string_lossy()).unwrap();
+        let e = l.entries.iter().find(|e| e.name == "broken").expect("broken link listed");
+        assert!(e.is_link && !e.is_dir);
+        // A folder whose name ends in a quote opens; a pasted path in quotes still does too.
+        assert!(list_local(&odd.to_string_lossy()).unwrap().path.ends_with("it's '"));
+        assert!(list_local(&format!("\"{}\"", d.path().display())).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn names_that_are_not_utf8_can_be_opened_and_deleted() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(std::ffi::OsStr::from_bytes(b"\xe7a.txt")), "x").unwrap();
+        let l = list_local(&d.path().to_string_lossy()).unwrap();
+        let inner = list_local(&format!("{}/{}", l.path, l.entries[0].name)).unwrap();
+        assert_eq!(inner.entries.len(), 1);
+        delete_local(&inner.path, &[inner.entries[0].name.clone()], true).await.unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // What is not there is not reported as deleted, and the rest is.
+        std::fs::write(dir.join("b"), "x").unwrap();
+        let e = delete_local(&inner.path, &["gone".into(), "b".into()], true).await.unwrap_err();
+        assert!(e.to_string().contains("gone"), "{e}");
+        assert!(!dir.join("b").exists());
+        // Two names that look the same: neither is touched.
+        for n in [&b"x\xe9"[..], b"x\xea"] {
+            std::fs::write(dir.join(std::ffi::OsStr::from_bytes(n)), "x").unwrap();
+        }
+        assert!(delete_local(&inner.path, &["x\u{FFFD}".into()], true).await.is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_stops_the_size_count() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a"), "12345").unwrap();
+        let go = std::sync::atomic::AtomicBool::new(false);
+        assert_eq!(total_size(&[d.path().to_path_buf()], &go).await, 5);
+        assert_eq!(local_size(d.path(), &std::sync::atomic::AtomicBool::new(true)), 0);
     }
 
     #[test]

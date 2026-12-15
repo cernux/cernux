@@ -66,7 +66,8 @@ ssh-cipher = { version = "0.3", features = ["tdes"] }
 # No "flate2": russh prefers no compression and we never change that, so zlib was dead code.
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 # SFTP client over an SSH channel (same author ecosystem; Apache-2.0).
-russh-sftp = "4"
+# raw-string: names as the server sends them, not only valid UTF-8 (sftp.rs).
+russh-sftp = { version = "4", features = ["raw-string"] }
 # SFTP window: Delete moves local files to the Recycle Bin / Trash (MIT).
 trash = "5.4"
 # Native icons in the theme's colours, rendered from the official SVG (brand.rs, D35;
@@ -96,7 +97,7 @@ dirs = "7"
 # Also: the KeePassXC named pipe's server must run as this user (keepass.rs); rename without
 # replacing (sftp.rs); the AI assistants' named pipe for this user only (winsec.rs, D43); opening a
 # file with its default application (ShellExecuteW, sftp.rs, D45).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # macOS Dock icon in the theme's colours (brand.rs); already in the dependency tree through Tauri.
 [target.'cfg(target_os = "macos")'.dependencies]
