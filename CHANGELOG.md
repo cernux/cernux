@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.6 — 2026-12-15
+
 **Fixed**
 * Windows: Cernux could hold back a shutdown, restart or sign-out ("This app is preventing
   shutdown") while it locked the password managers and closed the connections. It now finishes
