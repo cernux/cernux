@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.7 — 2026-12-16
+
 The result of a full review of Cernux 0.3.6.
 
 **Fixed: SFTP**
@@ -11,8 +13,8 @@ The result of a full review of Cernux 0.3.6.
   taken as complete.
 * Names that are not valid UTF-8 can be copied, opened, renamed and deleted.
 * Copying over a link on the server writes to the file it points to; the link stays.
-* Windows: network folders and mapped drives work, and files with long paths can be renamed. Windows and macOS: copying names
-  that differ only in capitals asks first.
+* Windows: network folders and mapped drives work, and files with long paths can be renamed.
+* Windows and macOS: copying names that differ only in capitals asks first.
 * × stops a transfer from its first moment, and a failed delete says so.
 * A refresh or a finished transfer keeps the selection, and a slow folder you already left is no
   longer shown over the new one.
@@ -65,6 +67,8 @@ The result of a full review of Cernux 0.3.6.
   when the prompt shows a clock or another shell takes over.
 
 **Fixed: AI assistants**
+* A command is not typed into a program that an assistant left open in its terminal: it is told to
+  leave the program first.
 * On a server still on "Ask me", an assistant is told the account only once you authorize it (the
   tab's name gave it away).
 * Settings changed for a host apply at once, also after you refused an assistant there.
