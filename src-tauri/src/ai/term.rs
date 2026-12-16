@@ -275,7 +275,7 @@ pub(crate) async fn send_command(st: &AppState, t: &Arc<Session>, nonce: &str, c
 
 /// A line that looks like a shell's prompt (not `50%` or `####` of a progress bar, nor the `>` of
 /// other programs).
-fn shell_prompt(line: &str) -> bool {
+pub(crate) fn shell_prompt(line: &str) -> bool {
     let mut end = line.trim_end().chars().rev();
     match (end.next(), end.next()) {
         (Some('$'), _) => line.len() < 200,

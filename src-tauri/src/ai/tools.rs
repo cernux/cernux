@@ -402,6 +402,9 @@ impl Call<'_> {
                 x.other_shell = typed && !found.as_ref().is_some_and(|h| h.own_shell);
                 // One that could not be looked at is looked at again.
                 x.recheck = found.is_none() && typed;
+                if found.is_some() {
+                    x.prompt = t.last_line();
+                }
             }
         });
         hub.changed();
@@ -416,12 +419,14 @@ impl Call<'_> {
         if !wanted() {
             return Ok(None);
         }
-        if t.alt_screen() {
-            return Err("A full-screen program is open in your terminal: leave it with send_keys first. Nothing was run.".into());
-        }
         let _one = hub.open_lock.lock().await;
         if !wanted() {
             return Ok(None);
+        }
+        // Never typed into a program that waits for an answer (nobody approved that).
+        let line = t.last_line().unwrap_or_default();
+        if t.alt_screen() || !hub.with_sess(&s.id, |ss| ss.terms.get(&self.ai).is_some_and(|x| x.at_prompt(&line))) {
+            return Err("Your terminal is not at a shell's prompt: a program may be waiting there, or text was left on the line. Look with read_screen and leave it with send_keys (or interrupt) first. Nothing was run.".into());
         }
         Ok(Some(self.define(s, t).await))
     }

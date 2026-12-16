@@ -215,6 +215,8 @@ struct AiTerm {
     recheck: bool,
     /// Its shell is not one Cernux opened.
     other_shell: bool,
+    /// The prompt of the last shell where the helper was defined.
+    prompt: Option<String>,
 }
 
 impl AiTerm {
@@ -233,7 +235,14 @@ impl AiTerm {
             key: hex::encode(crate::vault::rand_bytes::<8>()),
             recheck: false,
             other_shell: false,
+            prompt: None,
         }
+    }
+
+    /// `line`, the terminal's last one, is the prompt of a shell, not a program's question.
+    fn at_prompt(&self, line: &str) -> bool {
+        let known = self.prompt.iter().chain(self.job.as_ref().and_then(|j| j.prompt.as_ref()));
+        term::shell_prompt(line) || known.into_iter().any(|p| !p.trim().is_empty() && term::same_prompt(line, p))
     }
 
     /// A command that ended without a status may have left another shell.

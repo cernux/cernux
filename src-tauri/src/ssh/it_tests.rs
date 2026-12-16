@@ -1444,6 +1444,20 @@ async fn ssh_it_ai_tools() {
     h.app.ai.answer_approval(&term_b.id, ui_id(&a), true).unwrap();
     let (t, _) = run.await.unwrap();
     assert!(t.contains("exit status 0") && t.contains("keyed"), "{t}");
+    // A program opened with keys that waits for an answer: a command is refused, before any
+    // question, and nothing of Cernux's is typed into the program.
+    for (text, want) in [("read -p 'name> ' x; echo \"got:$x:\"", "name>"), ("zed", "got:zed:")] {
+        if text == "zed" {
+            let (t, err) = call_b("run_command", json!({"session": short, "command": "echo no", "reason": "t"})).await.unwrap();
+            assert!(err && t.contains("not at a shell's prompt"), "{t}");
+        }
+        let mut keys = call_b("send_keys", json!({"session": short, "text": text, "key": "enter", "reason": "t"}));
+        let a = wait_ai_ui(&term_b, &mut keys).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        h.app.ai.answer_approval(&term_b.id, ui_id(&a), true).unwrap();
+        let (t, _) = keys.await.unwrap();
+        assert!(t.contains(want), "{t}");
+    }
     assert!(!String::from_utf8_lossy(&term_b.tail(200_000)).contains("__cernux"), "nor Cernux's own lines");
     let (t, err) = call_b("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
     assert!(err && t.contains("did not allow"), "{t}");
