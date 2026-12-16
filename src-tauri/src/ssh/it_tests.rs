@@ -1400,6 +1400,51 @@ async fn ssh_it_ai_tools() {
     h.app.ai.answer_approval(&term_b.id, ui_id(&a), true).unwrap();
     let (t, err) = b1.await.unwrap();
     assert!(!err && t.contains("exit status 0") && t.contains("fromB"), "{t}");
+
+    // From its terminal to another server (here the same one, by ssh with a key): the bar of the
+    // next commands says that they may run elsewhere, and where the prompt is, until it is back.
+    let (t, _) = call(
+        "run_command",
+        json!({"session": short, "command": "mkdir -p ~/.ssh && chmod 700 ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/hop && cat ~/.ssh/hop.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys", "reason": "t"}),
+    )
+    .await
+    .unwrap();
+    assert!(t.contains("exit status 0"), "{t}");
+    let hop = format!("ssh -i ~/.ssh/hop -p {port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR bob@127.0.0.1");
+    // (command, the bar warns, text of the answer)
+    for (cmd, elsewhere, want) in [
+        ("echo here", false, "here"),
+        (hop.as_str(), false, "another shell"),
+        ("echo \"there $((6 * 7)) ${SSH_CONNECTION:+yes}\"", true, "there 42 yes"),
+        ("exit", true, ""),
+        ("echo back", false, "back"),
+        ("exec bash", false, "another shell"),
+        ("echo replaced", true, "replaced"),
+    ] {
+        let mut run = call_b("run_command", json!({"session": short, "command": cmd, "reason": "t", "wait_seconds": 20}));
+        let a = wait_ai_ui(&term_b, &mut run).await;
+        let AiUi::Approval { other_shell, line, text, .. } = &a else { panic!("{a:?}") };
+        assert_eq!((text.as_str(), *other_shell), (cmd, elsewhere), "{a:?}");
+        assert!(!elsewhere || line.as_deref().is_some_and(|l| l.contains("bob@")), "the prompt is shown: {a:?}");
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        h.app.ai.answer_approval(&term_b.id, ui_id(&a), true).unwrap();
+        let (t, err) = run.await.unwrap();
+        assert!(!err && t.contains(want) && !t.contains("still running"), "{cmd}: {t}");
+    }
+    // Keys may also open a shell: looked at before the next command, not typed into by itself.
+    let mut keys = call_b("send_keys", json!({"session": short, "text": "bash --norc", "key": "enter", "reason": "t"}));
+    let a = wait_ai_ui(&term_b, &mut keys).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    h.app.ai.answer_approval(&term_b.id, ui_id(&a), true).unwrap();
+    keys.await.unwrap();
+    let mut run = call_b("run_command", json!({"session": short, "command": "echo keyed", "reason": "t"}));
+    let a = wait_ai_ui(&term_b, &mut run).await;
+    assert!(matches!(&a, AiUi::Approval { other_shell: true, .. }), "{a:?}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    h.app.ai.answer_approval(&term_b.id, ui_id(&a), true).unwrap();
+    let (t, _) = run.await.unwrap();
+    assert!(t.contains("exit status 0") && t.contains("keyed"), "{t}");
+    assert!(!String::from_utf8_lossy(&term_b.tail(200_000)).contains("__cernux"), "nor Cernux's own lines");
     let (t, err) = call_b("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
     assert!(err && t.contains("did not allow"), "{t}");
     // Revoked from its terminal's tab: only that assistant.

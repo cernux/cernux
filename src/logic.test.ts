@@ -14,6 +14,7 @@ import {
   opensAsProgram,
   PASTE_END,
   PASTE_START,
+  pasteLines,
   sanitizePaste,
   filterHosts,
   hostBadge,
@@ -385,4 +386,12 @@ describe("SFTP folder history", () => {
     expect(hopped(two, "/a", { dir: "fwd", n: 2 })).toEqual({ back: ["/a", "/b"], fwd: [] });
     expect(hopped(two, "/a", "push")).toEqual({ back: ["/a"], fwd: [] });
   });
+});
+
+test("a paste of several lines is asked about only where each line would run", () => {
+  expect(pasteLines("a\nb", false)).toBe(2);
+  expect(pasteLines("a\r\nb\rc\n", false)).toBe(3);
+  expect(pasteLines("a\nb", true)).toBe(0);
+  expect(pasteLines("a\n", false)).toBe(0);
+  expect(pasteLines("\n a \n\n", false)).toBe(0);
 });

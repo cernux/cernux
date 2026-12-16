@@ -48,8 +48,17 @@ The result of a full review of Cernux 0.3.6.
 * Text is always readable over coloured backgrounds (mc, the tmux bar, some folders in `ls`), which
   was hard to read in the light themes.
 * The server is always told the size of a terminal that opens at exactly 80 × 24.
+* Esc in a dialog over the terminal only closes it: the key was also sent to the server.
+
+**New: terminal**
+* Pasting several lines into a shell that would run each one at once (older ones, without bracketed
+  paste) asks first and shows them. Editors and current shells are not affected.
+* What a session showed is wiped from memory when it closes.
 
 **Changed: AI assistants**
+* When an assistant's terminal is in a shell that one of its commands started (`ssh` to another
+  server, for example), the approval bar says that the command may run elsewhere and shows the
+  prompt.
 * An assistant's terminal shows only the commands it runs, without Cernux's own code before them.
 * Those commands now run as if typed by hand: `$?`, `declare`, `set --`, `return` and `exec` behave
   as usual, very long commands work in every supported shell, and a command is seen to end also

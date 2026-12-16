@@ -46,6 +46,8 @@ pub(crate) struct Job {
     /// The terminal's last line (its prompt) before the command.
     pub prompt: Option<String>,
     pub started: Instant,
+    /// `blind_end` was told.
+    blind_told: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,8 +84,10 @@ const SHORT_LINE: usize = 900;
 const ECHO_WAIT: Duration = Duration::from_secs(5);
 
 /// The hidden lines that define the helper (`tag` starts them, so the cut finds the echo). The
-/// last one prints the ready marker, with "l" when the shell reads long lines (bash, zsh).
-pub fn setup_lines(tag: &str) -> String {
+/// last one prints the ready marker, with "l" when the shell reads long lines (bash, zsh), the
+/// user id and the shell's key. `key`: given to a shell Cernux opened, in a variable that is not
+/// exported, so that a shell started from it (maybe on another server) does not have it.
+pub fn setup_lines(tag: &str, key: Option<&str>) -> String {
     concat!(
         " : TAG; [ -n \"${BASH_VERSION-}\" ] && set +H; [ -n \"${ZSH_VERSION-}\" ] && eval 'setopt interactivecomments nobanghist; ",
         "__cernux_z() { [[ $1 != *__cernux* ]] }; typeset -ga zshaddhistory_functions; zshaddhistory_functions=(${zshaddhistory_functions:#__cernux_z} __cernux_z)'\r",
@@ -97,9 +101,10 @@ pub fn setup_lines(tag: &str) -> String {
         "[ -n \"${BASH_VERSION-}\" ] && __cernux_l=l && __cernux_h() { history -s -- \"$1\"; } && ",
         "while __cernux_c=$(HISTTIMEFORMAT= history 1) && case $__cernux_c in *__cernux_*|*' : TAG;'*) ;; *) false;; esac; do ",
         "__cernux_c=${__cernux_c#\"${__cernux_c%%[0-9]*}\"}; history -d \"${__cernux_c%%[!0-9]*}\" || break; done 2>/dev/null; ",
-        "__cernux_o \"TAG-r;$__cernux_l\"\r"
+        "KEY__cernux_o \"TAG-r;$__cernux_l;$(id -u);${__cernux_k-}\"\r"
     )
     .replace("TAG", tag)
+    .replace("KEY", &key.map(|k| format!("__cernux_k={k}; ")).unwrap_or_default())
 }
 
 /// `s` in single quotes.
@@ -327,20 +332,41 @@ pub(crate) async fn open(st: &AppState, parent: &Arc<Session>, name: &str) -> Re
     Ok(s)
 }
 
-/// Define the helper in the terminal's current shell (again after it became root, or left
-/// root): None when it does not work there, else whether the shell reads short lines only.
-pub(crate) async fn define_helper(st: &AppState, s: &Arc<Session>) -> Option<bool> {
+/// What the helper found in the shell where it was defined.
+pub(crate) struct Helper {
+    /// The shell reads short lines only.
+    pub short_lines: bool,
+    pub uid: Option<u32>,
+    /// It has the terminal's key: a shell Cernux opened, not one started by a command in it.
+    pub own_shell: bool,
+    /// The ready marker, whole.
+    marker: Vec<u8>,
+}
+
+/// The ready marker of `tag` in `held`, once whole.
+fn read_ready(held: &[u8], tag: &str, key: &str) -> Option<Helper> {
+    let prefix = ready_prefix(tag);
+    let at = find(held, &prefix)?;
+    let rest = &held[at + prefix.len()..];
+    let end = rest.iter().take(200).position(|&b| b == 0x07)?;
+    let text = String::from_utf8_lossy(&rest[..end]);
+    let mut it = text.split(';');
+    let short_lines = it.next() != Some("l");
+    let uid = it.next().and_then(|v| v.trim().parse().ok());
+    Some(Helper { short_lines, uid, own_shell: it.next() == Some(key), marker: held[at..at + prefix.len() + end + 1].to_vec() })
+}
+
+/// Define the helper in the terminal's current shell (again after it became root, left root, or
+/// may be another one): None when it does not work there. `key`: the terminal's; given to the
+/// shell when `give` (the one Cernux opened, before anything ran in it), else only looked for.
+pub(crate) async fn define_helper(st: &AppState, s: &Arc<Session>, key: &str, give: bool) -> Option<Helper> {
     let tag = hex::encode(crate::vault::rand_bytes::<6>());
-    let (long, short) = ([&ready_prefix(&tag)[..], b"l\x07"].concat(), [&ready_prefix(&tag)[..], b"s\x07"].concat());
     s.start_hold();
-    let found = if s.send(setup_lines(&tag).as_bytes()).await.is_ok() {
+    let found = if s.send(setup_lines(&tag, give.then_some(key)).as_bytes()).await.is_ok() {
         let t0 = Instant::now();
         loop {
-            if s.held_contains(&long) {
-                break Some(false);
-            }
-            if s.held_contains(&short) {
-                break Some(true);
+            if let Some(h) = s.with_held(|h| read_ready(h, &tag, key)) {
+                break Some(h);
             }
             if t0.elapsed() > Duration::from_secs(8) || s.is_closed() {
                 break None;
@@ -357,8 +383,8 @@ pub(crate) async fn define_helper(st: &AppState, s: &Arc<Session>) -> Option<boo
         tokio::time::sleep(Duration::from_millis(600)).await;
     }
     let unlocked = st.is_unlocked();
-    match found {
-        Some(is_short) => s.release_hold_map(|h| cut_setup(&h, &tag, if is_short { &short } else { &long }), unlocked),
+    match &found {
+        Some(x) => s.release_hold_map(|h| cut_setup(&h, &tag, &x.marker), unlocked),
         None => s.release_hold_map(|h| cut_failed_setup(&h, &tag), unlocked),
     }
     found
@@ -377,11 +403,18 @@ impl Job {
             interrupted: false,
             prompt: t.last_line(),
             started: Instant::now(),
+            blind_told: false,
         }
     }
 
     pub fn finished(&self) -> bool {
         self.done.is_some()
+    }
+
+    /// It ended without an exit status (told once).
+    pub fn blind_end(&mut self) -> bool {
+        let blind = self.done.is_some_and(|d| d.status.is_none());
+        blind && !std::mem::replace(&mut self.blind_told, true)
     }
 
     /// The command is over but its shell has no helper (any more): the command replaced it
@@ -479,9 +512,10 @@ mod tests {
             " __cernux n1 \"$(printf '%b' 'for i in 1 2\\ndo echo \"$i\\\\n\"\\ndone')\" \"$(printf '\\n# claude-code')\"; eval \"$__cernux_c\"; __cernux_e\r"
         );
         assert!(!ml[..ml.len() - 1].contains('\r') && !ml.contains('\n'), "one line for the interactive shell");
-        let s = setup_lines("abc");
+        let s = setup_lines("abc", Some("0123456789abcdef"));
         assert!(s.starts_with(" : abc;") && s.ends_with("\r") && !s.contains('\x1b') && !s.contains('\n'));
         assert!(s.split('\r').all(|l| l.len() < SHORT_LINE), "every shell reads them whole");
+        assert!(s.contains("__cernux_k=0123456789abcdef; ") && !setup_lines("abc", None).contains("__cernux_k="), "the key goes to Cernux's own shells only");
         assert!(s.split('\r').next().unwrap().contains("set +H"), "history expansion is off before any '!' is typed");
         assert!(!s.split('\r').next().unwrap().replace("!= ", "").contains('!'));
     }
@@ -533,6 +567,18 @@ mod tests {
         assert!(same_prompt("[12:03:11 bob] $", "[12:03:15 bob] $") && same_prompt("1 $", "130 $"));
         assert!(same_prompt("1|bob@h:~ $", "bob@h:~ $") && same_prompt("$", "$"));
         assert!(!same_prompt("bob@h:~$", "root@h:~#") && !same_prompt("$", "#") && !same_prompt(">", "$"));
+    }
+
+    #[test]
+    fn the_ready_marker_tells_whose_shell_it_is() {
+        let m = |s: &str| format!("x\x1b]5379;t1-r;{s}\x07$ ").into_bytes();
+        let h = read_ready(&m("l;1000;k1"), "t1", "k1").unwrap();
+        assert!(!h.short_lines && h.uid == Some(1000) && h.own_shell && h.marker == b"\x1b]5379;t1-r;l;1000;k1\x07");
+        // A shell started by a command: no key (or another terminal's).
+        let h = read_ready(&m("s;0;"), "t1", "k1").unwrap();
+        assert!(h.short_lines && h.uid == Some(0) && !h.own_shell);
+        assert!(!read_ready(&m("l;1000;k2"), "t1", "k1").unwrap().own_shell);
+        assert!(read_ready(b"\x1b]5379;t1-r;l;10", "t1", "k1").is_none(), "not whole yet");
     }
 
     #[test]

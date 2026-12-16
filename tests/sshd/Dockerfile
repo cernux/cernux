@@ -27,7 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
 # password is for the "su -" and gina tests (root cannot log in over SSH).
 RUN printf '%s\n' 'Port 2222' 'ListenAddress 127.0.0.1' 'UsePAM yes' 'PasswordAuthentication yes' \
       'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'StrictModes no' \
-      'AuthorizedKeysFile /keys/%u.pub' 'PrintMotd no' 'Subsystem sftp internal-sftp' 'Match User carol' '    PasswordAuthentication no' \
+      'AuthorizedKeysFile /keys/%u.pub .ssh/authorized_keys' 'PrintMotd no' 'Subsystem sftp internal-sftp' 'Match User carol' '    PasswordAuthentication no' \
       'Match User dave' '    AuthenticationMethods publickey,password' \
       'Match User henry' '    AuthenticationMethods password,publickey' > /etc/ssh/test_sshd_config
 CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/test_sshd_config"]

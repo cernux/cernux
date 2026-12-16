@@ -566,6 +566,8 @@ export type AiUi =
       text: string;
       reason: string;
       line: string | null;
+      /** An earlier command started this shell: it may be on another server. */
+      other_shell: boolean;
     };
 
 /** The assistants' state in a tab. */

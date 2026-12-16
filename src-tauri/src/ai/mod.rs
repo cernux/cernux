@@ -95,8 +95,12 @@ pub enum AiUi {
         become_root: bool,
         text: String,
         reason: String,
-        /// The line the text goes after (the user's tab: its prompt; keys: the program's line).
+        /// The line the text goes after (the user's tab: its prompt; keys: the program's line;
+        /// another shell: its prompt).
         line: Option<String>,
+        /// The assistant's terminal is in a shell that an earlier command started: it may be on
+        /// another server.
+        other_shell: bool,
     },
 }
 
@@ -204,6 +208,38 @@ struct AiTerm {
     note: Option<String>,
     /// The assistant sent a command or keys to it (its shell may no longer be as it opened).
     typed: bool,
+    /// Secret of this terminal, known to the shells Cernux opened in it (see `term::setup_lines`).
+    key: String,
+    /// Its shell may be another one now (keys were sent, or a command ended without a status):
+    /// looked at before the next command.
+    recheck: bool,
+    /// Its shell is not one Cernux opened.
+    other_shell: bool,
+}
+
+impl AiTerm {
+    fn new(term: Arc<Session>, name: &str, elevating: bool) -> Self {
+        AiTerm {
+            term,
+            name: name.into(),
+            markers: false,
+            short_lines: false,
+            elevating,
+            helper_root: None,
+            job: None,
+            uid: None,
+            note: None,
+            typed: false,
+            key: hex::encode(crate::vault::rand_bytes::<8>()),
+            recheck: false,
+            other_shell: false,
+        }
+    }
+
+    /// A command that ended without a status may have left another shell.
+    fn note_blind_end(&mut self) {
+        self.recheck |= self.job.as_mut().is_some_and(|j| j.blind_end());
+    }
 }
 
 /// The assistants' state for one user session.

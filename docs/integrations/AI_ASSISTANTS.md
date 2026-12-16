@@ -152,6 +152,9 @@ Cernux puts you in charge of each step, but it cannot judge commands for you:
   for *Its tab opens as root*. It can also change your account on that server (for example your
   `.bashrc`) so that a password typed later in a shell of that account is caught, by Cernux's
   *Become root* or by you. Where the sudo password matters, prefer *I approve each command*.
+* **From one server it can reach others.** If the account can `ssh` elsewhere, so can the assistant,
+  whatever you chose for that other server in Cernux. When its terminal is in a shell that one of
+  its commands started, the approval bar says so and shows the prompt: check where it is.
 * **Do not let an assistant click Cernux for you.** If it can control your computer (computer
   use) or run commands on it (its own shell tool), it could answer the bars itself, or use its
   other tools beside Cernux. The approvals only protect you if you are the one giving them.

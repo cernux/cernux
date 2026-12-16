@@ -250,6 +250,14 @@ export function sanitizePaste(text: string): string {
   return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "");
 }
 
+/** Lines of a paste that a program without bracketed paste would run one by one (0: nothing to
+ * ask, a single line or a program that takes the paste as a whole). */
+export function pasteLines(text: string, bracketed: boolean): number {
+  if (bracketed) return 0;
+  const n = text.split(/\r\n|\r|\n/).filter((l) => l.trim()).length;
+  return n > 1 ? n : 0;
+}
+
 /** OSC 52 payload limit (base64 characters, ~1 MiB of text). */
 const OSC52_MAX = 1_400_000;
 

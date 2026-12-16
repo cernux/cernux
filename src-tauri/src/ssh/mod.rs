@@ -19,6 +19,7 @@ use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use zeroize::Zeroize;
 
 use crate::error::{AppError, AppResult};
 
@@ -308,6 +309,27 @@ pub struct Snapshot {
     pub last_line: Option<String>,
 }
 
+/// Overwrite a scrollback no longer needed (it may show secrets), with the part of its memory
+/// that older output left.
+fn wipe(q: &mut VecDeque<u8>) {
+    q.clear();
+    q.resize(q.capacity(), 0);
+    let (a, b) = q.as_mut_slices();
+    a.zeroize();
+    b.zeroize();
+    q.clear();
+}
+
+/// Closed: what it showed does not stay in memory.
+impl Drop for Shared {
+    fn drop(&mut self) {
+        wipe(&mut self.scrollback);
+        if let Some(h) = self.hold.as_mut() {
+            h.zeroize();
+        }
+    }
+}
+
 /// The scrollback from byte `from` to its end.
 fn copy_from(q: &VecDeque<u8>, from: usize) -> Vec<u8> {
     let (a, b) = q.as_slices();
@@ -567,9 +589,12 @@ impl Session {
         // Grown by doubling, but never past the limit (it is never shrunk).
         let need = sh.scrollback.len() + kept.len();
         if need > sh.scrollback.capacity() {
-            let target = (sh.scrollback.capacity() * 2).min(SCROLLBACK_BYTES).max(need);
-            let len = sh.scrollback.len();
-            sh.scrollback.reserve_exact(target - len);
+            let mut grown = VecDeque::with_capacity((sh.scrollback.capacity() * 2).min(SCROLLBACK_BYTES).max(need));
+            let (a, b) = sh.scrollback.as_slices();
+            grown.extend(a);
+            grown.extend(b);
+            wipe(&mut sh.scrollback);
+            sh.scrollback = grown;
         }
         sh.scrollback.extend(kept.iter().copied());
         // A view that fell behind gets nothing until it caught up (`ack`).
@@ -722,6 +747,11 @@ impl Session {
     /// The output held back contains `needle` (no copy of it).
     pub fn held_contains(&self, needle: &[u8]) -> bool {
         self.sh().hold.as_deref().is_some_and(|h| memchr::memmem::find(h, needle).is_some())
+    }
+
+    /// `f` on the output held back (None: nothing is held).
+    pub(crate) fn with_held<T>(&self, f: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
+        self.sh().hold.as_deref().and_then(f)
     }
 
     /// A root shell started by "Become root" runs (without cloning the summary).
@@ -1437,11 +1467,9 @@ mod tests {
 
     #[test]
     fn sudo_prompt_pending_and_input_gate() {
-        let mut sh = Shared {
-            hold: Some(b" sudo -p '%p password (SSHC%%t%%): ' -i\r\n[sudo: u password (SSHC%t%): ] Password: ".to_vec()),
-            sudo_input: Some(SudoInput::default()),
-            ..Shared::new(ConnSummary::default())
-        };
+        let mut sh = Shared::new(ConnSummary::default());
+        sh.hold = Some(b" sudo -p '%p password (SSHC%%t%%): ' -i\r\n[sudo: u password (SSHC%t%): ] Password: ".to_vec());
+        sh.sudo_input = Some(SudoInput::default());
         assert!(sh.prompt_pending(b"SSHC%t%"));
         assert!(matches!(sh.filter_input(b"typed"), InputGate::Dropped));
         assert!(!sh.sudo_input.unwrap().aborted);
@@ -1496,6 +1524,23 @@ mod tests {
         // The replay is the last lines, from a line start.
         let (r, redraw) = Session::replay(&mut sh);
         assert!(r.starts_with('x') && r.lines().count() == REPLAY_LINES && !redraw, "{}", r.lines().count());
+    }
+
+    #[test]
+    fn a_scrollback_grows_whole_and_is_wiped() {
+        let mut q: VecDeque<u8> = VecDeque::with_capacity(64);
+        q.extend(b"old secret ".iter());
+        q.drain(..8);
+        q.extend([b'x'; 50]);
+        let memory = q.capacity();
+        wipe(&mut q);
+        assert!(q.is_empty() && q.capacity() == memory, "wiped in place, not copied");
+        let mut sh = test_shared();
+        for _ in 0..1000 {
+            Session::display(&mut sh, &[b'y'; 1000], true);
+        }
+        assert_eq!(sh.scrollback.len(), 1_000_000, "nothing lost when it grows");
+        assert!(sh.scrollback.iter().all(|&b| b == b'y'));
     }
 
     #[test]

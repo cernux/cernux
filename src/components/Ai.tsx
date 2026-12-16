@@ -286,6 +286,9 @@ export function AiBar(props: { ui: AiUi; sessionId: string }) {
         <b>{ui.ai}</b> wants to {where} on <b>{ui.account}</b>
         {ui.root && <span className="tab-root ai-root">as root</span>}:{lines > 1 && <span className="muted"> ({lines} lines)</span>}
       </span>
+      {ui.other_shell && (
+        <span className="small warn-text">In another shell, started by an earlier command: it may be on another server.</span>
+      )}
       <CommandBox text={ui.text} onSeenAll={() => setSeenAll(true)} />
       {unusual > 0 && (
         <span className="small warn-text">

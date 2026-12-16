@@ -27,7 +27,10 @@ function onEscape(e: KeyboardEvent) {
       close = m.close;
     }
   }
-  close?.();
+  if (!close) return;
+  // The rest of this key press goes nowhere: a terminal focused by the closing would send it.
+  e.preventDefault();
+  close();
 }
 
 export function Modal(props: { title: string; onClose?: () => void; children: ReactNode; wide?: boolean }) {

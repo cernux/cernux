@@ -11,7 +11,7 @@ import { AiBar } from "./Ai";
 import { Modal } from "./ui";
 import { getGpuTerminal, getOsc52, getTermFontSize, setOsc52, terminalTheme, termFontFamily } from "../prefs";
 import { serverWidths } from "../termWidth";
-import { clipboardPreview, countChars, decodeOsc52, isTerminalReport, PASTE_END, PASTE_START, sanitizePaste, splitInput } from "../logic";
+import { clipboardPreview, countChars, decodeOsc52, isTerminalReport, PASTE_END, PASTE_START, pasteLines, sanitizePaste, splitInput } from "../logic";
 
 const IS_MAC = navigator.platform.toUpperCase().includes("MAC");
 /** An OSC 52 copy is only considered this long after you clicked or typed in the terminal. */
@@ -96,6 +96,7 @@ function TerminalView(props: Props) {
   searchOpenRef.current = searchOpen;
   const searchRef = useRef<SearchAddon | null>(null);
   const [oscAsk, setOscAsk] = useState<OscAsk | null>(null);
+  const [pasteAsk, setPasteAsk] = useState<{ text: string; lines: number; preview: ReturnType<typeof clipboardPreview> } | null>(null);
   const [sudoUi, setSudoUi] = useState<SudoUi | null>(null);
   const [sudoErr, setSudoErr] = useState<string | null>(null);
   const [aiUi, setAiUi] = useState<AiUi | null>(null);
@@ -227,6 +228,17 @@ function TerminalView(props: Props) {
       return true;
     });
 
+    // Every paste. Several lines for a shell that would run each one at once (no bracketed paste)
+    // are asked about first (true: the question is shown); editors take them as they come.
+    const paste = (txt: string | null | undefined): boolean => {
+      const clean = sanitizePaste(txt ?? "");
+      if (!clean || ended || disposed) return false;
+      const lines = term.buffer.active.type === "alternate" ? 0 : pasteLines(clean, term.modes.bracketedPasteMode);
+      if (lines) setPasteAsk({ text: clean, lines, preview: clipboardPreview(clean) });
+      else term.paste(clean);
+      return lines > 0;
+    };
+
     term.attachCustomKeyEventHandler((e) => {
       // Ctrl +/-/0 scale the app (handled by the window listener): never sent to the server.
       if ((e.ctrlKey || e.metaKey) && !e.altKey && ["+", "=", "-", "0"].includes(e.key)) return false;
@@ -253,9 +265,7 @@ function TerminalView(props: Props) {
       }
       if (e.code === "KeyV") {
         e.preventDefault();
-        readText()
-          .then((txt) => txt && term.paste(sanitizePaste(txt)))
-          .catch(() => {});
+        readText().then(paste).catch(() => {});
         return false;
       }
       return true;
@@ -296,8 +306,7 @@ function TerminalView(props: Props) {
       e.stopPropagation();
       readText()
         .then((txt) => {
-          if (txt) term.paste(sanitizePaste(txt));
-          term.focus();
+          if (!paste(txt)) term.focus();
         })
         .catch(() => {});
     };
@@ -307,8 +316,7 @@ function TerminalView(props: Props) {
     const onPaste = (e: ClipboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      const txt = e.clipboardData?.getData("text/plain");
-      if (txt) term.paste(sanitizePaste(txt));
+      paste(e.clipboardData?.getData("text/plain"));
     };
     hostEl.addEventListener("paste", onPaste, true);
 
@@ -538,9 +546,32 @@ function TerminalView(props: Props) {
     termRef.current?.focus();
   };
 
+  const closePaste = (go: boolean) => {
+    if (go && pasteAsk) termRef.current?.paste(pasteAsk.text);
+    setPasteAsk(null);
+    termRef.current?.focus();
+  };
+
   return (
     <>
       <div className="term-host" ref={host} style={{ display: props.visible ? "block" : "none" }} />
+      {pasteAsk !== null && props.visible && (
+        <Modal title={`Paste ${pasteAsk.lines} lines?`} onClose={() => closePaste(false)}>
+          <p>This shell runs each line as soon as it is pasted.</p>
+          <pre className="osc-preview">
+            {pasteAsk.preview.text}
+            {pasteAsk.preview.truncated && <span className="osc-more">… {pasteAsk.preview.chars - 400} more not shown</span>}
+          </pre>
+          <div className="actions">
+            <button autoFocus onClick={() => closePaste(false)}>
+              Cancel
+            </button>
+            <button className="primary" onClick={() => closePaste(true)}>
+              Paste
+            </button>
+          </div>
+        </Modal>
+      )}
       {oscAsk !== null && props.visible && (
         <div className="osc-ask" role="alertdialog" aria-label="Copy requested by the server">
           <span>

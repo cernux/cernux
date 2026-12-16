@@ -333,10 +333,13 @@ impl Call<'_> {
                         let t = term::open(self.st, s, &self.name).await?;
                         let root = self.host_cfg(s).await.root;
                         hub.with_sess(&s.id, |ss| {
-                            let x = AiTerm { term: t.clone(), name: self.name.clone(), markers: false, short_lines: false, elevating: root, helper_root: None, job: None, uid: None, note: None, typed: false };
-                            ss.terms.insert(self.ai.clone(), x);
+                            ss.terms.insert(self.ai.clone(), AiTerm::new(t.clone(), &self.name, root));
                         });
                         hub.changed();
+                        if root {
+                            // The shell it comes back to when it leaves root.
+                            self.define(s, &t).await;
+                        }
                         drop(one);
                         if root {
                             // Errors are told with the next result (the note).
@@ -371,21 +374,56 @@ impl Call<'_> {
                 return Ok(m);
             }
         }
-        let found = term::define_helper(self.st, t).await;
-        let ok = found.is_some();
+        let ok = self.define(s, t).await;
         hub.with_sess(&s.id, |ss| {
             if let Some(x) = ss.terms.get_mut(&self.ai) {
                 if x.helper_root.is_some() {
                     x.job = None;
                 }
                 x.helper_root = Some(elevated);
-                x.markers = ok;
-                x.short_lines = found == Some(true);
-                x.uid = elevated.then_some(0);
+            }
+        });
+        Ok(ok)
+    }
+
+    /// Define the helper in the shell now in `t`, and note whose shell it is (`hub.open_lock` is
+    /// held). Whether it works there.
+    async fn define(&self, s: &Session, t: &Arc<Session>) -> bool {
+        let hub = &self.st.ai;
+        let Some((key, typed)) = hub.with_sess(&s.id, |ss| ss.terms.get(&self.ai).map(|x| (x.key.clone(), x.typed))) else { return false };
+        // Before anything ran in the terminal, its shell is the one Cernux opened.
+        let found = term::define_helper(self.st, t, &key, !typed).await;
+        let elevated = t.elevated();
+        hub.with_sess(&s.id, |ss| {
+            if let Some(x) = ss.terms.get_mut(&self.ai).filter(|x| x.term.id == t.id) {
+                x.markers = found.is_some();
+                x.short_lines = found.as_ref().is_some_and(|h| h.short_lines);
+                x.uid = found.as_ref().and_then(|h| h.uid).or(elevated.then_some(0));
+                x.other_shell = typed && !found.as_ref().is_some_and(|h| h.own_shell);
+                // One that could not be looked at is looked at again.
+                x.recheck = found.is_none() && typed;
             }
         });
         hub.changed();
-        Ok(ok)
+        found.is_some()
+    }
+
+    /// The terminal's shell may be another one now (`ssh` to a server, `exec bash`...): look at
+    /// it before a command is shown for approval and typed. Whether the helper works in it.
+    async fn recheck(&self, s: &Session, t: &Arc<Session>) -> Result<Option<bool>, String> {
+        let hub = &self.st.ai;
+        let wanted = || hub.with_sess(&s.id, |ss| ss.terms.get(&self.ai).is_some_and(|x| x.recheck));
+        if !wanted() {
+            return Ok(None);
+        }
+        if t.alt_screen() {
+            return Err("A full-screen program is open in your terminal: leave it with send_keys first. Nothing was run.".into());
+        }
+        let _one = hub.open_lock.lock().await;
+        if !wanted() {
+            return Ok(None);
+        }
+        Ok(Some(self.define(s, t).await))
     }
 
     /// A shell where none of the assistant's commands or keys ran, to become root in: in one it
@@ -412,10 +450,11 @@ impl Call<'_> {
         let _ = self.st.sessions.close(&t.id).await;
         let fresh = term::open(self.st, s, &self.name).await?;
         hub.with_sess(&s.id, |ss| {
-            let x = AiTerm { term: fresh.clone(), name: self.name.clone(), markers: false, short_lines: false, elevating: true, helper_root: None, job: None, uid: None, note: None, typed: false };
-            ss.terms.insert(self.ai.clone(), x);
+            ss.terms.insert(self.ai.clone(), AiTerm::new(fresh.clone(), &self.name, true));
         });
         hub.changed();
+        // The shell it comes back to when it leaves root.
+        self.define(s, &fresh).await;
         drop(one);
         if !self.granted_now(&s.id) {
             hub.with_sess(&s.id, |ss| ss.terms.get_mut(&self.ai).map(|x| x.elevating = false));
@@ -452,7 +491,10 @@ impl Call<'_> {
     }
 
     fn approval_ui(&self, s: &Session, place: Place, keys: bool, text: &str, line: Option<String>) -> impl FnOnce(u64, String) -> AiUi {
-        let uid = self.st.ai.with_sess(&s.id, |ss| ss.terms.get(&self.ai).and_then(|x| x.uid));
+        let (uid, other) = self.st.ai.with_sess(&s.id, |ss| ss.terms.get(&self.ai).map_or((None, None), |x| (x.uid, x.other_shell.then(|| x.term.clone()))));
+        let other = other.filter(|_| place == Place::AiTerminal);
+        let other_shell = other.is_some();
+        let line = line.or_else(|| other.and_then(|t| t.last_line()).map(|l| screen::clean_display(&l, 200)));
         let sum = s.summary();
         // A "#" prompt also counts (keys typed into a root shell opened by a running command,
         // e.g. sudo -i, whose user the last end marker does not know yet).
@@ -465,7 +507,7 @@ impl Call<'_> {
         let account = account(s);
         let text = text.to_string();
         let reason = self.reason();
-        move |id, ai| AiUi::Approval { id, ai, place, account, root, keys, become_root: false, text, reason, line }
+        move |id, ai| AiUi::Approval { id, ai, place, account, root, keys, become_root: false, text, reason, line, other_shell }
     }
 
     /// Poll the running job until it ends or `d` passes; then report it. Stops, returning no
@@ -510,6 +552,7 @@ impl Call<'_> {
         }
         let report = hub.with_sess(&s.id, |ss| {
             let Some(x) = ss.terms.get_mut(&self.ai) else { return "No command has been run in your terminal yet.".to_string() };
+            x.note_blind_end();
             let Some(j) = x.job.as_mut() else { return "No command has been run in your terminal yet.".to_string() };
             let out = j.take_output(t);
             let head = match j.done {
@@ -519,19 +562,14 @@ impl Call<'_> {
                     }
                     match d.status {
                         Some(c) => format!("The command finished with exit status {c}."),
-                        // Maybe in another shell now: the helper is defined again with the next command.
                         None if j.shell_changed() => {
-                            x.helper_root = None;
                             if j.out_start.is_some() {
                                 "The command ended without an exit status (interrupted, or it left another shell in your terminal).".to_string()
                             } else {
                                 "Your terminal has another shell now and the command probably did not run in it. Check the output, then call run_command again: Cernux prepares the new shell first.".to_string()
                             }
                         }
-                        None => {
-                            x.helper_root = None;
-                            "The command ended (interrupted; no exit status).".to_string()
-                        }
+                        None => "The command ended (interrupted; no exit status).".to_string(),
                     }
                 }
                 None if t.is_closed() => "Your terminal was closed: the command may not have finished.".to_string(),
@@ -554,21 +592,27 @@ impl Call<'_> {
         let cmd = check_command(self.need("command")?, true)?;
         let want = self.secs("wait_seconds", 30, 45);
         let (s, g) = self.authorized().await?;
-        let (t, markers) = self.terminal(&s).await?;
-        if !markers {
-            return Err("Your terminal's shell does not run Cernux's command helper (it needs bash, zsh, sh or ksh, and nothing such as tmux or screen started at login). Use send_keys to type and read_screen to read instead.".into());
-        }
+        let (t, mut markers) = self.terminal(&s).await?;
         let hub = &self.st.ai;
         let busy = |hub: &super::AiHub| {
             hub.with_sess(&s.id, |ss| {
-                if let Some(j) = ss.terms.get_mut(&self.ai).and_then(|x| x.job.as_mut()) {
-                    j.poll(&t);
+                if let Some(x) = ss.terms.get_mut(&self.ai) {
+                    if let Some(j) = x.job.as_mut() {
+                        j.poll(&t);
+                    }
+                    x.note_blind_end();
                 }
                 ss.job_running(&self.ai)
             })
         };
         if busy(hub) {
             return Err(BUSY.into());
+        }
+        if let Some(m) = self.recheck(&s, &t).await? {
+            markers = m;
+        }
+        if !markers {
+            return Err("Your terminal's shell does not run Cernux's command helper (it needs bash, zsh, sh or ksh, and nothing such as tmux or screen started at login). Use send_keys to type and read_screen to read instead.".into());
         }
         if g.access != AiAccess::Free {
             self.approval(&s, &t, self.approval_ui(&s, Place::AiTerminal, false, &cmd, None)).await?;
@@ -674,6 +718,8 @@ impl Call<'_> {
             Some(x) if x.elevating => Err(ROOT_WAIT),
             Some(x) => {
                 x.typed = true;
+                // They may open or leave a shell.
+                x.recheck |= !only_ctrl_c;
                 Ok(())
             }
             None => Err("Your terminal was closed meanwhile: nothing was sent."),
@@ -760,8 +806,9 @@ impl Call<'_> {
         // Always approved by the user, whatever the host's settings.
         let make = self.approval_ui(&s, Place::AiTerminal, false, cmd, None);
         self.approval(&s, &t, move |id, ai| match make(id, ai) {
-            AiUi::Approval { id, ai, place, account, root, keys, text, reason, line, .. } => {
-                AiUi::Approval { id, ai, place, account, root, keys, become_root: true, text, reason, line }
+            // Always in a shell Cernux opened (`clean_shell`).
+            AiUi::Approval { id, ai, place, account, root, keys, text, reason, .. } => {
+                AiUi::Approval { id, ai, place, account, root, keys, become_root: true, text, reason, line: None, other_shell: false }
             }
             other => other,
         })
