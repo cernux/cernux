@@ -39,6 +39,22 @@ The result of a full review of Cernux 0.3.6.
 * Removing a password manager also clears what still pointed to it.
 * An import can be stopped, and files dropped meanwhile wait for it.
 
+**Fixed: terminal**
+* After a lot of output, or after moving a tab to another window, the mouse and the arrow keys work
+  again in tmux, vim, less and similar programs, which are drawn whole.
+* Leaving vim or less after moving a tab to another window shows what was in the terminal before.
+* Emoji take the room the server counts for them, so editing a command that has them no longer
+  draws the cursor in the wrong place.
+* Text is always readable over coloured backgrounds (mc, the tmux bar, some folders in `ls`), which
+  was hard to read in the light themes.
+* The server is always told the size of a terminal that opens at exactly 80 × 24.
+
+**Changed: AI assistants**
+* An assistant's terminal shows only the commands it runs, without Cernux's own code before them.
+* Those commands now run as if typed by hand: `$?`, `declare`, `set --`, `return` and `exec` behave
+  as usual, very long commands work in every supported shell, and a command is seen to end also
+  when the prompt shows a clock or another shell takes over.
+
 **Fixed: AI assistants**
 * On a server still on "Ask me", an assistant is told the account only once you authorize it (the
   tab's name gave it away).

@@ -410,10 +410,11 @@ export type ConnectResponse =
 
 export type TermEvent =
   /** Scrollback replayed on attach, before any live data: not acknowledged; answers xterm.js
-   * would give to old queries in it are never sent to the server. */
-  | { type: "replay"; data: string; alt?: boolean }
+   * would give to old queries in it are never sent to the server. `redraw`: a full-screen program
+   * is shown and its start is not in it: it is asked to draw everything again. */
+  | { type: "replay"; data: string; redraw?: boolean }
   /** The view fell too far behind heavy output: what it shows is replaced by the end of it. */
-  | { type: "resync"; data: string; alt?: boolean }
+  | { type: "resync"; data: string; redraw?: boolean }
   /** Live output; `n` (bytes) is acknowledged with session_ack once the terminal processed it. */
   | { type: "data"; data: string; n: number }
   | { type: "closed"; reason: string }

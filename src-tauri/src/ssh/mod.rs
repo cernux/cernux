@@ -4,6 +4,7 @@
 
 pub mod connect;
 pub mod legacy_pem;
+mod modes;
 pub mod passphrase;
 pub mod sudo;
 #[cfg(test)]
@@ -44,13 +45,13 @@ pub enum TermEvent {
     /// acknowledge with `session_ack` once the view has processed it (flow control).
     Data { data: String, n: u32 },
     /// Scrollback replayed on attach. The view must not answer terminal queries found in it
-    /// (they were answered when they happened) and does not acknowledge it. `alt`: a full-screen
-    /// program is shown (its start may be before the replayed part): drawn on the alternate
-    /// screen.
-    Replay { data: String, alt: bool },
+    /// (they were answered when they happened) and does not acknowledge it. It begins with the
+    /// terminal modes of that point. `redraw`: a full-screen program is shown and its start is
+    /// before the replayed part: the view asks it to draw everything again.
+    Replay { data: String, redraw: bool },
     /// The view fell too far behind heavy output: it is cleared and shows the end of it
     /// (written like a replay).
-    Resync { data: String, alt: bool },
+    Resync { data: String, redraw: bool },
     Closed { reason: String },
     /// The app was locked: the view must hide the terminal and detach.
     Locked,
@@ -238,6 +239,9 @@ pub(crate) fn keep_tail(mut tail: Vec<u8>, data: &[u8], keep: usize) -> Vec<u8> 
 struct Shared {
     /// While Some, output is retained instead of displayed (sudo flow).
     hold: Option<Vec<u8>>,
+    /// The retained output is the echo of an AI assistant's command: shown as soon as it is
+    /// whole, with the command alone in its place (D43).
+    echo: Option<crate::ai::EchoSwap>,
     last_output: std::time::Instant,
     summary: ConnSummary,
     scrollback: VecDeque<u8>,
@@ -263,9 +267,9 @@ struct Shared {
     sudo_typed: Option<TypedEntry>,
     /// Bytes ever added to the scrollback (positions for AI assistants' reads, D43).
     total: u64,
-    /// A full-screen program (alternate screen: vim, less, top) is shown.
-    alt_screen: bool,
-    alt_tail: Vec<u8>,
+    /// The terminal's modes now, and at the first byte of the scrollback.
+    modes: modes::Modes,
+    first_modes: modes::Modes,
     /// An AI assistant is typing in this terminal: the user's keys are held back (Ctrl+C goes through and
     /// ends it), D43.
     input_hold: bool,
@@ -371,6 +375,7 @@ impl Shared {
     fn new(summary: ConnSummary) -> Self {
         Shared {
             hold: None,
+            echo: None,
             last_output: std::time::Instant::now(),
             summary,
             scrollback: VecDeque::new(),
@@ -385,8 +390,8 @@ impl Shared {
             sudo_ui: None,
             sudo_typed: None,
             total: 0,
-            alt_screen: false,
-            alt_tail: Vec::new(),
+            modes: modes::Modes::default(),
+            first_modes: modes::Modes::default(),
             input_hold: false,
             line_dirty: false,
             elevating: false,
@@ -525,11 +530,18 @@ impl Session {
         }
         if let Some(h) = sh.hold.as_mut() {
             h.extend_from_slice(data);
+            if let Some(shown) = sh.echo.as_ref().and_then(|e| e.apply(h)) {
+                sh.hold = None;
+                sh.echo = None;
+                Self::display(sh, &shown, unlocked);
+                return;
+            }
             if h.len() <= 256 * 1024 {
                 return;
             }
             // Safety valve: never retain unbounded output.
             let all = sh.hold.take().unwrap_or_default();
+            sh.echo = None;
             Self::display(sh, &all, unlocked);
             return;
         }
@@ -539,12 +551,17 @@ impl Session {
     /// Append to scrollback and forward to the attached view.
     fn display(sh: &mut Shared, data: &[u8], unlocked: bool) {
         sh.total += data.len() as u64;
-        crate::ai::screen::track_alt_screen(&mut sh.alt_tail, data, &mut sh.alt_screen);
+        sh.modes.feed(data);
         // Room is made first: the scrollback never grows past its limit.
         let kept = &data[data.len().saturating_sub(SCROLLBACK_BYTES)..];
         let excess = (sh.scrollback.len() + kept.len()).saturating_sub(SCROLLBACK_BYTES);
         if excess > 0 || kept.len() < data.len() {
-            sh.scrollback.drain(..excess.min(sh.scrollback.len()));
+            let gone = excess.min(sh.scrollback.len());
+            let (a, b) = sh.scrollback.as_slices();
+            sh.first_modes.feed(&a[..gone.min(a.len())]);
+            sh.first_modes.feed(&b[..gone.saturating_sub(a.len())]);
+            sh.first_modes.feed(&data[..data.len() - kept.len()]);
+            sh.scrollback.drain(..gone);
             sh.trimmed = true;
         }
         // Grown by doubling, but never past the limit (it is never shrunk).
@@ -575,17 +592,20 @@ impl Session {
 
     /// The end of the scrollback for a view (the last `REPLAY_LINES` lines, from a line start
     /// when the beginning was trimmed), decoded with a fresh decoder that keeps an incomplete
-    /// last character for the next output.
-    fn replay(sh: &mut Shared) -> String {
+    /// last character for the next output. Before it, the terminal modes of that point; and
+    /// whether a full-screen program that started before it is still shown.
+    fn replay(sh: &mut Shared) -> (String, bool) {
         let buf = sh.scrollback.make_contiguous();
         let from = match memchr::memrchr_iter(b'\n', buf).nth(REPLAY_LINES) {
             Some(i) => i + 1,
             None if sh.trimmed => buf.iter().position(|&b| b == b'\n').map(|i| i + 1).unwrap_or(0),
             None => 0,
         };
+        let mut modes = sh.first_modes.clone();
+        modes.feed(&buf[..from]);
         sh.decoder = Utf8Stream::default();
-        let buf = &sh.scrollback.as_slices().0[from..];
-        sh.decoder.push(buf)
+        let text = sh.decoder.push(&buf[from..]);
+        (if text.is_empty() { text } else { modes.restore() + &text }, modes.alt && sh.modes.alt)
     }
 
     /// The view processed `n` bytes of output. A view that fell behind and caught up gets the
@@ -599,9 +619,9 @@ impl Session {
         sh.unacked = sh.unacked.saturating_sub(n as usize);
         if sh.lagging && sh.unacked <= ACK_LOW && sh.attached.is_some() {
             sh.lagging = false;
-            let data = Self::replay(sh);
+            let (data, redraw) = Self::replay(sh);
             if let Some((ch, _)) = &sh.attached {
-                let _ = ch.send(TermEvent::Resync { data, alt: sh.alt_screen });
+                let _ = ch.send(TermEvent::Resync { data, redraw });
             }
         }
     }
@@ -650,7 +670,31 @@ impl Session {
 
     /// Start retaining output (not displayed, not in scrollback).
     pub fn start_hold(&self) {
-        self.sh().hold = Some(Vec::new());
+        let mut sh = self.sh();
+        sh.hold = Some(Vec::new());
+        sh.echo = None;
+    }
+
+    /// Retain the echo of an AI assistant's command until it is whole (see `Shared::echo`).
+    pub(crate) fn hold_echo(&self, e: crate::ai::EchoSwap) {
+        let mut sh = self.sh();
+        sh.hold = Some(Vec::new());
+        sh.echo = Some(e);
+    }
+
+    pub fn echo_held(&self) -> bool {
+        self.sh().echo.is_some()
+    }
+
+    /// Stop waiting for the rest of the echo: what there is is shown as it is.
+    pub fn end_echo(&self, unlocked: bool) {
+        let mut sh = self.sh();
+        if sh.echo.take().is_none() {
+            return;
+        }
+        if let Some(held) = sh.hold.take() {
+            Self::display(&mut sh, &held, unlocked);
+        }
     }
 
     /// Stop retaining output. With `cut`, the exchange from the line where our command was
@@ -725,7 +769,7 @@ impl Session {
 
     /// A full-screen program (alternate screen) is shown.
     pub fn alt_screen(&self) -> bool {
-        self.sh().alt_screen
+        self.sh().modes.alt
     }
 
     /// A "Become root" flow is running (output hidden or keys held back), or was just asked for.
@@ -1105,9 +1149,9 @@ impl SessionManager {
         }
         // The end of the scrollback (a trimmed one starts anywhere, mid-character or escape
         // sequence: from a line start).
-        let text = Session::replay(&mut sh);
-        if !text.is_empty() {
-            let _ = ch.send(TermEvent::Replay { data: text, alt: sh.alt_screen });
+        let (data, redraw) = Session::replay(&mut sh);
+        if !data.is_empty() {
+            let _ = ch.send(TermEvent::Replay { data, redraw });
         }
         sh.unacked = 0;
         sh.lagging = false;
@@ -1428,10 +1472,10 @@ mod tests {
         Session::display(&mut sh, b"abc", true);
         assert_eq!(sh.total, 3);
         Session::display(&mut sh, b"\x1b[?1049hvim", true);
-        assert!(sh.alt_screen);
+        assert!(sh.modes.alt);
         Session::display(&mut sh, b"\x1b[?10", true);
         Session::display(&mut sh, b"49l$ ", true);
-        assert!(!sh.alt_screen, "sequence split across chunks");
+        assert!(!sh.modes.alt, "sequence split across chunks");
         // Past the limit: trimmed before appending, positions still count every byte.
         let line = [b'x'; 99].iter().chain(b"\n").copied().collect::<Vec<u8>>();
         let before = sh.total;
@@ -1450,8 +1494,34 @@ mod tests {
         assert_eq!((bytes.len(), start), (150, total - 150));
         assert_eq!(&bytes[bytes.len() - 100..], &line[..]);
         // The replay is the last lines, from a line start.
-        let r = Session::replay(&mut sh);
-        assert!(r.starts_with('x') && r.lines().count() == REPLAY_LINES, "{}", r.lines().count());
+        let (r, redraw) = Session::replay(&mut sh);
+        assert!(r.starts_with('x') && r.lines().count() == REPLAY_LINES && !redraw, "{}", r.lines().count());
+    }
+
+    #[test]
+    fn a_replay_begins_with_the_modes_of_its_first_line() {
+        let line = [b'x'; 99].iter().chain(b"\n").copied().collect::<Vec<u8>>();
+        // Everything still there: nothing added, and what came before vim stays on the main screen.
+        let mut sh = test_shared();
+        Session::display(&mut sh, b"$ vim\r\n\x1b[?1049h\x1b[?1h~", true);
+        assert_eq!(Session::replay(&mut sh), ("$ vim\r\n\x1b[?1049h\x1b[?1h~".into(), false));
+        // Its start is before the replayed lines, and later before the scrollback.
+        for n in [6_000, 30_000] {
+            for _ in 0..n {
+                Session::display(&mut sh, &line, true);
+            }
+            let (r, redraw) = Session::replay(&mut sh);
+            assert!(r.starts_with("\x1b[?1049h\x1b[?1hx") && redraw, "{:?}", &r[..40]);
+        }
+        // It ended meanwhile: drawn on its screen, then left.
+        Session::display(&mut sh, b"\x1b[?1l\x1b[?1049l$ ", true);
+        let (r, redraw) = Session::replay(&mut sh);
+        assert!(r.starts_with("\x1b[?1049h") && r.ends_with("\x1b[?1049l$ ") && !redraw);
+        // One piece of output larger than the whole scrollback.
+        let mut sh = test_shared();
+        let big = [b"\x1b[?2004h".to_vec(), line.repeat(SCROLLBACK_BYTES / 100 + 10)].concat();
+        Session::display(&mut sh, &big, true);
+        assert!(Session::replay(&mut sh).0.starts_with("\x1b[?2004hx"));
     }
 
     #[test]

@@ -173,6 +173,9 @@ Cernux puts you in charge of each step, but it cannot judge commands for you:
 * An assistant's terminal needs a POSIX shell on the server (bash, zsh, dash, sh, ksh): fish, csh
   and tcsh are not supported. A login profile that starts tmux or screen at once hides the markers
   Cernux needs: the terminal does not open there.
+* An assistant's terminal shows only its commands. The shell's history keeps each one with the
+  assistant's name at the end (`df -h # claude-code`) in bash and zsh; ksh and BusyBox's ash may
+  keep Cernux's own line instead.
 * In a shell without `:` (fish), the history mark in your tab prints an error before the command
   runs.
 * A command's answer waits up to about 45 seconds; longer commands keep running and the assistant

@@ -34,6 +34,7 @@ pub mod endpoint;
 pub mod screen;
 mod server;
 mod term;
+pub(crate) use term::EchoSwap;
 mod tools;
 
 use std::collections::{HashMap, HashSet};
@@ -189,6 +190,8 @@ struct AiTerm {
     name: String,
     /// Its shell runs the helper that marks where each command starts and ends.
     markers: bool,
+    /// That shell reads short lines only: long commands go in pieces.
+    short_lines: bool,
     /// "Become root" runs in it now.
     elevating: bool,
     /// Whether that shell was root when the helper was defined (None: not defined yet). When

@@ -7,43 +7,6 @@
 //! dropped, escape sequences are removed, and a full-screen program's screen (alternate screen:
 //! vim, less, top) is replaced by what was shown before it once it ends.
 
-/// Sequences that enter / leave the alternate screen (`true` = enter).
-const ALT: [(&[u8], bool); 6] = [
-    (b"\x1b[?1049h", true),
-    (b"\x1b[?1049l", false),
-    (b"\x1b[?1047h", true),
-    (b"\x1b[?1047l", false),
-    (b"\x1b[?47h", true),
-    (b"\x1b[?47l", false),
-];
-
-/// The state set by the last alternate-screen sequence in `hay`.
-fn last_alt(hay: &[u8]) -> Option<bool> {
-    memchr::memmem::rfind_iter(hay, b"\x1b[?").find_map(|p| ALT.iter().find(|(seq, _)| hay[p..].starts_with(seq)).map(|(_, s)| *s))
-}
-
-/// Follow the alternate screen in displayed output (sequences may be split across chunks). Runs
-/// on every chunk of every session: the chunk is searched in place, not copied.
-pub fn track_alt_screen(tail: &mut Vec<u8>, data: &[u8], on: &mut bool) {
-    if data.is_empty() {
-        return;
-    }
-    // The last one in the new data; else one split across the end of the previous chunk (one
-    // entirely in that end was the state already).
-    let found = last_alt(data).or_else(|| {
-        if tail.is_empty() {
-            return None;
-        }
-        let mut edge = tail.clone();
-        edge.extend_from_slice(&data[..data.len().min(8)]);
-        last_alt(&edge)
-    });
-    if let Some(state) = found {
-        *on = state;
-    }
-    *tail = crate::ssh::keep_tail(std::mem::take(tail), data, 8);
-}
-
 /// Whether the shell's command line holds text after the user sent `data` (keys), starting
 /// from `dirty`. Conservative: anything that may put text on the line (printable keys, paste,
 /// history recall, completion, yank) makes it dirty; Enter, Ctrl+C and Ctrl+U clear it.
@@ -494,16 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_screen_tracking_and_keep_end() {
-        let mut tail = Vec::new();
-        let mut on = false;
-        track_alt_screen(&mut tail, b"x\x1b[?1049h", &mut on);
-        assert!(on);
-        track_alt_screen(&mut tail, b"\x1b[?1049l\x1b[?47h", &mut on);
-        assert!(on, "the last sequence wins");
-        track_alt_screen(&mut tail, b"\x1b[?4", &mut on);
-        track_alt_screen(&mut tail, b"7l", &mut on);
-        assert!(!on);
+    fn keep_end_and_clean_display() {
         let k = keep_end("line1\nline2\nline3\n", 8);
         assert!(k.ends_with("line3\n") && k.starts_with("[12 earlier bytes left out]"), "{k}");
         assert_eq!(clean_display("a\u{202E}b\u{200B}c\x1b", 10), "abc");

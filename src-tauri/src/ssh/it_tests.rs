@@ -1326,6 +1326,31 @@ async fn ssh_it_ai_tools() {
     let (t, _) = call("run_command", json!({"session": short, "command": "pwd; echo a\\\\b", "reason": "t"})).await.unwrap();
     assert!(t.contains("/tmp\na\\b"), "{t}");
 
+    // Typed at the prompt itself: as if by hand for the shell, the command alone on screen.
+    for (cmd, want) in [
+        ("(exit 7)", "exit status 7"),
+        ("echo \"last=$? args=$# [$1]\"", "last=7 args=0 []"),
+        ("declare -i num=4; set -- aa bb", "exit status 0"),
+        ("echo \"$num $2\"", "4 bb"),
+        ("return 3 2>/dev/null; echo \"wow!! $?\"", "wow!!"),
+        ("echo 'never closed", "exit status"),
+        ("printf 'no newline'", "no newline"),
+    ] {
+        let (t, err) = call("run_command", json!({"session": short, "command": cmd, "reason": "t", "wait_seconds": 10})).await.unwrap();
+        assert!(!err && t.contains(want) && !t.contains("still running"), "{cmd}: {t}");
+    }
+    let long = format!("echo {}END | tail -c 5", "x".repeat(7000));
+    let (t, _) = call("run_command", json!({"session": short, "command": long, "reason": "t", "wait_seconds": 15})).await.unwrap();
+    assert!(t.contains("exit status 0") && t.contains("xEND"), "{t}");
+    // Another shell in its place: the command is over, and the next one works in it.
+    let (t, _) = call("run_command", json!({"session": short, "command": "PS1='other$ ' exec bash --norc", "reason": "t", "wait_seconds": 15})).await.unwrap();
+    assert!(t.contains("another shell") && !t.contains("still running"), "{t}");
+    let (t, _) = call("run_command", json!({"session": short, "command": "history", "reason": "t", "wait_seconds": 10})).await.unwrap();
+    assert!(t.contains("exit status 0") && t.contains("history # claude-code") && !t.contains("__cernux"), "{t}");
+    let shown = String::from_utf8_lossy(&term.tail(200_000)).into_owned();
+    assert!(!shown.contains("__cernux"), "Cernux's own commands are never on screen: {shown}");
+    assert!(shown.contains("echo \"$num $2\"\r\n"), "the assistant's are, alone: {shown}");
+
     // Longer than the call: followed with command_status.
     let (t, _) = call("run_command", json!({"session": short, "command": "sleep 3; echo late", "reason": "t", "wait_seconds": 1})).await.unwrap();
     assert!(t.contains("still running"), "{t}");
@@ -1340,7 +1365,7 @@ async fn ssh_it_ai_tools() {
     let (t, _) = call("interrupt", json!({"session": short})).await.unwrap();
     assert!(t.contains("ended") || t.contains("exit status"), "{t}");
     let (t, _) = call("read_screen", json!({"session": short, "lines": 30})).await.unwrap();
-    assert!(t.contains("late") && t.contains("untrusted") && t.contains("# claude-code"), "{t}");
+    assert!(t.contains("late") && t.contains("untrusted") && t.contains("$ sleep 30\n") && !t.contains("__cernux"), "{t}");
 
     // The user's tab: typed after the approval (always asked), marked in the history.
     let mut typed = call("run_in_user_tab", json!({"session": short, "command": "echo FROM_AI", "reason": "t"}));

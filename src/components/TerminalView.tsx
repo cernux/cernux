@@ -10,6 +10,7 @@ import type { AiUi, PasswordCandidate, SudoUi } from "../types";
 import { AiBar } from "./Ai";
 import { Modal } from "./ui";
 import { getGpuTerminal, getOsc52, getTermFontSize, setOsc52, terminalTheme, termFontFamily } from "../prefs";
+import { serverWidths } from "../termWidth";
 import { clipboardPreview, countChars, decodeOsc52, isTerminalReport, PASTE_END, PASTE_START, sanitizePaste, splitInput } from "../logic";
 
 const IS_MAC = navigator.platform.toUpperCase().includes("MAC");
@@ -21,6 +22,8 @@ const ACK_DELAY_MS = 50;
 const ACK_MAX = 0xffff_ffff;
 /** The server's terminal size is sent once the size has stopped changing for this long. */
 const RESIZE_DELAY_MS = 100;
+/** Between the two sizes that make a full-screen program draw again: both must be seen. */
+const REDRAW_PAUSE_MS = 80;
 /** Selection changes this soon after a mouse button was released were made with the mouse. */
 const MOUSE_SELECT_MS = 500;
 /** Reason given by the backend to the view a session was taken from (it lives on elsewhere). */
@@ -84,7 +87,7 @@ export default memo(TerminalView, same);
 function TerminalView(props: Props) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const fitRef = useRef<(() => void) | null>(null);
   const [pwOpen, setPwOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   // Read by the select-to-copy handler: selections made while the search bar is open are the
@@ -125,6 +128,7 @@ function TerminalView(props: Props) {
       macOptionClickForcesSelection: true,
       // Thin scrollbar (xterm.js sizes it from the overview ruler; it also shows search matches).
       overviewRuler: { width: 8 },
+      minimumContrastRatio: 4.5,
       theme: terminalTheme(),
     });
     const hostEl = host.current!;
@@ -139,14 +143,11 @@ function TerminalView(props: Props) {
     const search = new SearchAddon();
     term.loadAddon(search);
     searchRef.current = search;
+    serverWidths(term);
     const onFont = () => {
       term.options.fontFamily = termFontFamily();
       term.options.fontSize = getTermFontSize();
-      try {
-        fit.fit();
-      } catch {
-        /* not visible */
-      }
+      fitNow();
     };
     window.addEventListener("ui-term-font", onFont);
     term.open(hostEl);
@@ -177,7 +178,6 @@ function TerminalView(props: Props) {
     };
     probe.cernuxFont = () => [`${term.options.fontSize}px`, term.options.fontFamily ?? ""];
     termRef.current = term;
-    fitRef.current = fit;
 
     let noteTimer: number | undefined;
     const showNote = (text: string) => {
@@ -357,35 +357,58 @@ function TerminalView(props: Props) {
     };
     const onData = term.onData(send);
 
-    // ---- size: fitted once per frame; the server is told when the size stops changing.
+    // ---- size: fitted once per frame; the server is told when the size stops changing (also when
+    // the first size is the one a new terminal has, which is no change here).
     let resizeTimer: number | undefined;
     let sentSize = "";
-    const onResize = term.onResize(({ cols, rows }) => {
-      window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => {
-        const size = `${cols}x${rows}`;
-        if (disposed || size === sentSize) return;
-        sentSize = size;
+    // A full-screen program must draw everything again: it does when its size changes.
+    let redraw = false;
+    const sendSize = async () => {
+      if (disposed || ended || (!redraw && `${term.cols}x${term.rows}` === sentSize)) return;
+      try {
+        if (redraw) {
+          redraw = false;
+          sentSize = "";
+          await api.sessionResize(sid, term.cols, term.rows > 2 ? term.rows - 1 : term.rows + 1);
+          await new Promise((r) => window.setTimeout(r, REDRAW_PAUSE_MS));
+          if (disposed) return;
+        }
+        const { cols, rows } = term;
+        sentSize = `${cols}x${rows}`;
+        await api.sessionResize(sid, cols, rows);
+      } catch {
         // Not applied (the server's channel was busy): sent again with the next size change.
-        api.sessionResize(sid, cols, rows).catch(() => {
-          if (sentSize === size) sentSize = "";
-        });
-      }, RESIZE_DELAY_MS);
-    });
+        sentSize = "";
+      }
+    };
+    const sizeSoon = () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => void sendSize(), RESIZE_DELAY_MS);
+    };
+    let fitted = false;
+    function fitNow() {
+      if (disposed || hostEl.offsetParent === null) return;
+      try {
+        fit.fit();
+      } catch {
+        return; // not visible
+      }
+      fitted = true;
+      if (redraw || `${term.cols}x${term.rows}` !== sentSize) sizeSoon();
+    }
+    fitRef.current = fitNow;
+    const onResize = term.onResize(sizeSoon);
     let fitFrame = 0;
     const ro = new ResizeObserver(() => {
       if (fitFrame) return;
       fitFrame = requestAnimationFrame(() => {
         fitFrame = 0;
-        if (disposed || hostEl.offsetParent === null) return;
-        try {
-          fit.fit();
-        } catch {
-          /* not visible */
-        }
+        fitNow();
       });
     });
     ro.observe(hostEl);
+    // Old output is drawn at the size it will be shown.
+    fitNow();
 
     // ---- flow control: acknowledge processed output in batches. Each attach (a new view) starts
     // from zero on both sides.
@@ -414,12 +437,15 @@ function TerminalView(props: Props) {
           case "resync":
           case "replay": {
             // Terminal queries in it are not answered (they were when they happened). A resync
-            // resets in the output stream (after what is already queued, never before it); a
-            // full-screen program shown now is drawn on the alternate screen.
-            const pre = (ev.type === "resync" ? "\x1bc" : "") + (ev.alt ? "\x1b[?1049h" : "");
+            // resets in the output stream (after what is already queued, never before it).
             replaying++;
-            term.write(pre + ev.data, () => {
+            const drawnToFit = fitted;
+            term.write((ev.type === "resync" ? "\x1bc" : "") + ev.data, () => {
               replaying--;
+              // Incomplete, or drawn at another size while this tab was hidden.
+              if (disposed || !(ev.redraw || (!drawnToFit && term.buffer.active.type === "alternate"))) return;
+              redraw = true;
+              if (fitted) sizeSoon();
             });
             break;
           }
@@ -479,7 +505,7 @@ function TerminalView(props: Props) {
       onResize.dispose();
       if (searchRef.current === search) searchRef.current = null;
       if (termRef.current === term) termRef.current = null;
-      if (fitRef.current === fit) fitRef.current = null;
+      if (fitRef.current === fitNow) fitRef.current = null;
       term.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -488,11 +514,7 @@ function TerminalView(props: Props) {
   useEffect(() => {
     if (props.visible) {
       requestAnimationFrame(() => {
-        try {
-          fitRef.current?.fit();
-        } catch {
-          /* ignore */
-        }
+        fitRef.current?.();
         termRef.current?.focus();
       });
     }

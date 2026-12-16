@@ -19,7 +19,7 @@ Declared licenses
 -----------------
 
   235  MIT OR Apache-2.0
-  138  MIT
+  139  MIT
    99  Apache-2.0 OR MIT
    18  Unicode-3.0
    13  MIT/Apache-2.0
@@ -1781,7 +1781,7 @@ zvariant_utils 4.2.0 | MIT | only on Linux
     https://github.com/z-galaxy/zbus/
     LICENSE [T5]
 
-npm packages (17)
+npm packages (18)
 -----------------
 
 @fontsource/cascadia-mono 5.3.0 | OFL-1.1
@@ -1814,6 +1814,9 @@ npm packages (17)
 @xterm/addon-search 0.16.0 | MIT
     https://github.com/xtermjs/xterm.js/tree/master/addons/addon-search
     LICENSE [T328]
+@xterm/addon-unicode11 0.9.0 | MIT
+    https://github.com/xtermjs/xterm.js/tree/master/addons/addon-unicode11
+    LICENSE [T327]
 @xterm/addon-webgl 0.19.0 | MIT
     https://github.com/xtermjs/xterm.js/tree/master/addons/addon-webgl
     LICENSE [T329]

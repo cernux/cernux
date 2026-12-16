@@ -333,7 +333,7 @@ impl Call<'_> {
                         let t = term::open(self.st, s, &self.name).await?;
                         let root = self.host_cfg(s).await.root;
                         hub.with_sess(&s.id, |ss| {
-                            let x = AiTerm { term: t.clone(), name: self.name.clone(), markers: false, elevating: root, helper_root: None, job: None, uid: None, note: None, typed: false };
+                            let x = AiTerm { term: t.clone(), name: self.name.clone(), markers: false, short_lines: false, elevating: root, helper_root: None, job: None, uid: None, note: None, typed: false };
                             ss.terms.insert(self.ai.clone(), x);
                         });
                         hub.changed();
@@ -352,7 +352,8 @@ impl Call<'_> {
     }
 
     /// The helper works in the terminal's current shell: defined again when the terminal became
-    /// root or left root (a new shell: what ran in the old one is over).
+    /// root or left root (a new shell: what ran in the old one is over), or when a command left
+    /// another shell in it (`exec bash`).
     async fn ensure_helper(&self, s: &Session, t: &Arc<Session>) -> Result<bool, String> {
         let hub = &self.st.ai;
         let state = || hub.with_sess(&s.id, |ss| ss.terms.get(&self.ai).map(|x| (x.helper_root, x.markers, x.elevating)));
@@ -370,7 +371,8 @@ impl Call<'_> {
                 return Ok(m);
             }
         }
-        let ok = term::define_helper(self.st, t).await;
+        let found = term::define_helper(self.st, t).await;
+        let ok = found.is_some();
         hub.with_sess(&s.id, |ss| {
             if let Some(x) = ss.terms.get_mut(&self.ai) {
                 if x.helper_root.is_some() {
@@ -378,6 +380,7 @@ impl Call<'_> {
                 }
                 x.helper_root = Some(elevated);
                 x.markers = ok;
+                x.short_lines = found == Some(true);
                 x.uid = elevated.then_some(0);
             }
         });
@@ -409,7 +412,7 @@ impl Call<'_> {
         let _ = self.st.sessions.close(&t.id).await;
         let fresh = term::open(self.st, s, &self.name).await?;
         hub.with_sess(&s.id, |ss| {
-            let x = AiTerm { term: fresh.clone(), name: self.name.clone(), markers: false, elevating: true, helper_root: None, job: None, uid: None, note: None, typed: false };
+            let x = AiTerm { term: fresh.clone(), name: self.name.clone(), markers: false, short_lines: false, elevating: true, helper_root: None, job: None, uid: None, note: None, typed: false };
             ss.terms.insert(self.ai.clone(), x);
         });
         hub.changed();
@@ -516,7 +519,19 @@ impl Call<'_> {
                     }
                     match d.status {
                         Some(c) => format!("The command finished with exit status {c}."),
-                        None => "The command ended (interrupted; no exit status).".to_string(),
+                        // Maybe in another shell now: the helper is defined again with the next command.
+                        None if j.shell_changed() => {
+                            x.helper_root = None;
+                            if j.out_start.is_some() {
+                                "The command ended without an exit status (interrupted, or it left another shell in your terminal).".to_string()
+                            } else {
+                                "Your terminal has another shell now and the command probably did not run in it. Check the output, then call run_command again: Cernux prepares the new shell first.".to_string()
+                            }
+                        }
+                        None => {
+                            x.helper_root = None;
+                            "The command ended (interrupted; no exit status).".to_string()
+                        }
                     }
                 }
                 None if t.is_closed() => "Your terminal was closed: the command may not have finished.".to_string(),
@@ -562,6 +577,8 @@ impl Call<'_> {
             return Err("Cernux was locked or your terminal closed: nothing was sent.".into());
         }
         self.still_allowed(&s, g.access != AiAccess::Free).await?;
+        // The end of the last command comes just before the shell's prompt: typed after it.
+        t.wait_prompt(Duration::from_millis(60), Duration::from_millis(1500)).await;
         // Claimed and sent with no other command in between.
         let mark = history_mark(&self.name);
         let claimed = hub.with_sess(&s.id, |ss| {
@@ -577,16 +594,16 @@ impl Call<'_> {
                 return Err(BUSY);
             }
             let j = Job::new(&t);
-            let line = term::command_line(&j.nonce, &cmd, &mark);
+            let nonce = j.nonce.clone();
             x.job = Some(j);
             x.typed = true;
-            Ok(line)
+            Ok((nonce, x.short_lines))
         });
-        let line = claimed?;
+        let (nonce, short_lines) = claimed?;
         hub.changed();
         // Not sent (error, or the call cancelled meanwhile): no command is running.
         let mut unsent = Unsent { hub, sid: &s.id, ai: &self.ai, armed: true };
-        t.send(&line).await.map_err(|e| format!("Could not send the command: {e}"))?;
+        term::send_command(self.st, &t, &nonce, &cmd, &mark, short_lines).await?;
         unsent.armed = false;
         let report = self.follow(&s, &t, self.left(want)).await?;
         Ok(format!("{}{report}", self.take_note(&s.id)))
@@ -972,7 +989,7 @@ impl Call<'_> {
                     break;
                 }
                 let quiet = s.quiet_for();
-                let back = s.last_line().is_some_and(|l| l == prompt);
+                let back = s.last_line().is_some_and(|l| term::same_prompt(&l, &prompt));
                 if s.total() > pos + cmd.len() as u64 && s.last_line().is_some() && ((back && quiet >= Duration::from_millis(800)) || quiet >= Duration::from_secs(3)) {
                     ended = true;
                     break;
