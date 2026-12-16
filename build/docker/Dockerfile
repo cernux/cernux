@@ -3,7 +3,7 @@
 # Base image pinned by digest; the tag is for readability (Dependabot proposes updates). The rust
 # image is based on buildpack-deps, which already ships curl, wget, git, openssh-client, xz-utils
 # and libssl-dev; the list below only names what the build itself needs.
-FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
