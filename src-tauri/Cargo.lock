@@ -667,7 +667,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "ssh-cipher",
+ "ssh-cipher 0.4.0",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -5107,6 +5107,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssh-cipher"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42f7ada35b05fb4161cf275217828f28a54a3969e6b9abcac53a7d2c3c2a3e19"
+dependencies = [
+ "cipher 0.5.2",
+ "des",
+]
+
+[[package]]
 name = "ssh-encoding"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5142,7 +5152,7 @@ dependencies = [
  "sha1",
  "sha2",
  "signature",
- "ssh-cipher",
+ "ssh-cipher 0.3.0",
  "ssh-encoding",
  "zeroize",
 ]

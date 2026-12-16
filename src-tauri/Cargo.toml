@@ -60,7 +60,7 @@ md-5 = "0.10"
 # keys only. Cargo feature unification enables this in the PKCS#8 path used by russh.
 pkcs5 = { version = "0.8", features = ["3des", "sha1-insecure"] }
 # Read OpenSSH-format keys encrypted with the legacy "3des-cbc" cipher (decryption only).
-ssh-cipher = { version = "0.3", features = ["tdes"] }
+ssh-cipher = { version = "0.4", features = ["tdes"] }
 
 # SSH: pure-Rust client, ring backend (portable cross-compilation, no cmake/nasm).
 # No "flate2": russh prefers no compression and we never change that, so zlib was dead code.
