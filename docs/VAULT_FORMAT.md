@@ -57,7 +57,8 @@ live sources: Zabbix / Proxmox VE address, token id, filter, CA file path, confi
 fingerprint, last sync results), hosts (normalized address, port, optional
 label/hostname/username, credential **references**, "become root" opt-in and method), provider instances (non-secret
 config, including the 1Password account/vault and the Passbolt private key file *path*), provider
-auth material (Bitwarden personal API key; KeePass association id + public identification key),
+auth material (Bitwarden personal API key; KeePass association id + public identification key,
+and the references of the entries seen in that database),
 live source API tokens (`source_secrets`, DECISIONS D38), registered AI assistants (`ai_clients`:
 name, kind, on/off) and their keys (`ai_secrets`, DECISIONS D43), each host's and manual
 connection's settings per assistant (`ai`: access, access to the user's tab, terminal opened as root), manual

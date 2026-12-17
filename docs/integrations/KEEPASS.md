@@ -23,6 +23,9 @@ experimental, simulation only.
    hidden by KeePassXC.
 
 KeePassXC may ask you to allow access to matching entries ("Remember" is handled by KeePassXC).
+With several databases open, a search may bring up one question for each; once you chose an entry
+for a server, connecting asks its database only. If that database has several entries for the
+server, KeePassXC can ask about all of them: tick "Remember" and allow only the one you use.
 To revoke: KeePassXC → Database → Database settings → Browser Integration → remove the key;
 Cernux will then ask to pair again. Cernux never bypasses this.
 
@@ -40,8 +43,11 @@ Install the KeePassNatMsg plugin in KeePass 2.x, unlock the database, then add
   `MAC‖ciphertext`, base64. Response nonce must equal request nonce incremented (LE).
 * `test-associate` with stored `{id, key}` before any `get-logins`.
 * `associate` with our session key and a separate identification public key.
-* `get-logins` with `url = ssh://<ip>` (fallback `https://<ip>`) and `keys` list.
-* Error mapping: 1 → database locked; 8 → pairing required; 6 → denied; 15 → no logins.
+* `get-logins` with `url = ssh://<ip>` (then the other forms above) and the key of **one** paired
+  database (KeePassXC searches the databases whose keys it gets): the one of the chosen entry, or
+  each in turn in a search (DECISIONS D48). KeePassNatMsg: all the keys in one request.
+* Error mapping: 1 → database locked; 8 → pairing required; 6 → denied; 15 → no logins (also
+  a refusal in 2.7.4; newer versions answer it with an empty list).
 * `set-login`: only when the user chooses to save a typed SSH password in KeePassXC (D34); the
   password is wiped from memory after the request.
 * Never used: `lock-database`, `generate-password`.
@@ -64,6 +70,7 @@ Install the KeePassNatMsg plugin in KeePass 2.x, unlock the database, then add
 - [ ] Locked database → "unlock in KeePassXC" state, association kept (A12)
 - [ ] Deny access → no secret, no stale marking (A13)
 - [ ] Revoke key in KeePassXC → re-pair requested
-- [ ] Two databases open, two associations
+- [x] Two databases open, two associations: a chosen entry never asks about the other database;
+  access refused (Linux, real KeePassXC 2.7.4, `scripts/test-keepassxc.sh`)
 - [ ] Entry with bare IP in URL / additional URL
 - [ ] KeePass 2 + KeePassNatMsg on Windows

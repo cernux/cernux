@@ -1,5 +1,5 @@
 // Pure UI logic (unit-tested in logic.test.ts).
-import type { AiConfig, Host, Inventory, Profile, ProfileAuth, ProviderResult } from "./types";
+import type { AiConfig, Host, Inventory, Profile, ProfileAuth, ProviderKind, ProviderResult } from "./types";
 
 /**
  * Entry to try directly (no search) when connecting: the host's remembered choice, or the
@@ -17,6 +17,9 @@ export function rememberedCredential(
     return { provider_id: profile.auth.provider_id, credential_ref: profile.auth.credential_ref };
   return null;
 }
+
+/** Managers whose own window may ask the user when they are searched. */
+export const asksOnScreen = (kind: ProviderKind): boolean => kind === "keepassxc" || kind === "keepass2_natmsg" || kind === "onepassword";
 
 /** Local-only strength estimate (no external lookups). Returns 0..4. */
 export function passwordStrength(pw: string): { score: number; label: string } {

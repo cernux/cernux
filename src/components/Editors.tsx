@@ -3,8 +3,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage } from "../api";
 import { authKeepsPassword, changedAi, parseQuickTarget, portNumber } from "../logic";
 import { AiSettingsEditor } from "./Ai";
-import type { AgentIdentityView, AiConfig, Host, LoginKey, Profile, ProfileAuth, ProviderResult, StateView, SudoConfig, SudoMethod } from "../types";
-import { Field, Modal, StateBadge, SecretInput } from "./ui";
+import type { AgentIdentityView, AiConfig, EntryChoice, Host, LoginKey, Profile, ProfileAuth, StateView, SudoConfig, SudoMethod } from "../types";
+import { EntryChooser } from "./Entries";
+import { Field, Modal, SecretInput } from "./ui";
 
 type ToastFn = (k: "info" | "error" | "ok", t: string) => void;
 
@@ -152,7 +153,11 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
   const [sudo, setSudo] = useState<SudoConfig>(h.sudo);
   const [loginKey, setLoginKey] = useState<LoginKey | null>(h.login_key ?? null);
   const [ai, setAi] = useState<Record<string, AiConfig>>(h.ai ?? {});
-  const providerName = (id: string) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)";
+  // (`entry_title`: the name of the entry the host logs in with, as far as it is known.)
+  const [entry, setEntry] = useState<EntryChoice | null>(h.preferred_reference ? { ...h.preferred_reference, title: h.entry_title } : null);
+  const sameEntry = entry?.provider_id === was.preferred_reference?.provider_id && entry?.credential_ref === was.preferred_reference?.credential_ref;
+
+  const shownAs = entry?.title ?? h.entry_title;
 
   const save = async () => {
     const portNo = portNumber(port);
@@ -166,6 +171,7 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
         username: username || null,
         sudo: ifChanged(was.sudo, sudo),
         login_key: ifChanged(was.login_key ?? null, loginKey),
+        entry: sameEntry ? undefined : entry,
         ai: changedAi(was.ai ?? {}, ai),
       });
       props.onClose();
@@ -193,23 +199,19 @@ export function HostEditor(props: { host: Host; state: StateView; onClose: () =>
           <input value={label} onChange={(e) => setLabel(e.target.value)} />
         </Field>
       </div>
+      {shownAs && !label.trim() && !hostname.trim() && <p className="small muted">Shown as “{shownAs}”, the name of its entry.</p>}
+      <h3>Entry to log in with</h3>
+      <EntryChooser
+        target={{ type: "host", host_id: h.id }}
+        value={entry}
+        onChange={setEntry}
+        state={props.state}
+        toast={props.toast}
+        none="None: search when connecting"
+      />
       <SudoEditor value={sudo} onChange={setSudo} providerName={(id) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)"} />
       <LoginKeyField value={loginKey} onChange={setLoginKey} state={props.state} toast={props.toast} />
       <AiSettingsEditor clients={props.state.ai_clients} value={ai} onChange={setAi} />
-      {h.entry_title && (
-        <p className="small muted">
-          Shown as “{h.entry_title}”, from the last-used entry; a label overrides it.
-        </p>
-      )}
-      <h3>Where credentials were found</h3>
-      {h.associations.length === 0 && <p className="muted small">Never searched. Only references are stored, never passwords.</p>}
-      <ul className="small">
-        {h.associations.map((a) => (
-          <li key={a.provider_instance_id + a.credential_ref}>
-            {providerName(a.provider_instance_id)} — <span className="mono">{a.credential_ref.slice(0, 18)}</span> — {a.status.replace("_", " ")}
-          </li>
-        ))}
-      </ul>
       <div className="actions">
         <button className="primary" disabled={busy} onClick={save}>
           Save
@@ -247,7 +249,8 @@ export function ProfileEditor(props: {
   const [loginKey, setLoginKey] = useState<LoginKey | null>(p?.login_key ?? null);
   const [ai, setAi] = useState<Record<string, AiConfig>>(p?.ai ?? {});
   const [identities, setIdentities] = useState<AgentIdentityView[] | null>(null);
-  const [found, setFound] = useState<ProviderResult[] | null>(null);
+  // Name of the chosen entry, once one is chosen here (only its reference is kept).
+  const [entryTitle, setEntryTitle] = useState<string | null>(null);
   // Password saved in Cernux (D34): typed here, sent once after saving the connection.
   const [newPw, setNewPw] = useState("");
   const [hasPw, setHasPw] = useState(!!p?.has_saved_password);
@@ -315,15 +318,6 @@ export function ProfileEditor(props: {
   const loadAgent = async () => {
     try {
       setIdentities(await api.agentIdentities());
-    } catch (e) {
-      props.toast("error", errorMessage(e));
-    }
-  };
-
-  const searchProviders = async () => {
-    try {
-      const r = await api.credentialsSearch({ type: "address", address: address.trim(), context_id: context }, "all_allowed", []);
-      setFound(r.results);
     } catch (e) {
       props.toast("error", errorMessage(e));
     }
@@ -508,35 +502,17 @@ export function ProfileEditor(props: {
         </div>
       )}
       {auth.type === "provider_ref" && (
-        <div>
-          <button disabled={!address} onClick={searchProviders}>
-            Search password managers for {address || "the host"}
-          </button>
-          {auth.credential_ref && (
-            <p className="small">
-              Selected: {st.providers.find((x) => x.id === auth.provider_id)?.name} / <span className="mono">{auth.credential_ref}</span>
-            </p>
-          )}
-          {found?.map((r) => (
-            <div key={r.provider_id} className="provider-block">
-              <b>{r.provider_name}</b> <StateBadge state={r.state} /> <span className="muted small">{r.message}</span>
-              {r.candidates.map((c) => (
-                <label key={c.credential_ref} className="candidate">
-                  <input
-                    type="radio"
-                    name="pc"
-                    checked={auth.provider_id === r.provider_id && auth.credential_ref === c.credential_ref}
-                    onChange={() => setAuth({ type: "provider_ref", provider_id: r.provider_id, credential_ref: c.credential_ref })}
-                  />
-                  {c.title} — {c.username ?? "no username"}
-                </label>
-              ))}
-            </div>
-          ))}
-          {found && found.some((r) => r.state !== "READY") && (
-            <p className="muted small">Unlock or pair them in Settings › Password managers, then search again.</p>
-          )}
-        </div>
+        <EntryChooser
+          target={{ type: "address", address: address.trim(), context_id: context }}
+          value={auth.credential_ref ? { provider_id: auth.provider_id, credential_ref: auth.credential_ref, title: entryTitle } : null}
+          onChange={(e) => {
+            if (!e) return;
+            setAuth({ type: "provider_ref", provider_id: e.provider_id, credential_ref: e.credential_ref });
+            setEntryTitle(e.title);
+          }}
+          state={st}
+          toast={props.toast}
+        />
       )}
       {(auth.type === "search" || auth.type === "provider_ref" || auth.type === "ask_password") && (
         <LoginKeyField value={loginKey} onChange={setLoginKey} state={st} toast={props.toast} />

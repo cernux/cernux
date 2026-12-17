@@ -205,6 +205,33 @@ mod tests {
     }
 
     #[test]
+    fn the_entry_chosen_in_the_editor_is_the_one_connections_use() {
+        let mut s: crate::model::State = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "contexts": [{"id": "c", "name": "C", "allowed_providers": ["bw"]}],
+            "providers": [{"id": "bw", "kind": "bitwarden", "name": "BW", "enabled": true}, {"id": "kp", "kind": "keepassxc", "name": "KP", "enabled": true}],
+            "hosts": [{"id": "h1", "context_id": "c", "address": "10.0.0.1", "port": 22, "inventory_ids": [], "entry_title": "old",
+                       "associations": [{"provider_instance_id": "bw", "credential_ref": "a", "status": "confirmed", "last_verified_at": 5}]}]
+        }))
+        .unwrap();
+        let patch = |v: serde_json::Value| serde_json::from_value::<super::hosts::HostPatch>(v).unwrap().entry;
+        let base = |entry: serde_json::Value| serde_json::json!({"port": 22, "hostname": null, "label": null, "username": null, "entry": entry});
+        assert!(patch(serde_json::json!({"port": 22, "hostname": null, "label": null, "username": null})).is_none(), "absent = keep");
+        // Another entry than the one used before: its name goes with it.
+        super::hosts::set_host_entry(&mut s, "h1", patch(base(serde_json::json!({"provider_id": "bw", "credential_ref": "b", "title": " web\u{7} root "}))).unwrap()).unwrap();
+        let h = &s.hosts[0];
+        assert_eq!(h.preferred_reference, Some(CredentialRef { provider_id: "bw".into(), credential_ref: "b".into() }));
+        assert_eq!(h.entry_title.as_deref(), Some("web root"));
+        assert_eq!(h.associations.iter().map(|a| (a.credential_ref.as_str(), a.status)).collect::<Vec<_>>(), [("a", AssociationStatus::Confirmed), ("b", AssociationStatus::Found)]);
+        // A manager the context does not allow: refused, nothing changes.
+        assert!(super::hosts::set_host_entry(&mut s, "h1", patch(base(serde_json::json!({"provider_id": "kp", "credential_ref": "x"}))).unwrap()).is_err());
+        assert_eq!(s.hosts[0].preferred_reference.as_ref().unwrap().credential_ref, "b");
+        // None: the next connection searches again; what was found stays known.
+        super::hosts::set_host_entry(&mut s, "h1", patch(base(serde_json::Value::Null)).unwrap()).unwrap();
+        assert!(s.hosts[0].preferred_reference.is_none() && s.hosts[0].associations.len() == 2);
+    }
+
+    #[test]
     fn an_editor_changes_only_the_assistants_it_touched() {
         let s: crate::model::State = serde_json::from_value(serde_json::json!({
             "schema_version": 1,

@@ -58,7 +58,7 @@ pub struct BitwardenProvider {
     /// that obtained this provider before the lock.
     closed: std::sync::atomic::AtomicBool,
     id: String,
-    rejected: RejectedMasters,
+    learned: SharedLearned,
 }
 
 #[derive(Debug)]
@@ -349,7 +349,7 @@ impl BitwardenProvider {
             runtime_dir,
             inner: Mutex::new(Inner { session: None, last_sync: None, stored_master: None }),
             id: inst.id.clone(),
-            rejected: RejectedMasters::default(),
+            learned: SharedLearned::default(),
             remember_master: inst.remember_master_password,
             closed: std::sync::atomic::AtomicBool::new(false),
         }
@@ -375,8 +375,8 @@ impl BitwardenProvider {
     }
 
     /// Where a rejected remembered master password is reported.
-    pub fn report_rejected_to(&mut self, r: RejectedMasters) {
-        self.rejected = r;
+    pub fn report_to(&mut self, l: SharedLearned) {
+        self.learned = l;
     }
 
     pub fn set_stored_master(&self, m: Option<Sensitive>) {
@@ -428,9 +428,9 @@ impl BitwardenProvider {
             Ok(()) => Ok(inner.session.clone().unwrap_or_default()),
             Err(BwErr::BadPassword) => {
                 // Probably changed in Vaultwarden: forgotten here now, in Cernux's vault soon
-                // (`AppState::forget_rejected_masters`), and the user is asked.
+                // (`AppState::save_learned`), and the user is asked.
                 inner.stored_master = None;
-                self.rejected.lock().unwrap_or_else(|e| e.into_inner()).insert(self.id.clone(), master);
+                self.learned.lock().unwrap_or_else(|e| e.into_inner()).rejected_masters.insert(self.id.clone(), master);
                 Err((
                     ProviderState::Locked,
                     "The remembered master password was rejected: enter it again.".into(),
@@ -1035,7 +1035,7 @@ esac
         let s = p.search(&q).await;
         assert_eq!(s.state, ProviderState::Locked);
         assert!(s.message.unwrap_or_default().contains("rejected"));
-        assert_eq!(p.rejected.lock().unwrap().get("bw1").map(|m| m.expose().to_string()).as_deref(), Some("old-password"));
+        assert_eq!(p.learned.lock().unwrap().rejected_masters.get("bw1").map(|m| m.expose().to_string()).as_deref(), Some("old-password"));
         let s = p.search(&q).await;
         assert_eq!(s.action, Some(ProviderAction::EnterMasterPassword));
     }

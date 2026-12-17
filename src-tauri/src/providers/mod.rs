@@ -158,16 +158,30 @@ pub trait CredentialProvider: Send + Sync {
     }
 }
 
-/// Remembered Bitwarden master passwords that the CLI rejected (password manager id -> the
-/// password), until they are deleted from the vault.
-pub type RejectedMasters = Arc<std::sync::Mutex<std::collections::HashMap<String, Sensitive>>>;
+/// What the password managers found out that belongs in the vault, until it is written there.
+#[derive(Default)]
+pub struct Learned {
+    /// Remembered Bitwarden master passwords that the CLI rejected (password manager id -> the
+    /// password): to delete.
+    pub rejected_masters: std::collections::HashMap<String, Sensitive>,
+    /// KeePassXC: the database of each entry (password manager id, entry -> the pairing's key).
+    pub entry_databases: std::collections::HashMap<(String, String), Sensitive>,
+}
+
+impl Learned {
+    pub fn is_empty(&self) -> bool {
+        self.rejected_masters.is_empty() && self.entry_databases.is_empty()
+    }
+}
+
+pub type SharedLearned = Arc<std::sync::Mutex<Learned>>;
 
 /// Build a provider runtime from configuration + decrypted auth material.
 pub fn build(
     inst: &ProviderInstance,
     secret: Option<&ProviderSecret>,
     runtime_dir: &std::path::Path,
-    rejected: &RejectedMasters,
+    learned: &SharedLearned,
 ) -> Arc<dyn CredentialProvider> {
     match inst.kind {
         ProviderKind::Keepassxc | ProviderKind::Keepass2Natmsg => {
@@ -175,7 +189,9 @@ pub fn build(
                 Some(ProviderSecret::Keepass { associations }) => associations.clone(),
                 _ => vec![],
             };
-            Arc::new(keepass::KeePassProvider::new(inst, assocs))
+            let mut p = keepass::KeePassProvider::new(inst, assocs);
+            p.report_to(learned.clone());
+            Arc::new(p)
         }
         ProviderKind::Bitwarden => {
             let (id, sec, master) = match secret {
@@ -187,7 +203,7 @@ pub fn build(
                 _ => (None, None, None),
             };
             let mut p = bitwarden::BitwardenProvider::new(inst, id, sec, runtime_dir.join(format!("bw-{}", inst.id)));
-            p.report_rejected_to(rejected.clone());
+            p.report_to(learned.clone());
             p.set_stored_master(master);
             Arc::new(p)
         }

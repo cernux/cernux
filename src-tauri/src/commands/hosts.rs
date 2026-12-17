@@ -15,10 +15,56 @@ pub struct HostPatch {
     /// Absent = keep; null = forget; value = set.
     #[serde(default, deserialize_with = "double_option")]
     pub(super) login_key: Option<Option<LoginKey>>,
+    /// Password-manager entry used when connecting. Absent = keep; null = none (searched when
+    /// connecting); value = this one.
+    #[serde(default, deserialize_with = "double_option")]
+    pub(super) entry: Option<Option<EntryChoice>>,
     /// AI assistants' settings for this host (D43), the changed ones: the others keep theirs (the
     /// user may answer an assistant's bar while the editor is open).
     #[serde(default)]
     pub(super) ai: Option<BTreeMap<String, AiConfig>>,
+}
+
+/// An entry chosen from a search: the reference and its name, never the secret.
+#[derive(Deserialize)]
+pub struct EntryChoice {
+    pub(super) provider_id: String,
+    pub(super) credential_ref: String,
+    #[serde(default)]
+    pub(super) title: Option<String>,
+}
+
+/// Display name of an entry: no control characters, bounded length.
+fn clean_entry_title(title: Option<String>) -> Option<String> {
+    title.map(|t| t.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// The entry the next connections to a host use, without a search (`None`: they search).
+pub(super) fn set_host_entry(s: &mut crate::model::State, host_id: &str, entry: Option<EntryChoice>) -> AppResult<()> {
+    let Some(e) = entry else {
+        s.host_mut(host_id)?.preferred_reference = None;
+        return Ok(());
+    };
+    let allowed = s.allowed_providers(Some(&s.host(host_id)?.context_id));
+    if !allowed.contains(&e.provider_id) || e.credential_ref.is_empty() {
+        return Err(AppError::invalid("This password manager is not allowed for this context."));
+    }
+    let h = s.host_mut(host_id)?;
+    if !h.associations.iter().any(|a| a.provider_instance_id == e.provider_id && a.credential_ref == e.credential_ref) {
+        h.associations.push(Association {
+            provider_instance_id: e.provider_id.clone(),
+            credential_ref: e.credential_ref.clone(),
+            status: AssociationStatus::Found,
+            last_verified_at: Some(now_secs()),
+        });
+    }
+    // The host is shown with the name of its entry (the old one's would stay: a connection with a
+    // chosen entry confirms the name it already has).
+    if let Some(t) = clean_entry_title(e.title) {
+        h.entry_title = Some(t);
+    }
+    h.preferred_reference = Some(CredentialRef { provider_id: e.provider_id, credential_ref: e.credential_ref });
+    Ok(())
 }
 
 /// `stored` with the changes of an editor.
@@ -85,6 +131,9 @@ pub async fn host_update(w: WebviewWindow, st: S<'_>, host_id: String, patch: Ho
             return Err(AppError::invalid("This host/port already exists in this context."));
         }
         let ai = patch.ai.map(|m| merged_ai(s, &h.ai, m));
+        if let Some(e) = patch.entry {
+            set_host_entry(s, &host_id, e)?;
+        }
         let h = s.host_mut(&host_id)?;
         h.port = patch.port;
         h.hostname = hostname;
@@ -256,10 +305,7 @@ pub async fn association_confirm(
     remember: Option<bool>,
 ) -> AppResult<()> {
     main_only(&w)?;
-    // Display name only: no control characters, bounded length.
-    let title = title
-        .map(|t| t.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_string())
-        .filter(|t| !t.is_empty());
+    let title = clean_entry_title(title);
     let remember = remember.unwrap_or(true);
     // Every connection with a remembered entry confirms it again: the vault is written only
     // when something changes (or the confirmation is a day old).

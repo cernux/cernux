@@ -321,6 +321,21 @@ export interface ProviderResult {
   candidates: CandidateView[];
 }
 
+/** The entry a host logs in with: its reference and name, never the secret. */
+export interface EntryChoice {
+  provider_id: string;
+  credential_ref: string;
+  title: string | null;
+}
+
+/** A password manager that needs something first (its master password, an approval, opening it). */
+export interface WaitingManager {
+  id: string;
+  name: string;
+  action: ProviderAction | null;
+  message: string | null;
+}
+
 export interface SearchResult {
   scope_used: "associated" | "all_allowed";
   complete: boolean;
@@ -396,6 +411,8 @@ export type ConnectEvent =
   | { type: "save_offer"; token: string; title: string; providers: { id: string; name: string }[] }
   | { type: "connected"; session_id: string; title: string; summary: ConnSummary }
   | { type: "sftp_ready"; sftp_id: string; title: string }
+  /** Sent before "failed": the manager of the chosen entry gives it after `action`, done here. */
+  | { type: "manager_not_ready"; provider_id: string; state: ProviderState; message: string; action: ProviderAction }
   | { type: "failed"; message: string; credential_status: string | null }
   | { type: "sudo"; status: SudoStatus; message: string }
   | { type: "passphrase_from_vault"; provider_id: string; credential_ref: string }

@@ -30,6 +30,10 @@ const MAX_MESSAGE: usize = 1024 * 1024; // KeePassXC SOCKET_BUFFER_SIZE
 const T_NORMAL: Duration = Duration::from_secs(20);
 const T_INTERACTIVE: Duration = Duration::from_secs(120);
 
+/// An answer without entries that took this long: the user was asked and said no (KeePassXC itself
+/// answers in a few milliseconds).
+const ASKED: Duration = Duration::from_millis(700);
+
 // errorCode values from keepassxc-browser / KeePassXC BrowserAction.
 const E_DATABASE_NOT_OPENED: i64 = 1;
 const E_CLIENT_PUBLIC_KEY_NOT_RECEIVED: i64 = 3;
@@ -72,6 +76,8 @@ struct Inner {
 }
 
 pub struct KeePassProvider {
+    id: String,
+    learned: SharedLearned,
     flavor: ProviderKind,
     endpoint: Option<String>,
     inner: Mutex<Inner>,
@@ -400,11 +406,18 @@ impl Conn {
 impl KeePassProvider {
     pub fn new(inst: &ProviderInstance, associations: Vec<KeePassAssociation>) -> Self {
         KeePassProvider {
+            id: inst.id.clone(),
+            learned: SharedLearned::default(),
             flavor: inst.kind,
             endpoint: inst.endpoint.clone(),
             inner: Mutex::new(Inner { conn: None, associations }),
             closed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Where the database of each entry is reported.
+    pub fn report_to(&mut self, l: SharedLearned) {
+        self.learned = l;
     }
 
     fn app_name(&self) -> &'static str {
@@ -479,12 +492,28 @@ impl KeePassProvider {
         Err(last)
     }
 
-    /// Run `f` with one reconnect on transport/session errors.
-    async fn get_logins(&self, query: &HostQuery) -> Result<Vec<Value>, KpError> {
-        let mut inner = self.inner.lock().await;
+    /// The pairings to send, one request for each item. KeePassXC searches the databases whose
+    /// keys it gets, and asks the user about every entry there that matches and is not allowed
+    /// yet: one database at a time, the one with `entry` alone when it is known, so that having
+    /// chosen an entry never brings up a question about the same server in another database.
+    /// Otherwise the most used first. (KeePassNatMsg does not look at the keys: one request.)
+    fn databases(&self, inner: &Inner, entry: Option<&str>) -> Vec<Vec<KeePassAssociation>> {
+        if self.flavor == ProviderKind::Keepass2Natmsg || inner.associations.is_empty() {
+            return vec![inner.associations.clone()];
+        }
+        if let Some(a) = entry.and_then(|e| inner.associations.iter().find(|a| a.entries.contains(e))) {
+            return vec![vec![a.clone()]];
+        }
+        let mut all: Vec<_> = inner.associations.clone();
+        all.sort_by_key(|a| std::cmp::Reverse(a.entries.len()));
+        all.into_iter().map(|a| vec![a]).collect()
+    }
+
+    /// The entries for a host in the databases of `keys`, with one reconnect on transport or
+    /// session errors.
+    async fn get_logins(&self, inner: &mut Inner, query: &HostQuery, keys: &[KeePassAssociation]) -> Result<Vec<Value>, KpError> {
         for attempt in 0..2 {
-            let res = self.get_logins_once(&mut inner, query).await;
-            match res {
+            match self.get_logins_once(inner, query, keys).await {
                 Err(KpError::Offline)
                 | Err(KpError::Protocol(_))
                 | Err(KpError::Code(E_CLIENT_PUBLIC_KEY_NOT_RECEIVED | E_CANNOT_DECRYPT_MESSAGE | E_ENCRYPTION_KEY_UNRECOGNIZED, _))
@@ -498,27 +527,46 @@ impl KeePassProvider {
                     inner.conn = None;
                     return Err(KpError::Timeout);
                 }
+                Ok(entries) => {
+                    if let [db] = keys {
+                        self.learn(inner, &entries, &db.id_key);
+                    }
+                    return Ok(entries);
+                }
                 other => return other,
             }
         }
         Err(KpError::Offline)
     }
 
-    async fn get_logins_once(&self, inner: &mut Inner, query: &HostQuery) -> Result<Vec<Value>, KpError> {
+    /// Remember the database of these entries, here and (soon) in the vault.
+    fn learn(&self, inner: &mut Inner, entries: &[Value], id_key: &str) {
+        for uuid in entries.iter().filter_map(|e| entry_str(e, "uuid")) {
+            if KeePassAssociation::place_entry(&mut inner.associations, &uuid, id_key) {
+                let mut l = self.learned.lock().unwrap_or_else(|e| e.into_inner());
+                l.entry_databases.insert((self.id.clone(), uuid), crate::secret::Sensitive::new(id_key.to_string()));
+            }
+        }
+    }
+
+    async fn get_logins_once(&self, inner: &mut Inner, query: &HostQuery, keys: &[KeePassAssociation]) -> Result<Vec<Value>, KpError> {
         self.ensure_associated(inner, true).await?;
-        let keys: Vec<Value> = inner.associations.iter().map(|a| json!({"id": a.id, "key": a.id_key})).collect();
+        let keys: Vec<Value> = keys.iter().map(|a| json!({"id": a.id, "key": a.id_key})).collect();
         let conn = inner.conn.as_mut().ok_or(KpError::Offline)?;
         // KeePassXC matches by URL host; a port in the entry URL must equal the requested
         // one, and with "match URL scheme" enabled the scheme must match too. Try the forms
-        // people actually store, stopping at the first that returns entries (each request
-        // may show KeePassXC's access dialog only when something matches).
+        // people actually store, stopping at the first that returns entries, or at a refusal
+        // (the next form would ask the same again).
         for url in url_variants(&query.address, query.port) {
             let mut p = Map::new();
             p.insert("url".into(), json!(url));
             p.insert("keys".into(), Value::Array(keys.clone()));
+            let start = std::time::Instant::now();
             match tokio::time::timeout(T_INTERACTIVE, conn.request("get-logins", p, true)).await {
                 Err(_) => return Err(KpError::Timeout),
-                Ok(Err(KpError::Code(E_NO_LOGINS_FOUND, _))) => continue,
+                // (KeePassXC 2.7.4 gives a refusal the same error as no match.)
+                Ok(Err(KpError::Code(E_NO_LOGINS_FOUND, _))) if start.elapsed() < ASKED => continue,
+                Ok(Err(KpError::Code(E_NO_LOGINS_FOUND, _))) => return Ok(vec![]),
                 Ok(Err(e)) => return Err(e),
                 Ok(Ok(mut v)) => {
                     let entries = match v.get_mut("entries").map(Value::take) {
@@ -526,13 +574,28 @@ impl KeePassProvider {
                         _ => vec![],
                     };
                     scrub_json(&mut v);
-                    if !entries.is_empty() {
+                    // (Newer ones answer a refusal with an empty list; without a match, an error.)
+                    if !entries.is_empty() || self.flavor == ProviderKind::Keepassxc {
                         return Ok(entries);
                     }
                 }
             }
         }
         Ok(vec![])
+    }
+
+    /// The first entry for a host that satisfies `is_it`, looking in the database of `entry`
+    /// when it is known.
+    async fn find_entry(&self, inner: &mut Inner, query: &HostQuery, entry: Option<&str>, is_it: impl Fn(&Value) -> bool) -> Result<Option<Value>, KpError> {
+        for keys in self.databases(inner, entry) {
+            let mut entries = self.get_logins(inner, query, &keys).await?;
+            let found = entries.iter().position(&is_it).map(|i| entries.swap_remove(i));
+            entries.iter_mut().for_each(scrub_json);
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
     }
 
     fn map_error(&self, e: KpError) -> (ProviderState, String, Option<ProviderAction>) {
@@ -625,11 +688,15 @@ impl CredentialProvider for KeePassProvider {
             let id = entry_str(&r, "id").ok_or(KpError::Protocol("missing association id"))?;
             let hash = entry_str(&r, "hash").unwrap_or_default();
             conn.associated = true;
-            Ok(KeePassAssociation { id, id_key, db_hash: hash })
+            Ok(KeePassAssociation { id, id_key, db_hash: hash, entries: Default::default() })
         }
         .await;
         match res {
-            Ok(a) => {
+            Ok(mut a) => {
+                // Paired again: what is known of that database stays.
+                for x in inner.associations.iter_mut().filter(|x| x.db_hash == a.db_hash && !a.db_hash.is_empty()) {
+                    a.entries.append(&mut x.entries);
+                }
                 inner.associations.retain(|x| x.db_hash != a.db_hash || a.db_hash.is_empty());
                 inner.associations.push(a);
                 AuthOutcome {
@@ -674,20 +741,31 @@ impl CredentialProvider for KeePassProvider {
             }
         }
         // The protocol does not return the new entry: find it (same user name and password).
-        let mut entries = self
-            .get_logins_once(&mut inner, &HostQuery { address: login.address.to_string(), port: login.port })
+        let is_it = |e: &Value| entry_str(e, "login").as_deref() == Some(login.username) && e.get("password").and_then(Value::as_str) == Some(login.password);
+        let mut entry = self
+            .find_entry(&mut inner, &HostQuery { address: login.address.to_string(), port: login.port }, None, is_it)
             .await
             .map_err(|e| self.map_error(e).1)?;
-        let found = entries
-            .iter()
-            .find(|e| entry_str(e, "login").as_deref() == Some(login.username) && e.get("password").and_then(Value::as_str) == Some(login.password))
-            .and_then(|e| entry_str(e, "uuid"));
-        entries.iter_mut().for_each(scrub_json);
+        let found = entry.as_ref().and_then(|e| entry_str(e, "uuid"));
+        entry.iter_mut().for_each(scrub_json);
         found.ok_or_else(|| format!("The entry was saved in {} but could not be found again; search for it when connecting.", self.app_name()))
     }
 
     async fn search(&self, query: &HostQuery) -> SearchOutcome {
-        match self.get_logins(query).await {
+        let mut inner = self.inner.lock().await;
+        let mut all: Result<Vec<Value>, KpError> = Ok(vec![]);
+        for keys in self.databases(&inner, None) {
+            match (self.get_logins(&mut inner, query, &keys).await, &mut all) {
+                (Ok(more), Ok(list)) => list.extend(more),
+                (Err(e), Ok(list)) => {
+                    list.iter_mut().for_each(scrub_json);
+                    all = Err(e);
+                    break;
+                }
+                (_, Err(_)) => break,
+            }
+        }
+        match all {
             Ok(mut entries) => {
                 let cands: Vec<Candidate> = entries
                     .iter()
@@ -715,12 +793,15 @@ impl CredentialProvider for KeePassProvider {
     }
 
     async fn resolve(&self, credential_ref: &str, query: &HostQuery) -> Result<Resolved, ResolveError> {
-        let mut entries = self.get_logins(query).await.map_err(|e| {
-            let (state, message, action) = self.map_error(e);
-            ResolveError::Unavailable { state, message, action }
-        })?;
-        let found = entries.iter_mut().find(|e| entry_str(e, "uuid").as_deref() == Some(credential_ref));
-        let res = match found {
+        let mut inner = self.inner.lock().await;
+        let mut found = self
+            .find_entry(&mut inner, query, Some(credential_ref), |e| entry_str(e, "uuid").as_deref() == Some(credential_ref))
+            .await
+            .map_err(|e| {
+                let (state, message, action) = self.map_error(e);
+                ResolveError::Unavailable { state, message, action }
+            })?;
+        let res = match &found {
             Some(e) => match e.get("password").and_then(|p| p.as_str()).filter(|p| !p.is_empty()) {
                 Some(p) => Ok(Resolved { username: entry_str(e, "login"), password: Zeroizing::new(p.to_string()), title: entry_str(e, "name") }),
                 // Never send an empty password (Ctrl+Shift+P would type a bare Enter).
@@ -734,7 +815,7 @@ impl CredentialProvider for KeePassProvider {
             // so never mark it stale here.
             None => Err(ResolveError::NotMatching),
         };
-        entries.iter_mut().for_each(scrub_json);
+        found.iter_mut().for_each(scrub_json);
         res
     }
 
@@ -801,126 +882,86 @@ mod tests {
         assert_eq!(host_url("ssh", "2001:db8::1"), "ssh://[2001:db8::1]");
     }
 
+    /// What the simulated KeePassXC answers: after how many milliseconds, and the reply or an
+    /// error code.
+    type Answer = (u64, Result<Value, i64>);
+    #[cfg(unix)]
+    type Answers = std::sync::Arc<dyn Fn(&str, &Value) -> Answer + Send + Sync>;
+
     /// Mock KeePassXC server implementing the documented protocol, to test the client
     /// end-to-end over a real Unix socket. This validates our implementation against
     /// our reading of the protocol - NOT against a real KeePassXC (see docs).
     #[cfg(unix)]
-    #[tokio::test]
-    async fn mock_server_pair_search_resolve() {
-        use tokio::net::UnixListener;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("kpxc.sock");
-        let listener = UnixListener::bind(&path).unwrap();
+    fn mock_server(path: &std::path::Path, answers: Answers) {
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
         tokio::spawn(async move {
             loop {
                 let (s, _) = listener.accept().await.unwrap();
-                tokio::spawn(mock_conn(s));
+                tokio::spawn(mock_conn(s, answers.clone()));
             }
         });
-        async fn mock_conn(mut s: tokio::net::UnixStream) {
-            let host_secret = SecretKey::from(random::<32>());
-            let mut client_pub: Option<PublicKey> = None;
-            let mut associated = false;
-            let mut created: Vec<Value> = Vec::new();
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 65536];
-            loop {
-                let n = s.read(&mut chunk).await.unwrap();
-                if n == 0 {
-                    return;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                let req: Value = match serde_json::from_slice(&buf) {
-                    Ok(v) => {
-                        buf.clear();
-                        v
-                    }
-                    Err(_) => continue,
-                };
-                let action = req["action"].as_str().unwrap().to_string();
-                let nonce_b = B64.decode(req["nonce"].as_str().unwrap()).unwrap();
-                let mut nonce: [u8; 24] = nonce_b.try_into().unwrap();
-                increment_nonce(&mut nonce);
-                if action == "change-public-keys" {
-                    let pk: [u8; 32] = B64.decode(req["publicKey"].as_str().unwrap()).unwrap().try_into().unwrap();
-                    client_pub = Some(PublicKey::from(pk));
-                    let r = json!({"action": action, "publicKey": B64.encode(host_secret.public_key().as_bytes()),
-                        "nonce": B64.encode(nonce), "success": "true", "version": "2.7.9"});
-                    s.write_all(&serde_json::to_vec(&r).unwrap()).await.unwrap();
-                    continue;
-                }
-                // Unsolicited broadcast before the reply, as KeePassXC may do.
-                s.write_all(br#"{"action":"database-unlocked"}"#).await.unwrap();
-                let cp = client_pub.clone().unwrap();
-                let mut req_nonce: [u8; 24] = nonce;
-                // decrypt with original nonce
-                let orig: [u8; 24] = B64.decode(req["nonce"].as_str().unwrap()).unwrap().try_into().unwrap();
-                let pt = box_open(&cp, &host_secret, &orig, &B64.decode(req["message"].as_str().unwrap()).unwrap()).unwrap();
-                let inner: Value = serde_json::from_slice(&pt).unwrap();
-                assert_eq!(inner["action"], action);
-                if action == "get-logins" && inner["url"].as_str().is_some_and(|u| u.contains("10.0.0.77")) {
-                    // The user answers KeePassXC's question late, with a refusal.
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    let e = json!({"action": action, "errorCode": "6", "error": "Action cancelled or denied"});
-                    let _ = s.write_all(&serde_json::to_vec(&e).unwrap()).await;
-                    continue;
-                }
-                let body = match action.as_str() {
-                    "get-databasehash" => json!({"hash": "abc"}),
-                    "associate" => {
-                        associated = true;
-                        json!({"id": "ssh-client-test", "hash": "abc"})
-                    }
-                    "test-associate" => {
-                        if inner["id"] == "ssh-client-test" {
-                            associated = true;
-                            json!({"id": "ssh-client-test", "hash": "abc"})
-                        } else {
-                            let e = json!({"action": action, "errorCode": "8", "error": "assoc failed"});
-                            s.write_all(&serde_json::to_vec(&e).unwrap()).await.unwrap();
-                            continue;
-                        }
-                    }
-                    "set-login" => {
-                        assert!(associated);
-                        assert_eq!(inner["id"], "ssh-client-test");
-                        assert_eq!(inner["uuid"], "");
-                        created.push(json!({"login": inner["login"], "name": inner["url"], "password": inner["password"], "uuid": format!("new-{}", created.len() + 1)}));
-                        json!({"count": null, "entries": null, "error": ""})
-                    }
-                    "get-logins" => {
-                        assert!(associated);
-                        if inner["url"] == "ssh://10.0.0.11" {
-                            let mut list = vec![
-                                json!({"login": "admin", "name": "web01 admin", "password": "pw-admin", "uuid": "u1", "group": "Servers"}),
-                                json!({"login": "root", "name": "web01 root", "password": "pw-root", "uuid": "u2"}),
-                            ];
-                            list.extend(created.iter().cloned());
-                            json!({"count": list.len(), "entries": list})
-                        } else {
-                            let e = json!({"action": action, "errorCode": "15", "error": "No logins found"});
-                            s.write_all(&serde_json::to_vec(&e).unwrap()).await.unwrap();
-                            continue;
-                        }
-                    }
-                    _ => panic!("unexpected action {action}"),
-                };
-                let mut body = body.as_object().unwrap().clone();
-                body.insert("nonce".into(), json!(B64.encode(nonce)));
-                body.insert("success".into(), json!("true"));
-                let ct = box_seal(&cp, &host_secret, &req_nonce, &serde_json::to_vec(&Value::Object(body)).unwrap());
-                req_nonce = nonce;
-                let r = json!({"action": action, "message": B64.encode(ct), "nonce": B64.encode(req_nonce)});
-                s.write_all(&serde_json::to_vec(&r).unwrap()).await.unwrap();
-            }
-        }
+    }
 
-        let inst = ProviderInstance {
+    #[cfg(unix)]
+    async fn mock_conn(mut s: tokio::net::UnixStream, answers: Answers) {
+        let host_secret = SecretKey::from(random::<32>());
+        let mut client_pub: Option<PublicKey> = None;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 65536];
+        loop {
+            let n = s.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                return;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            let req: Value = match serde_json::from_slice(&buf) {
+                Ok(v) => {
+                    buf.clear();
+                    v
+                }
+                Err(_) => continue,
+            };
+            let action = req["action"].as_str().unwrap().to_string();
+            let orig: [u8; 24] = B64.decode(req["nonce"].as_str().unwrap()).unwrap().try_into().unwrap();
+            let mut nonce = orig;
+            increment_nonce(&mut nonce);
+            if action == "change-public-keys" {
+                let pk: [u8; 32] = B64.decode(req["publicKey"].as_str().unwrap()).unwrap().try_into().unwrap();
+                client_pub = Some(PublicKey::from(pk));
+                let r = json!({"action": action, "publicKey": B64.encode(host_secret.public_key().as_bytes()),
+                    "nonce": B64.encode(nonce), "success": "true", "version": "2.7.9"});
+                s.write_all(&serde_json::to_vec(&r).unwrap()).await.unwrap();
+                continue;
+            }
+            // Unsolicited broadcast before the reply, as KeePassXC may do.
+            s.write_all(br#"{"action":"database-unlocked"}"#).await.unwrap();
+            let cp = client_pub.clone().unwrap();
+            let pt = box_open(&cp, &host_secret, &orig, &B64.decode(req["message"].as_str().unwrap()).unwrap()).unwrap();
+            let inner: Value = serde_json::from_slice(&pt).unwrap();
+            assert_eq!(inner["action"], action);
+            let (delay, answer) = answers(&action, &inner);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            let r = match answer {
+                Err(code) => json!({"action": action, "errorCode": code.to_string(), "error": "mock"}),
+                Ok(body) => {
+                    let mut body = body.as_object().unwrap().clone();
+                    body.insert("nonce".into(), json!(B64.encode(nonce)));
+                    body.insert("success".into(), json!("true"));
+                    let ct = box_seal(&cp, &host_secret, &nonce, &serde_json::to_vec(&Value::Object(body)).unwrap());
+                    json!({"action": action, "message": B64.encode(ct), "nonce": B64.encode(nonce)})
+                }
+            };
+            let _ = s.write_all(&serde_json::to_vec(&r).unwrap()).await;
+        }
+    }
+
+    fn instance(endpoint: &str) -> ProviderInstance {
+        ProviderInstance {
             id: "kp".into(),
             kind: ProviderKind::Keepassxc,
             name: "kp".into(),
             enabled: true,
-            endpoint: Some(path.to_string_lossy().into()),
+            endpoint: Some(endpoint.into()),
             server_url: None,
             cli_path: None,
             ca_cert_path: None,
@@ -929,8 +970,47 @@ mod tests {
             account: None,
             vault: None,
             key_path: None,
-        };
-        let p = KeePassProvider::new(&inst, vec![]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mock_server_pair_search_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kpxc.sock");
+        let created: std::sync::Mutex<Vec<Value>> = Default::default();
+        mock_server(
+            &path,
+            std::sync::Arc::new(move |action, req| match action {
+                "get-databasehash" => (0, Ok(json!({"hash": "abc"}))),
+                "associate" => (0, Ok(json!({"id": "ssh-client-test", "hash": "abc"}))),
+                "test-associate" => {
+                    assert_eq!(req["id"], "ssh-client-test");
+                    (0, Ok(json!({"id": "ssh-client-test", "hash": "abc"})))
+                }
+                "set-login" => {
+                    assert_eq!(req["id"], "ssh-client-test");
+                    assert_eq!(req["uuid"], "");
+                    let mut c = created.lock().unwrap();
+                    let uuid = format!("new-{}", c.len() + 1);
+                    c.push(json!({"login": req["login"], "name": req["url"], "password": req["password"], "uuid": uuid}));
+                    (0, Ok(json!({"count": null, "entries": null, "error": ""})))
+                }
+                // The user answers KeePassXC's question late, with a refusal.
+                "get-logins" if req["url"].as_str().is_some_and(|u| u.contains("10.0.0.77")) => (300, Err(6)),
+                "get-logins" if req["url"] == "ssh://10.0.0.11" => {
+                    let mut list = vec![
+                        json!({"login": "admin", "name": "web01 admin", "password": "pw-admin", "uuid": "u1", "group": "Servers"}),
+                        json!({"login": "root", "name": "web01 root", "password": "pw-root", "uuid": "u2"}),
+                    ];
+                    list.extend(created.lock().unwrap().iter().cloned());
+                    (0, Ok(json!({"count": list.len(), "entries": list})))
+                }
+                "get-logins" => (0, Err(15)),
+                _ => panic!("unexpected action {action}"),
+            }),
+        );
+        let p = KeePassProvider::new(&instance(&path.to_string_lossy()), vec![]);
         let q = HostQuery { address: "10.0.0.11".into(), port: 22 };
         assert_eq!(p.status().await.0, ProviderState::AuthRequired);
         let out = p.authenticate(AuthInput::None).await;
@@ -958,24 +1038,133 @@ mod tests {
         assert_eq!(&*p.resolve("new-1", &q).await.unwrap().password, "typed-pw");
     }
 
+    /// Two databases with the same server. KeePassXC asks about each entry it was not told to
+    /// allow, in the databases whose keys it gets (as its `BrowserService::searchEntries`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chosen_entry_never_asks_about_another_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kpxc.sock");
+        // Every question shown: the database. The entry of "work" is allowed and remembered; the
+        // one of "home" is asked about and refused. `new`: how a refusal is answered.
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let new = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (log, newer) = (asked.clone(), new.clone());
+        mock_server(
+            &path,
+            std::sync::Arc::new(move |action, req| match action {
+                "test-associate" => (0, Ok(json!({"id": req["id"], "hash": "x"}))),
+                "get-logins" => {
+                    let has = |k: &str| req["keys"].as_array().unwrap().iter().any(|x| x["key"] == k);
+                    let mut list = vec![];
+                    if !req["url"].as_str().unwrap().contains("10.0.0.11") {
+                        return (0, Err(15));
+                    }
+                    if has("key-work") {
+                        list.push(json!({"login": "root", "name": "web", "password": "pw-work", "uuid": "w1"}));
+                    }
+                    let ask = has("key-home");
+                    if ask {
+                        log.lock().unwrap().push("home".into());
+                    }
+                    let refused_only = ask && list.is_empty();
+                    let answer = if refused_only && !newer.load(std::sync::atomic::Ordering::SeqCst) { Err(15) } else { Ok(json!({"count": list.len(), "entries": list})) };
+                    (if ask { 900 } else { 0 }, answer)
+                }
+                _ => panic!("unexpected action {action}"),
+            }),
+        );
+        let pairing = |k: &str, entries: &[&str]| KeePassAssociation {
+            id: "cernux".into(),
+            id_key: format!("key-{k}"),
+            db_hash: k.into(),
+            entries: entries.iter().map(|e| e.to_string()).collect(),
+        };
+        let questions = || std::mem::take(&mut *asked.lock().unwrap()).len();
+        let q = HostQuery { address: "10.0.0.11".into(), port: 22 };
+        for is_new in [true, false] {
+            new.store(is_new, std::sync::atomic::Ordering::SeqCst);
+            // A search shows everything: the other database asks, once (not once for each form of
+            // the address).
+            let mut p = KeePassProvider::new(&instance(&path.to_string_lossy()), vec![pairing("home", &[]), pairing("work", &[])]);
+            let learned = SharedLearned::default();
+            p.report_to(learned.clone());
+            let s = p.search(&q).await;
+            assert!(s.complete && s.candidates.len() == 1 && questions() == 1);
+            // Connecting with the chosen entry: its own database only.
+            for _ in 0..3 {
+                assert_eq!(&*p.resolve("w1", &q).await.unwrap().password, "pw-work");
+            }
+            assert_eq!(questions(), 0);
+            let l = std::mem::take(&mut *learned.lock().unwrap()).entry_databases;
+            assert_eq!(l.iter().map(|((m, e), k)| (m.as_str(), e.as_str(), k.expose())).collect::<Vec<_>>(), [("kp", "w1", "key-work")]);
+        }
+        // Chosen before this was remembered: at most one last question, then none.
+        let p = KeePassProvider::new(&instance(&path.to_string_lossy()), vec![pairing("home", &[]), pairing("work", &[])]);
+        assert!(p.resolve("w1", &q).await.is_ok() && p.resolve("w1", &q).await.is_ok());
+        assert_eq!(questions(), 1);
+        // The database that has the other hosts' entries goes first: none at all.
+        let p = KeePassProvider::new(&instance(&path.to_string_lossy()), vec![pairing("home", &["h9"]), pairing("work", &["w7", "w8"])]);
+        assert!(p.resolve("w1", &q).await.is_ok());
+        assert_eq!(questions(), 0);
+        // Not in its database any more: said at once, so that the interface searches everywhere.
+        let p = KeePassProvider::new(&instance(&path.to_string_lossy()), vec![pairing("home", &[]), pairing("work", &["gone"])]);
+        assert!(matches!(p.resolve("gone", &q).await, Err(ResolveError::NotMatching)));
+        assert_eq!(questions(), 0);
+        assert_eq!((p.search(&q).await.candidates.len(), questions()), (1, 1));
+        // KeePassNatMsg does not look at the keys: one request with all of them, as before.
+        let mut i = instance(&path.to_string_lossy());
+        i.kind = ProviderKind::Keepass2Natmsg;
+        let p = KeePassProvider::new(&i, vec![pairing("home", &[]), pairing("work", &[])]);
+        assert_eq!((p.search(&q).await.candidates.len(), questions()), (1, 1));
+    }
+
+    /// The same with a real KeePassXC (scripts/test-keepassxc.sh): its questions are counted.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore]
+    async fn kpxc_real_a_chosen_entry_never_asks_about_another_database() {
+        let (Ok(socket), Ok(log)) = (std::env::var("KPXC_IT_SOCKET"), std::env::var("KPXC_IT_ASKED")) else { return };
+        let pairing = |k: &str| KeePassAssociation { id: "cernux".into(), id_key: format!("key-{k}"), db_hash: k.into(), entries: Default::default() };
+        let pairings = || vec![pairing("home"), pairing("work")];
+        let seen = std::cell::Cell::new(0);
+        let questions = || {
+            let n = std::fs::read_to_string(&log).unwrap().lines().count();
+            n - seen.replace(n)
+        };
+        let q = HostQuery { address: "10.0.0.11".into(), port: 22 };
+        let names = |s: &SearchOutcome| s.candidates.iter().map(|c| c.title.clone()).collect::<Vec<_>>();
+        // As until 0.3.7 (all the keys at once, which KeePassNatMsg still gets): asked each time.
+        let mut i = instance(&socket);
+        i.kind = ProviderKind::Keepass2Natmsg;
+        let before = KeePassProvider::new(&i, pairings());
+        let s = before.search(&q).await;
+        assert_eq!((names(&s), questions()), (vec!["web (work)".to_string()], 1), "{:?}", s.message);
+        let work = s.candidates[0].credential_ref.clone();
+        assert!(before.resolve(&work, &q).await.is_ok());
+        assert_eq!(questions(), 1, "the complaint: an entry is chosen and the other one is asked about");
+        drop(before);
+        // Now: the search asks once, connections with the chosen entry never.
+        let p = KeePassProvider::new(&instance(&socket), pairings());
+        assert_eq!((names(&p.search(&q).await), questions()), (vec!["web (work)".to_string()], 1));
+        for _ in 0..3 {
+            assert_eq!(&*p.resolve(&work, &q).await.unwrap().password, "pw-work");
+        }
+        assert_eq!(questions(), 0);
+        // Chosen with an older version (its database is not known yet): one last question.
+        let p = KeePassProvider::new(&instance(&socket), pairings());
+        for _ in 0..3 {
+            assert!(p.resolve(&work, &q).await.is_ok());
+        }
+        assert_eq!(questions(), 1);
+        // No entry for the server: nothing asked.
+        assert!(p.search(&HostQuery { address: "10.0.0.99".into(), port: 22 }).await.candidates.is_empty());
+        assert_eq!(questions(), 0);
+    }
+
     #[tokio::test]
     async fn offline_when_no_endpoint() {
-        let inst = ProviderInstance {
-            id: "kp".into(),
-            kind: ProviderKind::Keepassxc,
-            name: "kp".into(),
-            enabled: true,
-            endpoint: Some("/nonexistent/socket/path".into()),
-            server_url: None,
-            cli_path: None,
-            ca_cert_path: None,
-            use_system_ca: true,
-            remember_master_password: false,
-            account: None,
-            vault: None,
-            key_path: None,
-        };
-        let p = KeePassProvider::new(&inst, vec![]);
+        let p = KeePassProvider::new(&instance("/nonexistent/socket/path"), vec![]);
         let s = p.search(&HostQuery { address: "10.0.0.1".into(), port: 22 }).await;
         assert_eq!(s.state, ProviderState::AuthRequired);
         assert!(!s.complete);

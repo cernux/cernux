@@ -609,6 +609,11 @@ impl crate::providers::CredentialProvider for TestVault {
             "alice-entry" => ("alice", "alice-pass-123"),
             "root-entry" => ("root", "root-pass-123"),
             "carol-wrong" => ("carol", "not-carols-password"),
+            // The manager is locked, or not running.
+            "locked-entry" | "closed-entry" => {
+                let action = if r == "locked-entry" { crate::providers::ProviderAction::EnterMasterPassword } else { crate::providers::ProviderAction::OpenExternalApp };
+                return Err(crate::providers::ResolveError::Unavailable { state: crate::providers::ProviderState::Locked, message: "not now".into(), action: Some(action) });
+            }
             _ => ("alice", "unrelated"),
         };
         Ok(crate::providers::Resolved { username: Some(user.into()), password: zeroize::Zeroizing::new(pw.into()), title: Some(r.into()) })
@@ -666,6 +671,28 @@ async fn ssh_it_key_passphrase_from_password_manager() {
     assert!(has(&evs, "connected"), "{evs:?}");
     let sum = &evs.iter().find(|e| e["type"] == "connected").unwrap()["summary"];
     assert!(sum["login"].as_str().unwrap().contains("remembered for this host"), "{sum}");
+    h.app.sessions.close_all().await;
+}
+
+/// The chosen entry's manager is locked: the interface is told what it needs, to connect again
+/// with the same entry. A manager that cannot answer is a failure: another entry is searched.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_chosen_entry_in_a_locked_manager() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    add_test_vault(&h).await;
+    let entry = |r: &str| CredentialChoice::ProviderRef { provider_id: "vault".into(), credential_ref: r.into() };
+    let evs = drive(&h, req(entry("locked-entry"), None), vec![], true).await;
+    let at = |t: &str| evs.iter().position(|e| e["type"] == t).unwrap_or_else(|| panic!("no {t}: {evs:?}"));
+    assert!(at("manager_not_ready") < at("failed"));
+    let e = &evs[at("manager_not_ready")];
+    assert_eq!((e["provider_id"].as_str(), e["action"].as_str(), e["state"].as_str()), (Some("vault"), Some("enter_master_password"), Some("LOCKED")), "{e}");
+    assert_eq!(evs[at("failed")]["credential_status"], "unavailable");
+    let evs = drive(&h, req(entry("closed-entry"), None), vec![], false).await;
+    assert!(has(&evs, "failed") && !has(&evs, "manager_not_ready"), "{evs:?}");
+    let evs = drive(&h, req(entry("alice-entry"), None), vec![], false).await;
+    assert!(has(&evs, "connected"), "{evs:?}");
     h.app.sessions.close_all().await;
 }
 

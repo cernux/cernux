@@ -21,7 +21,7 @@ use super::sudo::{self, SudoStatus};
 use super::{SudoSignal, SudoUi};
 use crate::error::{AppError, AppResult};
 use crate::model::{now_secs, validate_username, AssociationStatus, CredentialRef, KnownHostKey, LoginKey, SudoMethod, SudoSource};
-use crate::providers::{HostQuery, ResolveError};
+use crate::providers::{HostQuery, ProviderAction, ProviderState, ResolveError};
 use crate::state::AppState;
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -151,6 +151,10 @@ pub enum ConnectEvent {
     Connected { session_id: String, title: String, summary: super::ConnSummary },
     /// SFTP connection ready (purpose "sftp").
     SftpReady { sftp_id: String, title: String },
+    /// The manager of the chosen entry gives it after `action`, done in Cernux (its master
+    /// password, signing in, pairing). Sent before `Failed`: the UI asks for that and connects
+    /// with the same entry, instead of searching for others.
+    ManagerNotReady { provider_id: String, state: ProviderState, message: String, action: ProviderAction },
     /// `credential_status`: "gone" | "not_matching" lets the UI offer a new search.
     Failed { message: String, credential_status: Option<String> },
     Sudo { status: SudoStatus, message: String },
@@ -1082,6 +1086,12 @@ async fn obtain_credential(ctx: &Arc<Ctx>, plan: &Plan, query: &HostQuery) -> Re
                 };
                 if let Some(st) = st {
                     mark_association(&app, &plan.host_id, provider_id, credential_ref, st).await;
+                }
+                if let ResolveError::Unavailable { state, message, action: Some(action) } = &e {
+                    // (Anything else is a failure of the entry: the UI searches for another.)
+                    if matches!(action, ProviderAction::EnterMasterPassword | ProviderAction::SignIn | ProviderAction::Pair) {
+                        ctx.emit(ConnectEvent::ManagerNotReady { provider_id: provider_id.clone(), state: *state, message: message.clone(), action: *action });
+                    }
                 }
                 return Err(resolve_error(e));
             }

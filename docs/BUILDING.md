@@ -13,6 +13,7 @@ npm run tauri dev          # development
 npm test                   # frontend unit tests
 (cd src-tauri && cargo test --lib)          # backend unit tests
 bash scripts/test-ssh-integration.sh        # real SSH tests (needs docker)
+bash scripts/test-keepassxc.sh              # a real KeePassXC with two databases (needs docker)
 bash scripts/test-sources-integration.sh    # real Zabbix 7.0 and 6.0 servers (needs docker)
 npm run tauri build        # installers for the current OS
 ```

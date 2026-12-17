@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+**New**
+* Editing a host shows the password-manager entries found for it: choose the one it logs in with.
+  The same list, where a locked manager is unlocked in place, is used for a manual connection's
+  "Specific entry".
+
+**Fixed**
+* With an entry already chosen for a host, connecting no longer brings up questions about others:
+  * KeePassXC with several databases: it also asked about the entries the same address has in the
+    other databases. Only the database of the chosen entry is asked now. For entries chosen
+    before this version it may ask one last time. Other entries are searched only if the chosen one
+    is not found or does not work.
+  * Bitwarden, Passbolt or 1Password locked: Cernux asks for what that manager needs and connects
+    with the chosen entry, instead of searching the other managers and asking you to choose again.
+* KeePassXC: refusing access no longer makes it ask again for each way the address can be written.
+
 **Changed: Linux**
 * The AppImage carries the libraries with Ubuntu's latest updates, and the programs that make it are
   checked against known checksums (they were only downloaded over HTTPS).

@@ -1836,6 +1836,42 @@ try {
     await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
     await waitFor(async () => (await tabsN()) === n, "closed");
   });
+
+  await step("an entry chosen in the editor; with its manager locked, unlocking connects with it (D48)", async () => {
+    await click((await find('.side-actions button[aria-label="Add"]'))[0]);
+    await inDialog("New manual connection", async () => {
+      await type(await inputByLabel("Name"), "entry-srv");
+      await type(await inputByLabel("Host / IP"), "127.0.0.1");
+      const port = await inputByLabel("Port");
+      await js("arguments[0].focus(); arguments[0].select();", { [ELEM]: port });
+      await type(port, "2222");
+      await js(
+        `Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], "provider_ref"); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`,
+        { [ELEM]: await inputByLabel("Authentication") },
+      );
+      await click(await waitFor(() => byText(`${DLG} .entry-chooser .candidate`, "test-srv alice"), "entries listed", 20000));
+      await clickText(`${DLG} button`, "Save");
+    });
+    await windowGone("New manual connection");
+    await openSettings();
+    await inDialog("Settings", async () => {
+      await clickText(`${DLG} .settings-tabs button`, "Password managers");
+      await js(`[...[...document.querySelectorAll(".provider-block")].find((b) => b.textContent.includes("E2E Vault")).querySelectorAll("button")].find((b) => b.textContent.trim() === "Lock").click()`);
+      await waitFor(() => js(`return [...document.querySelectorAll(".provider-block")].some((b) => b.textContent.includes("E2E Vault") && /locked/i.test(b.textContent))`), "locked", 20000);
+      await escClose();
+    });
+    await windowGone("Settings");
+    const n = (await find(".tabs .tab")).length;
+    await click(await waitFor(() => byText(".sidebar .host", "entry-srv"), "entry-srv in the sidebar"));
+    const pw = await waitFor(async () => (await find('.modal input[placeholder="E2E Vault master password"]'))[0], "asked for the manager's password", 20000);
+    assert.equal((await find(".modal .candidate")).length, 0, "nothing to choose: an entry is chosen");
+    await type(pw, "e2e bw master" + ENTER);
+    await waitFor(async () => (await find(".tabs .tab")).length === n + 1, "connected", 30000);
+    await click((await find(".xterm-helper-textarea"))[0]).catch(() => {});
+    await keys('echo "WHO=$(id -un)"' + ENTER);
+    await waitFor(async () => (await termText()).includes("WHO=alice"), "logged in with the chosen entry");
+    await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
+  });
 } finally {
   if (sid) await wd("DELETE", `/session/${sid}`).catch(() => {});
   const failed = results.filter((r) => r[0] !== "ok").length;

@@ -4,9 +4,10 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, errorMessage } from "../api";
 import { ask } from "./dialogs";
 import { autoPick, rememberedCredential } from "../logic";
-import type { ConnectEvent, ConnectRequest, CredentialChoice, Host, Profile, ProviderResult, SearchResult, SearchTarget, SudoMethod, SudoSource, Target, SaveOffer } from "../types";
+import type { ConnectEvent, ConnectRequest, CredentialChoice, Host, Profile, ProviderResult, SearchResult, SearchTarget, SudoMethod, SudoSource, Target, SaveOffer, WaitingManager } from "../types";
 import { Modal, SecretInput, StateBadge } from "./ui";
 import { SudoMethodSelect } from "./Editors";
+import { EntryList, ManagerActions } from "./Entries";
 
 export interface FlowSpec {
   key: string;
@@ -67,7 +68,8 @@ export default function ConnectFlow(props: {
   const remembered = rememberedCredential(spec.mode, host, profile);
   const searchFirst = !remembered && (!!host || profile?.auth.type === "search" || spec.mode !== "auto");
   const subjectLabel = host ? (host.label ?? host.address) : (profile?.name ?? "");
-  const [phase, setPhase] = useState<"searching" | "picking" | "connecting" | "failed">(searchFirst ? "searching" : "connecting");
+  // "waiting": the chosen entry's manager needs something first; then it connects with that entry.
+  const [phase, setPhase] = useState<"searching" | "picking" | "connecting" | "waiting" | "failed">(searchFirst ? "searching" : "connecting");
   const [search, setSearch] = useState<SearchResult | null>(null);
   const [scope, setScope] = useState<"associated" | "all_allowed">(spec.mode === "all" || !host ? "all_allowed" : "associated");
   const [skipped, setSkipped] = useState<string[]>([]);
@@ -84,8 +86,7 @@ export default function ConnectFlow(props: {
   const [sudoMethod, setSudoMethod] = useState<SudoMethod>(host?.sudo.method ?? spec.profile?.sudo.method ?? "sudo_i");
   const [rememberSudo, setRememberSudo] = useState(true);
   const [rememberChoice, setRememberChoice] = useState(true);
-  const [unlockPw, setUnlockPw] = useState<Record<string, string>>({});
-  const [busyProvider, setBusyProvider] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState<(WaitingManager & { state: string }) | null>(null);
   const [stage, setStage] = useState<string>("connecting");
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [changed, setChanged] = useState<Extract<ConnectEvent, { type: "host_key_changed" }> | null>(null);
@@ -100,6 +101,7 @@ export default function ConnectFlow(props: {
   const pickedRef = useRef(false);
   const fastPathRef = useRef(false);
   const fallbackRef = useRef(false);
+  const waitingRef = useRef<(WaitingManager & { state: string }) | null>(null);
   const rememberChoiceRef = useRef(rememberChoice);
   rememberChoiceRef.current = rememberChoice;
   rememberSudoRef.current = rememberSudo;
@@ -126,7 +128,6 @@ export default function ConnectFlow(props: {
   const runSearch = async (sc = scope, skip = skipped) => {
     if (over()) return;
     setPhase("searching");
-    setUnlockPw({});
     try {
       const r = await api.credentialsSearch(searchTarget, sc, skip);
       if (over()) return;
@@ -167,7 +168,7 @@ export default function ConnectFlow(props: {
   const startConnect = (cred: CredentialChoice | null, replaceKey: ConnectRequest["replace_key"] = null) => {
     if (over()) return;
     started.current = true;
-    setUnlockPw({});
+    waitingRef.current = null;
     chosen.current = cred;
     setPhase("connecting");
     setFailure(null);
@@ -287,8 +288,18 @@ export default function ConnectFlow(props: {
         }
         break;
       }
+      case "manager_not_ready":
+        waitingRef.current = { id: ev.provider_id, name: props.providerName(ev.provider_id), state: ev.state, action: ev.action, message: ev.message };
+        break;
       case "failed":
         setPrompt(null);
+        if (waitingRef.current) {
+          // An entry is chosen: only its manager is asked, for what it needs. No search.
+          fallbackRef.current = true;
+          setWaiting(waitingRef.current);
+          setPhase("waiting");
+          break;
+        }
         if (fastPathRef.current && ev.credential_status) {
           // The remembered entry did not work: normal process (search + your choice).
           fastPathRef.current = false;
@@ -328,38 +339,8 @@ export default function ConnectFlow(props: {
   const close = () => {
     if (closedRef.current) return;
     closedRef.current = true;
-    setUnlockPw({});
     if (connectId.current) api.connectCancel(connectId.current).catch(() => {});
     props.onDone();
-  };
-
-  const providerAction = async (r: ProviderResult) => {
-    setBusyProvider(r.provider_id);
-    try {
-      if (r.action === "enter_master_password") {
-        const pw = unlockPw[r.provider_id] ?? "";
-        setUnlockPw((m) => ({ ...m, [r.provider_id]: "" }));
-        const out = await api.providerAuthenticate(r.provider_id, pw);
-        if (over()) return;
-        if (out.state !== "READY") props.toast("error", out.message ?? "Unlock failed.");
-      } else if (r.action === "sign_in") {
-        props.toast("info", `Approve Cernux in the ${r.provider_name} app.`);
-        const out = await api.providerAuthenticate(r.provider_id, null);
-        if (over()) return;
-        props.toast(out.state === "READY" ? "ok" : "error", out.message ?? out.state);
-      } else if (r.action === "pair") {
-        props.toast("info", `Approve the pairing request in ${r.provider_name}.`);
-        const out = await api.providerAuthenticate(r.provider_id, null);
-        if (over()) return;
-        props.toast(out.state === "READY" ? "ok" : "error", out.message ?? out.state);
-      }
-    } catch (e) {
-      if (over()) return;
-      props.toast("error", errorMessage(e));
-    } finally {
-      if (!over()) setBusyProvider(null);
-    }
-    runSearch();
   };
 
   // ------------------------------------------------------------- render
@@ -435,6 +416,44 @@ export default function ConnectFlow(props: {
       </Modal>
     );
 
+  if (phase === "waiting" && waiting) {
+    return (
+      <Modal title={`${isSftp ? "SFTP to" : "Connect to"} ${subjectLabel}`} onClose={close}>
+        <p>
+          This {host ? "host" : "connection"} logs in with {chosenTitle.current ? <b>{chosenTitle.current}</b> : "an entry"} from {waiting.name}.
+        </p>
+        <div className="provider-block">
+          <div className="provider-head">
+            <b>{waiting.name}</b> <StateBadge state={waiting.state} />
+            {waiting.message && <span className="muted small"> {waiting.message}</span>}
+          </div>
+          <div className="provider-actions">
+            <ManagerActions
+              manager={waiting}
+              onTried={(ready) => ready && startConnect(chosen.current)}
+              onRetry={() => startConnect(chosen.current)}
+              toast={props.toast}
+              autoFocus
+            />
+          </div>
+        </div>
+        <div className="actions">
+          <button
+            onClick={() => {
+              fastPathRef.current = false;
+              runSearch();
+            }}
+          >
+            Choose another entry
+          </button>
+          <button className="link" onClick={close}>
+            Cancel
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+
   if (phase === "picking" && search) {
     const total = search.results.reduce((n, r) => n + r.candidates.length, 0);
     const notReady = search.results.filter((r) => !r.complete && !skipped.includes(r.provider_id));
@@ -451,75 +470,18 @@ export default function ConnectFlow(props: {
           <p className="warn-text small">Search incomplete: skipped or unavailable managers were not searched.</p>
         )}
         {search.results.length === 0 && <p>No password manager for this context. Use a method below.</p>}
-        {search.results.map((r) => {
-          const isSkipped = r.skipped || skipped.includes(r.provider_id);
-          return (
-            <div key={r.provider_id} className="provider-block">
-              <div className="provider-head">
-                <b>{r.provider_name}</b> <StateBadge state={isSkipped ? "CANCELLED" : r.state} />
-                {r.message && <span className="muted small"> {isSkipped ? "Skipped." : r.message}</span>}
-              </div>
-              {!isSkipped && !r.complete && (
-                <div className="provider-actions">
-                  {r.action === "enter_master_password" && (
-                    <>
-                      <SecretInput
-                        value={unlockPw[r.provider_id] ?? ""}
-                        onChange={(v) => setUnlockPw((m) => ({ ...m, [r.provider_id]: v }))}
-                        placeholder={r.message?.includes("passphrase") ? `${r.provider_name} passphrase` : `${r.provider_name} master password`}
-                        onEnter={() => providerAction(r)}
-                      />
-                      <button disabled={busyProvider === r.provider_id} onClick={() => providerAction(r)}>
-                        Unlock
-                      </button>
-                    </>
-                  )}
-                  {r.action === "sign_in" && (
-                    <button disabled={busyProvider === r.provider_id} onClick={() => providerAction(r)}>
-                      {busyProvider === r.provider_id ? "Waiting for approval…" : "Sign in"}
-                    </button>
-                  )}
-                  {r.action === "pair" && (
-                    <button disabled={busyProvider === r.provider_id} onClick={() => providerAction(r)}>
-                      {busyProvider === r.provider_id ? "Waiting for approval…" : "Pair"}
-                    </button>
-                  )}
-                  {(r.action === "open_external_app" || r.action === "retry") && <button onClick={() => runSearch()}>Retry</button>}
-                  <button
-                    className="link"
-                    onClick={() => {
-                      setSkipped((s) => [...s, r.provider_id]);
-                      setUnlockPw((m) => ({ ...m, [r.provider_id]: "" }));
-                    }}
-                  >
-                    Skip this manager
-                  </button>
-                </div>
-              )}
-              {r.candidates.map((c) => {
-                const sel = selected?.provider_id === r.provider_id && selected.credential_ref === c.credential_ref;
-                return (
-                  <label key={c.credential_ref} className={sel ? "candidate selected" : "candidate"}>
-                    <input
-                      type="radio"
-                      name="cand"
-                      checked={sel}
-                      onChange={() => {
-                        setSelected({ provider_id: r.provider_id, credential_ref: c.credential_ref });
-                        if (!host?.username && !profile?.username && c.username) setUsername("");
-                      }}
-                    />
-                    <span>
-                      <b>{c.title}</b> — {c.username ?? <i>no username</i>}
-                      {c.location && <span className="muted small"> · {c.location}</span>}
-                      {c.confirmed && <span className="badge ok">used before</span>}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          );
-        })}
+        <EntryList
+          results={search.results}
+          selected={selected}
+          onSelect={(r, c) => {
+            setSelected({ provider_id: r.provider_id, credential_ref: c.credential_ref });
+            if (!host?.username && !profile?.username && c.username) setUsername("");
+          }}
+          onSearch={() => runSearch()}
+          toast={props.toast}
+          skipped={skipped}
+          onSkip={(id) => setSkipped((s) => [...s, id])}
+        />
         {total > 1 && <p className="small muted">Several entries match: choose one. None is tried automatically.</p>}
         {total === 0 && search.results.some((r) => r.complete && (r.kind === "keepassxc" || r.kind === "keepass2_natmsg")) && (
           <p className="small">

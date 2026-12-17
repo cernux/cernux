@@ -750,6 +750,25 @@ pub struct KeePassAssociation {
     /// {id, idKey}, so it is treated as a secret: redacted in Debug, wiped on drop.
     pub id_key: String,
     pub db_hash: String,
+    /// Entries (references) seen in this database. The next requests for one of them go to its
+    /// database only: KeePassXC would also ask about the ones the same server has in the others.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub entries: std::collections::BTreeSet<String>,
+}
+
+impl KeePassAssociation {
+    /// `entry` is in the database paired with `id_key` (and in no other). Returns whether that
+    /// was news.
+    pub fn place_entry(list: &mut [KeePassAssociation], entry: &str, id_key: &str) -> bool {
+        if !list.iter().any(|a| a.id_key == id_key) {
+            return false;
+        }
+        let mut changed = false;
+        for a in list.iter_mut() {
+            changed |= if a.id_key == id_key { a.entries.insert(entry.to_string()) } else { a.entries.remove(entry) };
+        }
+        changed
+    }
 }
 
 impl std::fmt::Debug for KeePassAssociation {

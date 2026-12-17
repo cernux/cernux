@@ -11,6 +11,7 @@ import type {
   AiTabStatus,
   ConnectEvent,
   ConnectRequest,
+  EntryChoice,
   ConnectResponse,
   DialogInit,
   ImportReport,
@@ -132,6 +133,8 @@ export const api = {
       sudo?: SudoConfig;
       /** undefined = keep, null = forget */
       login_key?: LoginKey | null;
+      /** undefined = keep, null = none (searched when connecting) */
+      entry?: EntryChoice | null;
       /** The assistants changed; the others keep theirs. */
       ai?: Record<string, AiConfig>;
     },
