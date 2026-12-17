@@ -102,6 +102,19 @@ function TerminalView(props: Props) {
   const [aiUi, setAiUi] = useState<AiUi | null>(null);
   const oscPending = useRef(false);
   const [note, setNote] = useState<string | null>(null);
+  const noteTimer = useRef<number | undefined>(undefined);
+  const showNote = (text: string) => {
+    setNote(text);
+    window.clearTimeout(noteTimer.current);
+    noteTimer.current = window.setTimeout(() => setNote(null), 2500);
+  };
+  /** Every copy from here says so: selecting is enough to copy, which is easy to miss. */
+  const copy = (text: string, who = "Copied") => {
+    const n = countChars(text);
+    writeText(text)
+      .then(() => showNote(`${who} ${n} character${n === 1 ? "" : "s"} to the clipboard`))
+      .catch((e) => showNote(`Not copied: ${errorMessage(e)}`));
+  };
   const visibleRef = useRef(props.visible);
   visibleRef.current = props.visible;
   // Latest callbacks, for the handlers installed once per session.
@@ -180,12 +193,6 @@ function TerminalView(props: Props) {
     probe.cernuxFont = () => [`${term.options.fontSize}px`, term.options.fontFamily ?? ""];
     termRef.current = term;
 
-    let noteTimer: number | undefined;
-    const showNote = (text: string) => {
-      setNote(text);
-      window.clearTimeout(noteTimer);
-      noteTimer = window.setTimeout(() => setNote(null), 2500);
-    };
     let lastError = { text: "", at: 0 };
     const reportError = (text: string) => {
       const now = Date.now();
@@ -218,9 +225,7 @@ function TerminalView(props: Props) {
       const text = decodeOsc52(data);
       if (text === null) return true;
       if (getOsc52()) {
-        writeText(text)
-          .then(() => showNote(`Server copied ${countChars(text)} characters to the clipboard`))
-          .catch(() => {});
+        copy(text, "Server copied");
       } else {
         oscPending.current = true;
         setOscAsk({ text, preview: clipboardPreview(text), ignored: 0 });
@@ -260,7 +265,7 @@ function TerminalView(props: Props) {
       if (e.code === "KeyC") {
         e.preventDefault();
         const sel = term.getSelection();
-        if (sel) writeText(sel).catch(() => {});
+        if (sel) copy(sel);
         return false;
       }
       if (e.code === "KeyV") {
@@ -297,7 +302,7 @@ function TerminalView(props: Props) {
       copyTimer = window.setTimeout(() => {
         if (searchOpenRef.current) return;
         const sel = term.getSelection();
-        if (sel) writeText(sel).catch(() => {});
+        if (sel) copy(sel);
       }, 150);
     });
     // Right-click pastes.
@@ -502,7 +507,7 @@ function TerminalView(props: Props) {
       hostEl.removeEventListener("mousedown", onMouseDown, true);
       hostEl.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("mouseup", onMouseUp, true);
-      window.clearTimeout(noteTimer);
+      window.clearTimeout(noteTimer.current);
       window.removeEventListener("ui-theme", onTheme);
       window.removeEventListener("ui-term-font", onFont);
       window.clearTimeout(copyTimer);
@@ -536,10 +541,10 @@ function TerminalView(props: Props) {
     termRef.current?.focus();
   };
 
-  const closeOsc = (copy: boolean, always = false) => {
-    if (oscAsk && copy) {
+  const closeOsc = (go: boolean, always = false) => {
+    if (oscAsk && go) {
       if (always) setOsc52(true);
-      writeText(oscAsk.text).catch(() => {});
+      copy(oscAsk.text);
     }
     oscPending.current = false;
     setOscAsk(null);
@@ -646,7 +651,7 @@ function TerminalView(props: Props) {
           </button>
         </div>
       )}
-      {note && props.visible && <div className="term-note">{note}</div>}
+      {note && props.visible && <div className="term-note" role="status">{note}</div>}
       {searchOpen && props.visible && searchRef.current && (
         <SearchBar
           search={searchRef.current}

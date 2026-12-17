@@ -390,6 +390,7 @@ try {
     if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/osc52-bar.png`]);
     await clickText(".osc-ask button", "Copy");
     await waitFor(async () => (await find(".osc-ask")).length === 0, "bar closed");
+    await waitFor(() => byText(".term-note", "Copied 9 characters"), "the notice that something was copied");
     const clip = await wd("POST", s("/execute/async"), {
       script: `const done = arguments[arguments.length - 1]; window.__TAURI_INTERNALS__.invoke("plugin:clipboard-manager|read_text").then(done, (e) => done("ERR " + e));`,
       args: [],

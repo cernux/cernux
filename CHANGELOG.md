@@ -6,6 +6,8 @@
 * Editing a host shows the password-manager entries found for it: choose the one it logs in with.
   The same list, where a locked manager is unlocked in place, is used for a manual connection's
   "Specific entry".
+* Terminal: a short notice says when something was copied (selecting text is enough to copy it), or
+  that it could not be.
 
 **Fixed**
 * With an entry already chosen for a host, connecting no longer brings up questions about others:
