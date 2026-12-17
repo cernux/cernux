@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Changed: Linux**
+* The AppImage carries the libraries with Ubuntu's latest updates, and the programs that make it are
+  checked against known checksums (they were only downloaded over HTTPS).
+
 ## 0.3.7 — 2026-12-16
 
 The result of a full review of Cernux 0.3.6.

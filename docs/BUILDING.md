@@ -72,6 +72,13 @@ into a draft GitHub release, adds build-provenance attestations, `SHA256SUMS.txt
 SBOM. Installers are **not code-signed yet** (Windows signing and Apple notarization have costs
 and requirements; see `docs/LIMITATIONS.md`). Never ask users to disable OS security globally.
 
+**The AppImage.** Tauri's bundler downloads the programs that make it (and one of those, the runtime
+that starts every AppImage) without checking them. `scripts/appimage.sh tools` downloads them first,
+by SHA-256, and `check` stops the build if anything else was used. When an address has another file,
+or a new Tauri uses other versions, the build (or the weekly CI) fails and names it: look at what
+changed upstream, then update the list in the script. `libraries` installs Ubuntu's updates of the
+libraries the AppImage carries. NSIS, WiX and the GStreamer plugin are checked by the bundler.
+
 Verify a download:
 ```sh
 sha256sum -c SHA256SUMS.txt --ignore-missing

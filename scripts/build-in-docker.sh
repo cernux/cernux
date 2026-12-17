@@ -30,7 +30,9 @@ mkdir -p "$ROOT/.cache/home" "$ROOT/.cache/cargo"
 # has one). `-- -- --locked`: npm consumes the first `--`, tauri passes what follows the second
 # one to cargo build, which then refuses to change Cargo.lock.
 case "$TARGET" in
-  linux)   IMAGE=ssh-client-build:local; CMD="npm ci --ignore-scripts && npm run tauri build -- -- --locked" ;;
+  # The AppImage: its programs by checksum (scripts/appimage.sh); older ones go, one is checked.
+  linux)   IMAGE=ssh-client-build:local
+           CMD='npm ci --ignore-scripts && LDAI_RUNTIME_FILE="$(scripts/appimage.sh tools)" && export LDAI_RUNTIME_FILE && rm -f src-tauri/target/release/bundle/appimage/*.AppImage && npm run tauri build -- -- --locked && scripts/appimage.sh check src-tauri/target/release/bundle/appimage/*.AppImage' ;;
   windows) IMAGE=ssh-client-build-win:local; CMD="npm ci --ignore-scripts && npm run tauri build -- --runner cargo-xwin --target x86_64-pc-windows-msvc -- --locked" ;;
   *) echo "usage: $0 linux|windows" >&2; exit 2 ;;
 esac

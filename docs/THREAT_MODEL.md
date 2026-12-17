@@ -84,7 +84,7 @@ mitigation, said plainly.
 | Accidental or forced approval (D43) | Cancel is the default; the bar never takes the keyboard focus (Enter goes to the terminal); clicks are ignored for 0.3 s after it appears and the backend refuses an answer given within 0.25 s; one request at a time per tab; "as root" shown for root shells | An assistant controlling the screen (computer use) could click it: the user must not allow that |
 | An assistant typing into the user's tab over the user (D43) | Only with "Read and type"; refused when the line has the user's text, a full-screen program is open or output is flowing, re-checked after the approval; the user's keys are held while it runs (Ctrl+C passes); marked `: <its name>;` in the history | — |
 | Secrets reaching an assistant (D43) | Cernux never gives an assistant passwords; concealed text (SGR 8) removed from what it reads; the user's tab only from the consent on, and only with "Read" | Secrets printed by commands or shown in the terminal go to the assistant and its model's provider |
-| Supply chain | Lockfiles, pinned versions, CI audit, SBOM, checksums; new crate versions proposed only after a week | Upstream compromise |
+| Supply chain | Lockfiles, pinned versions, CI audit, SBOM, checksums; new crate versions proposed only after a week; the programs and the runtime that make the AppImage are downloaded by SHA-256 and the result is checked (`scripts/appimage.sh`; up to 0.3.7 the bundler downloaded them over HTTPS only) | Upstream compromise; the AppImage carries Ubuntu's libraries as they were when it was built, and gets newer ones only with a new version (.deb and .rpm use the system's) |
 
 ## Out of scope
 

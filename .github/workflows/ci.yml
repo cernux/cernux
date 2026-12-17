@@ -146,6 +146,9 @@ jobs:
         with:
           node-version: lts/*
           package-manager-cache: false
+      # Found here, every week, and not in the middle of a release.
+      - name: the programs that make the AppImage are still the ones checked
+        run: scripts/appimage.sh tools
       # npm audit only needs package-lock.json: nothing is installed in this job.
       - name: npm audit (runtime dependencies, shipped in the app)
         run: npm audit --omit=dev
