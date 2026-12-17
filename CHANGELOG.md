@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.8 — 2026-12-17
+
 **New**
 * Editing a host shows the password-manager entries found for it: choose the one it logs in with.
   The same list, where a locked manager is unlocked in place, is used for a manual connection's
