@@ -147,8 +147,22 @@ pub struct ProviderStatusView {
 pub async fn provider_status(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<ProviderStatusView> {
     data_window(&w)?;
     let p = st.provider(&id).await?;
+    // Asked by the user: one that did not answer is checked now (D49).
+    if let Some(u) = p.unanswered().filter(|u| u.is_marked()) {
+        u.end_check(p.answers().await);
+    }
     let (state, message, action) = p.status().await;
     Ok(ProviderStatusView { state, message, action })
+}
+
+/// Retry: forget that a password manager did not answer, so its next use tries it (D49).
+#[tauri::command]
+pub async fn provider_retry(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<()> {
+    data_window(&w)?;
+    if let Some(u) = st.provider(&id).await?.unanswered() {
+        u.clear();
+    }
+    Ok(())
 }
 
 /// Pair (KeePass) or unlock (Bitwarden: master password typed by the user, never stored).

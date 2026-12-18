@@ -27,6 +27,11 @@ automated tests use a simulated `bw`. The Bitwarden cloud itself was not tried y
    items whose URI/name/notes/text fields contain the exact IP (boundary-checked) and discards
    the rest of the output (including secrets) immediately.
 5. Connect: `bw sync` if needed → `bw get item <id>` → current password (never cached).
+   * **Server not answering** (DECISIONS D49): signing in and the first sync wait at most 30 s; a
+     later sync at most 10 s. Then the CLI's copy of the last sync that worked is used (the
+     search says so), or, without one, this manager is skipped. Neither is tried again until the
+     server answers: Cernux asks it (`GET /alive`, nothing secret) every 5 minutes while it is
+     unlocked; Retry, the master password or "Check status" try it at once.
 6. Lock / exit / next start after crash: `bw lock`, `bw logout`, directory deleted. When the
    computer is shutting down or you sign out, the directory is deleted without running `bw` (it
    would hold the shutdown back).

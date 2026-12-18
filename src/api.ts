@@ -171,6 +171,8 @@ export const api = {
   providerForgetPairing: (id: string) => invoke<void>("provider_forget_pairing", { id }),
   providerStatus: (id: string) =>
     invoke<{ state: ProviderState; message: string | null; action: ProviderAction | null }>("provider_status", { id }),
+  /** Forget that a manager did not answer: its next use tries it again. */
+  providerRetry: (id: string) => invoke<void>("provider_retry", { id }),
   providerAuthenticate: (id: string, password: string | null) =>
     invoke<{ state: ProviderState; message: string | null }>("provider_authenticate", { id, password }),
   providerLock: (id: string) => invoke<void>("provider_lock", { id }),

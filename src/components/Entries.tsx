@@ -73,7 +73,11 @@ export function ManagerActions(props: {
         {busy ? "Waiting for approval…" : m.action === "pair" ? "Pair" : "Sign in"}
       </button>
     );
-  if (m.action === "open_external_app" || m.action === "retry") return <button onClick={props.onRetry}>Retry</button>;
+  if (m.action === "open_external_app" || m.action === "retry")
+    return (
+      // A manager that did not answer is skipped until it does: Retry tries it now.
+      <button onClick={() => api.providerRetry(m.id).catch(() => {}).finally(props.onRetry)}>Retry</button>
+    );
   return null;
 }
 

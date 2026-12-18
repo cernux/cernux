@@ -38,7 +38,10 @@ Install the KeePassNatMsg plugin in KeePass 2.x, unlock the database, then add
 ## Protocol (as implemented)
 * Transport: Unix socket (owner must be the current user) or Windows named pipe; one JSON
   message per write; responses parsed as a JSON stream; unsolicited notifications ignored.
-* `change-public-keys` (plain) → per-session NaCl key exchange.
+* `change-public-keys` (plain) → per-session NaCl key exchange. KeePassXC answers it at once:
+  if it takes the connection but does not answer within 5 s (hanging), it is skipped from then
+  on, without waiting, until it answers again (checked every 5 minutes; Retry, Pair or "Check
+  status" try it at once; DECISIONS D49). Not running at all is said at once and never skipped.
 * Encrypted messages: `crypto_box` (X25519 + XSalsa20-Poly1305), libsodium layout
   `MAC‖ciphertext`, base64. Response nonce must equal request nonce incremented (LE).
 * `test-associate` with stored `{id, key}` before any `get-logins`.

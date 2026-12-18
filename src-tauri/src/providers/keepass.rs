@@ -27,6 +27,8 @@ use crate::model::{KeePassAssociation, ProviderInstance, ProviderKind, ProviderS
 use crate::secret::scrub_json;
 
 const MAX_MESSAGE: usize = 1024 * 1024; // KeePassXC SOCKET_BUFFER_SIZE
+/// The key exchange that opens a connection: KeePassXC answers it at once, without asking.
+const T_HANDSHAKE: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(5) };
 const T_NORMAL: Duration = Duration::from_secs(20);
 const T_INTERACTIVE: Duration = Duration::from_secs(120);
 
@@ -52,6 +54,9 @@ enum KpError {
     /// The app is locking (`close`): no new connection.
     Closed,
     Timeout,
+    /// It took the connection but did not answer the key exchange (hanging), now or before:
+    /// skipped until it answers (D49).
+    Unanswered,
     Code(i64, String),
     Protocol(&'static str),
 }
@@ -82,6 +87,7 @@ pub struct KeePassProvider {
     endpoint: Option<String>,
     inner: Mutex<Inner>,
     closed: std::sync::atomic::AtomicBool,
+    unanswered: reach::Unanswered,
 }
 
 /// Windows: an endpoint override must be a local named pipe. A UNC path (\\host\pipe\x) would
@@ -412,6 +418,7 @@ impl KeePassProvider {
             endpoint: inst.endpoint.clone(),
             inner: Mutex::new(Inner { conn: None, associations }),
             closed: std::sync::atomic::AtomicBool::new(false),
+            unanswered: reach::Unanswered::default(),
         }
     }
 
@@ -427,10 +434,29 @@ impl KeePassProvider {
         }
     }
 
+    /// A connection, unless it did not answer before (D49).
     async fn connect(&self) -> Result<Conn, KpError> {
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(KpError::Closed);
         }
+        if self.unanswered.is_marked() {
+            return Err(KpError::Unanswered);
+        }
+        match self.open().await {
+            Ok(c) => {
+                self.unanswered.clear();
+                Ok(c)
+            }
+            Err(KpError::Unanswered) => {
+                self.unanswered.mark();
+                Err(KpError::Unanswered)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Open a connection and exchange keys.
+    async fn open(&self) -> Result<Conn, KpError> {
         for ep in endpoints(self.flavor, &self.endpoint) {
             if let Ok(stream) = open_endpoint(&ep).await {
                 let secret = SecretKey::from(random::<32>());
@@ -445,7 +471,7 @@ impl KeePassProvider {
                     buf: Vec::new(),
                     waiting: false,
                 };
-                tokio::time::timeout(T_NORMAL, c.handshake()).await.map_err(|_| KpError::Timeout)??;
+                tokio::time::timeout(T_HANDSHAKE, c.handshake()).await.map_err(|_| KpError::Unanswered)??;
                 return Ok(c);
             }
         }
@@ -607,6 +633,7 @@ impl KeePassProvider {
                 Some(ProviderAction::OpenExternalApp),
             ),
             KpError::Timeout => (ProviderState::Error, format!("{app} did not answer in time."), Some(ProviderAction::Retry)),
+            KpError::Unanswered => (ProviderState::Offline, self.unanswered.note(app), Some(ProviderAction::Retry)),
             KpError::Closed => (ProviderState::Locked, "Cernux is locked.".into(), None),
             KpError::Code(E_DATABASE_NOT_OPENED, _) => (
                 ProviderState::Locked,
@@ -670,6 +697,7 @@ impl CredentialProvider for KeePassProvider {
     async fn authenticate(&self, _input: AuthInput) -> AuthOutcome {
         let mut inner = self.inner.lock().await;
         inner.conn = None; // fresh session for pairing
+        self.unanswered.clear(); // asked by the user: tried even if it did not answer before
         let res: Result<KeePassAssociation, KpError> = async {
             let conn = self.ensure_conn(&mut inner).await?;
             // Fails early (and asks KeePassXC to show its unlock dialog) if locked.
@@ -827,6 +855,16 @@ impl CredentialProvider for KeePassProvider {
         // Only drop our own session; KeePass itself is never locked by us.
         self.close();
         self.inner.lock().await.conn = None;
+    }
+
+    fn unanswered(&self) -> Option<&reach::Unanswered> {
+        Some(&self.unanswered)
+    }
+
+    /// A key exchange on a connection of its own (no pairing used, nothing asked). Not running
+    /// at all counts as an answer: the next use says so at once.
+    async fn answers(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst) || !matches!(self.open().await, Err(KpError::Unanswered))
     }
 }
 
@@ -1160,6 +1198,51 @@ mod tests {
         // No entry for the server: nothing asked.
         assert!(p.search(&HostQuery { address: "10.0.0.99".into(), port: 22 }).await.candidates.is_empty());
         assert_eq!(questions(), 0);
+    }
+
+    /// D49: a KeePassXC that takes the connection but does not answer is not waited for again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hanging_keepassxc_is_skipped_until_it_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("kp.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let accepted = std::sync::Arc::new(AtomicUsize::new(0));
+        let a = accepted.clone();
+        let hang = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                a.fetch_add(1, SeqCst);
+                held.push(s);
+            }
+        });
+        let p = KeePassProvider::new(&instance(&path.to_string_lossy()), vec![]);
+        let (state, msg, action) = p.status().await;
+        assert_eq!((state, action), (ProviderState::Offline, Some(ProviderAction::Retry)));
+        assert!(msg.unwrap().contains("KeePassXC did not answer (just now)"));
+        assert_eq!(accepted.load(SeqCst), 1);
+        // Skipped at once, without connecting.
+        let t = std::time::Instant::now();
+        assert_eq!(p.status().await.0, ProviderState::Offline);
+        assert!(t.elapsed() < Duration::from_millis(100));
+        assert_eq!(accepted.load(SeqCst), 1);
+        // The background check connects on its own.
+        assert!(!p.answers().await);
+        assert_eq!(accepted.load(SeqCst), 2);
+
+        // Running normally again: the check says so, and the next use connects.
+        hang.abort();
+        let _ = hang.await;
+        std::fs::remove_file(&path).unwrap();
+        mock_server(&path, std::sync::Arc::new(|_: &str, _: &Value| (0, Err(15))));
+        assert!(p.answers().await);
+        p.unanswered().unwrap().end_check(true);
+        assert_eq!(p.status().await.0, ProviderState::AuthRequired);
+        // Not running at all is no reason to skip it: that is said at once anyway.
+        std::fs::remove_file(&path).unwrap();
+        assert!(p.answers().await);
     }
 
     #[tokio::test]

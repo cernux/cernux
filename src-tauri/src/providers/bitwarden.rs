@@ -27,8 +27,15 @@ use crate::discovery::text_mentions_host;
 use crate::model::{ProviderInstance, ProviderSecret};
 use crate::secret::{scrub_json, Sensitive};
 
+/// Commands that work on the CLI's own copy of the vault (list, get, unlock, status).
 const CMD_TIMEOUT: Duration = Duration::from_secs(90);
+/// Commands that need the server: signing in, the first sync, creating an item.
+const NET_TIMEOUT: Duration = Duration::from_secs(30);
+/// A sync when the copy of an earlier one can be used instead: a slow server is not waited for.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(10);
 const SYNC_MAX_AGE: Duration = Duration::from_secs(30);
+/// Asked when no server is set (the background check of D49 only).
+const DEFAULT_SERVER: &str = "https://vault.bitwarden.com";
 const PW_ENV: &str = "SSHC_BW_MASTER";
 
 const PASSTHROUGH_ENV: &[&str] = &[
@@ -40,6 +47,8 @@ const PASSTHROUGH_ENV: &[&str] = &[
 struct Inner {
     session: Option<Zeroizing<String>>,
     last_sync: Option<Instant>,
+    /// The last sync that worked: the CLI keeps that copy until Cernux locks.
+    copy_from: Option<Instant>,
     /// Opt-in only (D18): master password kept in the encrypted app vault.
     stored_master: Option<Sensitive>,
 }
@@ -59,6 +68,8 @@ pub struct BitwardenProvider {
     closed: std::sync::atomic::AtomicBool,
     id: String,
     learned: SharedLearned,
+    /// The server did not answer: no sign-in or sync is tried until it does (D49).
+    unanswered: reach::Unanswered,
 }
 
 #[derive(Debug)]
@@ -72,6 +83,9 @@ enum BwErr {
     Failed(String),
     Locked,
     NotFound,
+    /// The server did not answer (now or before) and there is no copy to use: the text says
+    /// since when.
+    Unanswered(String),
 }
 
 struct BwOut {
@@ -347,11 +361,12 @@ impl BitwardenProvider {
             client_id,
             client_secret,
             runtime_dir,
-            inner: Mutex::new(Inner { session: None, last_sync: None, stored_master: None }),
+            inner: Mutex::new(Inner { session: None, last_sync: None, copy_from: None, stored_master: None }),
             id: inst.id.clone(),
             learned: SharedLearned::default(),
             remember_master: inst.remember_master_password,
             closed: std::sync::atomic::AtomicBool::new(false),
+            unanswered: reach::Unanswered::default(),
         }
     }
 
@@ -446,11 +461,11 @@ impl BitwardenProvider {
     }
 
     async fn run(&self, args: &[&str], env: &[(&str, &str)], session: Option<&str>) -> Result<BwOut, BwErr> {
-        self.run_input(args, env, session, None).await
+        self.run_with(args, env, session, None, CMD_TIMEOUT).await
     }
 
     /// `input`: written to the CLI's standard input (secrets never go on the command line).
-    async fn run_input(&self, args: &[&str], env: &[(&str, &str)], session: Option<&str>, input: Option<&[u8]>) -> Result<BwOut, BwErr> {
+    async fn run_with(&self, args: &[&str], env: &[(&str, &str)], session: Option<&str>, input: Option<&[u8]>, limit: Duration) -> Result<BwOut, BwErr> {
         // Also catches configurations saved by older versions (e.g. a certificate in the CLI path).
         self.check_paths().map_err(BwErr::Failed)?;
         self.ensure_runtime_dir()?;
@@ -525,7 +540,7 @@ impl BitwardenProvider {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(Self::spawn_error(&exe, &e)),
             };
-            let out = super::cli::finish(child, input, CMD_TIMEOUT).await.map_err(|e| match e {
+            let out = super::cli::finish(child, input, limit).await.map_err(|e| match e {
                 super::cli::WaitErr::Timeout => BwErr::Timeout,
                 super::cli::WaitErr::Io(_) => BwErr::Failed("Bitwarden CLI failed".into()),
             })?;
@@ -544,6 +559,34 @@ impl BitwardenProvider {
         } else {
             BwErr::Failed(first_line(&out.stderr))
         }
+    }
+
+    /// The server could not be reached (Node's network errors, or a proxy in front of a server
+    /// that is down). Only matched, never copied into messages.
+    fn unreachable(out: &BwOut) -> bool {
+        if matches!(Self::failure(out), BwErr::Tls) {
+            return false;
+        }
+        let text = format!("{}\n{}", out.stderr, String::from_utf8_lossy(&out.stdout)).to_ascii_lowercase();
+        [
+            "econnrefused", "enotfound", "etimedout", "ehostunreach", "enetunreach", "eai_again", "econnreset", "socket hang up",
+            "fetch failed", "failed to fetch", "network error", "bad gateway", "service unavailable", "gateway timeout", "gateway time-out",
+        ]
+        .iter()
+        .any(|m| text.contains(m))
+    }
+
+    fn skipped(&self) -> BwErr {
+        BwErr::Unanswered(self.unanswered.note("The server"))
+    }
+
+    /// The server did not answer and the copy of the last sync is used.
+    fn copy_note(&self, copy_from: Instant) -> String {
+        let when = self.unanswered.since().map_or("just now".into(), reach::ago);
+        format!(
+            "The server did not answer ({when}): entries from the last sync, {}. Cernux checks it every 5 minutes.",
+            reach::ago(copy_from)
+        )
     }
 
     fn classify_failure(out: &BwOut) -> BwErr {
@@ -573,31 +616,56 @@ impl BitwardenProvider {
         let (Some(id), Some(sec)) = (&self.client_id, &self.client_secret) else {
             return Err(BwErr::Failed("API key not configured".into()));
         };
+        // Signing in needs the server: not while it is marked as not answering.
+        if self.unanswered.is_marked() {
+            return Err(self.skipped());
+        }
         if let Some(url) = &self.server_url {
             let out = self.run(&["config", "server", url], &[], None).await?;
             if !out.ok {
                 return Err(Self::failure(&out));
             }
         }
-        let out = self
-            .run(&["login", "--apikey"], &[("BW_CLIENTID", id.expose()), ("BW_CLIENTSECRET", sec.expose())], None)
-            .await?;
-        if !out.ok {
-            return Err(Self::failure(&out));
+        let env = [("BW_CLIENTID", id.expose()), ("BW_CLIENTSECRET", sec.expose())];
+        match self.run_with(&["login", "--apikey"], &env, None, None, NET_TIMEOUT).await {
+            Ok(out) if out.ok => {
+                self.unanswered.clear();
+                Ok(())
+            }
+            Ok(out) if !Self::unreachable(&out) => Err(Self::failure(&out)),
+            Ok(_) | Err(BwErr::Timeout) => {
+                self.unanswered.mark();
+                Err(self.skipped())
+            }
+            Err(e) => Err(e),
         }
-        Ok(())
     }
 
-    async fn sync_if_needed(&self, inner: &mut Inner, session: &str) -> Result<(), BwErr> {
+    /// Bring the CLI's copy up to date when it may be stale. `Ok(Some(note))`: the server did
+    /// not answer, now or before (D49), and the copy of the last sync that worked is used.
+    async fn sync_if_needed(&self, inner: &mut Inner, session: &str) -> Result<Option<String>, BwErr> {
         if inner.last_sync.is_some_and(|t| t.elapsed() < SYNC_MAX_AGE) {
-            return Ok(());
+            return Ok(None);
         }
-        let out = self.run(&["sync"], &[], Some(session)).await?;
-        if !out.ok {
-            return Err(Self::classify_failure(&out));
+        if !self.unanswered.is_marked() {
+            let limit = if inner.copy_from.is_some() { SYNC_TIMEOUT } else { NET_TIMEOUT };
+            match self.run_with(&["sync"], &[], Some(session), None, limit).await {
+                Ok(out) if out.ok => {
+                    let now = Instant::now();
+                    inner.last_sync = Some(now);
+                    inner.copy_from = Some(now);
+                    self.unanswered.clear();
+                    return Ok(None);
+                }
+                Ok(out) if !Self::unreachable(&out) => return Err(Self::classify_failure(&out)),
+                Ok(_) | Err(BwErr::Timeout) => self.unanswered.mark(),
+                Err(e) => return Err(e),
+            }
         }
-        inner.last_sync = Some(Instant::now());
-        Ok(())
+        match inner.copy_from {
+            Some(t) => Ok(Some(self.copy_note(t))),
+            None => Err(self.skipped()),
+        }
     }
 
     fn is_closed(&self) -> bool {
@@ -641,6 +709,7 @@ impl BitwardenProvider {
                 Some(ProviderAction::EnterMasterPassword),
             ),
             BwErr::NotFound => (ProviderState::NotFound, "Not found.".into(), None),
+            BwErr::Unanswered(m) => (ProviderState::Offline, m, Some(ProviderAction::Retry)),
             BwErr::Failed(m) => (ProviderState::Error, format!("Bitwarden CLI: {m}"), Some(ProviderAction::Retry)),
         }
     }
@@ -674,7 +743,14 @@ impl CredentialProvider for BitwardenProvider {
             Err((s, m, a)) => return (s, Some(m), a),
         };
         match self.status_str(Some(&session)).await {
-            Ok(s) if s == "unlocked" => (ProviderState::Ready, None, None),
+            Ok(s) if s == "unlocked" => match (self.unanswered.is_marked(), inner.copy_from) {
+                (false, _) => (ProviderState::Ready, None, None),
+                (true, Some(t)) => (ProviderState::Ready, Some(self.copy_note(t)), None),
+                (true, None) => {
+                    let (s, m, a) = Self::not_ready(self.skipped());
+                    (s, Some(m), a)
+                }
+            },
             Ok(_) => {
                 inner.session = None;
                 let (s, m, a) = Self::not_ready(BwErr::Locked);
@@ -692,6 +768,8 @@ impl CredentialProvider for BitwardenProvider {
             return AuthOutcome { state: ProviderState::Locked, message: Some("Master password required.".into()), updated_secret: None };
         };
         let mut inner = self.inner.lock().await;
+        // Asked by the user: the server is tried even if it did not answer before.
+        self.unanswered.clear();
         let res = self.unlock_with(&mut inner, pw.expose()).await;
         match res {
             Ok(()) => {
@@ -720,8 +798,8 @@ impl CredentialProvider for BitwardenProvider {
             Ok(s) => s,
             Err((s, m, a)) => return SearchOutcome::not_ready(s, m, a),
         };
-        let res: Result<Vec<Candidate>, BwErr> = async {
-            self.sync_if_needed(&mut inner, &session).await?;
+        let res: Result<(Vec<Candidate>, Option<String>), BwErr> = async {
+            let note = self.sync_if_needed(&mut inner, &session).await?;
             let out = self.run(&["list", "items", "--search", &query.address], &[], Some(&session)).await?;
             if !out.ok {
                 return Err(Self::classify_failure(&out));
@@ -738,11 +816,11 @@ impl CredentialProvider for BitwardenProvider {
                 })
                 .unwrap_or_default();
             scrub_json(&mut v);
-            Ok(cands)
+            Ok((cands, note))
         }
         .await;
         match res {
-            Ok(c) => SearchOutcome { state: ProviderState::Ready, candidates: c, complete: true, message: None, action: None },
+            Ok((c, note)) => SearchOutcome { state: ProviderState::Ready, candidates: c, complete: true, message: note, action: None },
             Err(e) => {
                 if matches!(e, BwErr::Locked) {
                     inner.session = None;
@@ -766,7 +844,8 @@ impl CredentialProvider for BitwardenProvider {
             Ok(s) => s,
             Err((state, message, action)) => return Err(ResolveError::Unavailable { state, message, action }),
         };
-        // Always fetch the current value (A16): sync if the local copy may be stale.
+        // Always fetch the current value (A16): sync if the local copy may be stale. If the
+        // server does not answer, the copy of the last sync is all there is (D49).
         self.sync_if_needed(&mut inner, &session).await.map_err(unavailable)?;
         let out = self.run(&["get", "item", credential_ref], &[], Some(&session)).await.map_err(unavailable)?;
         if !out.ok {
@@ -816,7 +895,7 @@ impl CredentialProvider for BitwardenProvider {
         let json = json?;
         let encoded = Zeroizing::new(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, json.as_slice()).into_bytes());
         drop(json);
-        let out = self.run_input(&["create", "item"], &[], Some(&session), Some(&encoded)).await.map_err(|e| Self::not_ready(e).1)?;
+        let out = self.run_with(&["create", "item"], &[], Some(&session), Some(&encoded), NET_TIMEOUT).await.map_err(|e| Self::not_ready(e).1)?;
         if !out.ok {
             return Err(Self::not_ready(Self::classify_failure(&out)).1);
         }
@@ -842,6 +921,18 @@ impl CredentialProvider for BitwardenProvider {
             let _ = std::fs::remove_dir_all(&self.runtime_dir);
         }
         inner.last_sync = None;
+        inner.copy_from = None;
+    }
+
+    fn unanswered(&self) -> Option<&reach::Unanswered> {
+        Some(&self.unanswered)
+    }
+
+    async fn answers(&self) -> bool {
+        if self.is_closed() {
+            return true;
+        }
+        reach::server_answers(self.server_url.as_deref().unwrap_or(DEFAULT_SERVER), "/alive", self.ca_cert_path.as_deref()).await
     }
 }
 
@@ -865,12 +956,15 @@ case "$1" in
     else echo '{"status":"locked"}'; fi ;;
   config) echo "$3" > "$D/server" ;;
   login)
+    [ -e "$D/../down" ] && { echo "request to https://vault.example.test/identity/connect/token failed, reason: connect ECONNREFUSED 127.0.0.1:443" >&2; exit 1; }
     [ "$BW_CLIENTID" = "user.cid" ] && [ "$BW_CLIENTSECRET" = "csecret" ] || { echo "bad key" >&2; exit 1; }
     touch "$D/logged" ;;
   unlock)
     [ "$SSHC_BW_MASTER" = "master-pw" ] || { echo "Invalid master password." >&2; exit 1; }
     rm -f "$D/locked"; printf 'SESSIONKEY-0123456789' ;;
-  sync) [ "$BW_SESSION" = "SESSIONKEY-0123456789" ] || { echo "Vault is locked." >&2; exit 1; }; echo "Syncing complete." ;;
+  sync)
+    [ -e "$D/../down" ] && { echo "request to https://vault.example.test/api/sync failed, reason: getaddrinfo ENOTFOUND vault.example.test" >&2; exit 1; }
+    [ "$BW_SESSION" = "SESSIONKEY-0123456789" ] || { echo "Vault is locked." >&2; exit 1; }; echo "Syncing complete." ;;
   list)
     [ "$BW_SESSION" = "SESSIONKEY-0123456789" ] || { echo "Vault is locked." >&2; exit 1; }
     cat <<'EOF'
@@ -979,6 +1073,63 @@ esac
         let ca = std::fs::read_to_string(d.path().join("rt").join("ca.log")).unwrap();
         assert!(ca.lines().all(|l| l.ends_with("extra-ca.pem 1")), "{ca}");
         assert!(p.validate_config().is_ok());
+    }
+
+    /// D49: a server that does not answer is not waited for again; the copy of the last sync is
+    /// used while there is one.
+    #[tokio::test]
+    async fn a_server_that_does_not_answer_is_not_waited_for_again() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("rt")).unwrap();
+        let down = d.path().join("rt").join("down");
+        let q = HostQuery { address: "10.0.0.11".into(), port: 22 };
+        let net_calls = || {
+            let log = std::fs::read_to_string(d.path().join("rt").join("argv.log")).unwrap_or_default();
+            log.lines().filter(|l| l.starts_with("sync") || l.starts_with("login")).count()
+        };
+        let pw = || AuthInput::MasterPassword(Sensitive::new("master-pw".into()));
+        let p = provider(d.path());
+
+        // Down before the first sign-in: nothing to fall back on.
+        std::fs::write(&down, "").unwrap();
+        let o = p.authenticate(pw()).await;
+        assert_eq!(o.state, ProviderState::Offline);
+        assert!(o.message.unwrap().contains("did not answer (just now): skipped"));
+        // The remembered master password unlocks on its own: not even tried while marked.
+        p.inner.lock().await.stored_master = Some(Sensitive::new("master-pw".into()));
+        let n = net_calls();
+        let s = p.search(&q).await;
+        assert!(!s.complete && s.state == ProviderState::Offline && s.action == Some(ProviderAction::Retry));
+        assert_eq!(net_calls(), n);
+
+        // Typing the master password tries again.
+        std::fs::remove_file(&down).unwrap();
+        assert_eq!(p.authenticate(pw()).await.state, ProviderState::Ready);
+        let s = p.search(&q).await;
+        assert!(s.complete && s.message.is_none());
+
+        // Down now: the copy of the last sync is used, and the sync is not tried again.
+        std::fs::write(&down, "").unwrap();
+        p.inner.lock().await.last_sync = None;
+        let s = p.search(&q).await;
+        assert!(s.complete && s.state == ProviderState::Ready);
+        assert_eq!(s.candidates.iter().map(|c| c.credential_ref.as_str()).collect::<Vec<_>>(), vec!["id-1", "id-3"]);
+        assert!(s.message.unwrap().contains("entries from the last sync, just now"));
+        let n = net_calls();
+        p.inner.lock().await.last_sync = None;
+        assert!(p.search(&q).await.complete);
+        assert_eq!(&*p.resolve("id-1", &q).await.unwrap().password, "NEW-P1");
+        let st = p.status().await;
+        assert_eq!(st.0, ProviderState::Ready);
+        assert!(st.1.unwrap().contains("last sync"));
+        assert_eq!(net_calls(), n);
+
+        // It answers again (the background check): the next search syncs.
+        std::fs::remove_file(&down).unwrap();
+        p.unanswered().unwrap().end_check(true);
+        let s = p.search(&q).await;
+        assert!(s.complete && s.message.is_none());
+        assert_eq!(net_calls(), n + 1);
     }
 
     #[tokio::test]

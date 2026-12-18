@@ -181,6 +181,7 @@ pub fn run() {
             }
             let _ = st.app.set(app.handle().clone());
             st.spawn_auto_lock();
+            st.spawn_manager_checks();
             #[cfg(unix)]
             exit_on_signals(app.handle().clone());
             sources::spawn_watcher(st.clone());
@@ -281,6 +282,7 @@ pub fn run() {
             commands::provider_delete,
             commands::provider_forget_pairing,
             commands::provider_status,
+            commands::provider_retry,
             commands::provider_authenticate,
             commands::provider_lock,
             commands::profile_save,

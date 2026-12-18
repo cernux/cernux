@@ -9,6 +9,7 @@ pub mod cli;
 pub mod keepass;
 pub mod onepassword;
 pub mod passbolt;
+pub mod reach;
 
 use std::sync::Arc;
 
@@ -155,6 +156,16 @@ pub trait CredentialProvider: Send + Sync {
     /// Create a login entry and return its reference. Only on an explicit choice of the user.
     async fn save_login(&self, _login: &NewLogin<'_>) -> Result<String, String> {
         Err("This password manager cannot create entries.".into())
+    }
+    /// Managers that can be found unreachable (a server, or an app that hangs) keep that here:
+    /// their calls skip them at once until they answer again (D49).
+    fn unanswered(&self) -> Option<&reach::Unanswered> {
+        None
+    }
+    /// Does it answer now? A light check without the user's secrets, made in the background
+    /// while it is marked as not answering.
+    async fn answers(&self) -> bool {
+        true
     }
 }
 

@@ -65,6 +65,7 @@ the ID, Name, Username and URI columns, and `passbolt get resource --id <id>`.
 | "This Passbolt account asks for a second factor" | Not supported yet (see above). |
 | "The Passbolt CLI does not trust the server's certificate" | Select the CA certificate file (Linux) or install the CA in the system. |
 | "The Passbolt CLI (passbolt) was not found" | Install it, or set its path in the password manager's settings. |
+| "The Passbolt server did not answer (…): skipped until it answers again" | It could not be reached (Cernux waits 30 s for it). It is not asked again, and does not hold up a connection, until it answers: Cernux checks every 5 minutes while it is unlocked; Retry or your passphrase try it at once. |
 
 ## Validation
 

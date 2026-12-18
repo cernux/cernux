@@ -23,7 +23,10 @@ use super::*;
 use crate::discovery::text_mentions_host;
 use crate::secret::{scrub_json, Sensitive};
 
-const CMD_TIMEOUT: Duration = Duration::from_secs(90);
+/// The whole command, decrypting included. The tool's own limit for talking to the server is
+/// [`NET_TIMEOUT`], after which it reports the server as not reachable.
+const CMD_TIMEOUT: Duration = Duration::from_secs(60);
+const NET_TIMEOUT: &str = "30s";
 
 pub struct PassboltProvider {
     server_url: Option<String>,
@@ -33,6 +36,8 @@ pub struct PassboltProvider {
     runtime_dir: PathBuf,
     passphrase: Mutex<Option<Sensitive>>,
     closed: std::sync::atomic::AtomicBool,
+    /// The server did not answer: skipped until it does (D49).
+    unanswered: reach::Unanswered,
 }
 
 #[derive(Debug)]
@@ -44,7 +49,8 @@ enum PbErr {
     Tls,
     Offline,
     NotFound,
-    Timeout,
+    /// The server did not answer (now or before): the text says since when.
+    Unanswered(String),
     Failed(String),
 }
 
@@ -86,7 +92,7 @@ fn not_ready(e: PbErr) -> (ProviderState, String, Option<ProviderAction>) {
         ),
         PbErr::Offline => (ProviderState::Offline, "The Passbolt server cannot be reached.".into(), Some(ProviderAction::Retry)),
         PbErr::NotFound => (ProviderState::NotFound, "Not found.".into(), None),
-        PbErr::Timeout => (ProviderState::Offline, "The Passbolt CLI did not answer in time.".into(), Some(ProviderAction::Retry)),
+        PbErr::Unanswered(m) => (ProviderState::Offline, m, Some(ProviderAction::Retry)),
         PbErr::Failed(m) => (ProviderState::Error, format!("Passbolt CLI: {m}"), Some(ProviderAction::Retry)),
     }
 }
@@ -127,6 +133,7 @@ impl PassboltProvider {
             runtime_dir,
             passphrase: Mutex::new(None),
             closed: std::sync::atomic::AtomicBool::new(false),
+            unanswered: reach::Unanswered::default(),
         }
     }
 
@@ -134,10 +141,18 @@ impl PassboltProvider {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Run `passbolt <args>` with the passphrase on standard input.
+    fn skipped(&self) -> PbErr {
+        PbErr::Unanswered(self.unanswered.note("The Passbolt server"))
+    }
+
+    /// Run `passbolt <args>` with the passphrase on standard input. Not at all while the server
+    /// is marked as not answering; a failure to reach it marks it.
     async fn passbolt(&self, args: &[&str], passphrase: &Sensitive) -> Result<CliOut, PbErr> {
         if self.is_closed() {
             return Err(PbErr::NoPassphrase);
+        }
+        if self.unanswered.is_marked() {
+            return Err(self.skipped());
         }
         let (Some(url), Some(key)) = (&self.server_url, &self.key_path) else {
             return Err(PbErr::Failed("the server address and the private key file are required".into()));
@@ -146,7 +161,7 @@ impl PassboltProvider {
         let config = self.runtime_dir.join("cernux-passbolt.toml");
         let config = config.to_string_lossy().to_string();
         let mut full: Vec<&str> = args.to_vec();
-        full.extend(["--config", config.as_str(), "--serverAddress", url.as_str(), "--userPrivateKeyFile", key.as_str(), "--mfaMode", "none", "--timeout", "60s"]);
+        full.extend(["--config", config.as_str(), "--serverAddress", url.as_str(), "--userPrivateKeyFile", key.as_str(), "--mfaMode", "none", "--timeout", NET_TIMEOUT]);
         let names: &[&str] = if cfg!(windows) { &["passbolt.exe"] } else { &["passbolt"] };
         let exes = cli::executables(names, self.cli_path.as_deref());
         // Go reads extra trusted CAs from SSL_CERT_FILE on Linux and other Unix systems.
@@ -160,11 +175,24 @@ impl PassboltProvider {
         }
         let mut input = Zeroizing::new(passphrase.expose().as_bytes().to_vec());
         input.push(b'\n');
-        cli::run(&exes, &full, &env, Some(&input), &self.runtime_dir, CMD_TIMEOUT).await.map_err(|e| match e {
-            CliErr::NotInstalled => PbErr::NotInstalled,
-            CliErr::Timeout => PbErr::Timeout,
-            CliErr::Failed(m) => PbErr::Failed(m),
-        })
+        match cli::run(&exes, &full, &env, Some(&input), &self.runtime_dir, CMD_TIMEOUT).await {
+            Ok(out) if out.ok => {
+                self.unanswered.clear();
+                Ok(out)
+            }
+            Ok(out) if matches!(classify(&out), PbErr::Offline) => {
+                self.unanswered.mark();
+                Err(self.skipped())
+            }
+            // It answered (an error the callers read), or failed before reaching the server.
+            Ok(out) => Ok(out),
+            Err(CliErr::Timeout) => {
+                self.unanswered.mark();
+                Err(self.skipped())
+            }
+            Err(CliErr::NotInstalled) => Err(PbErr::NotInstalled),
+            Err(CliErr::Failed(m)) => Err(PbErr::Failed(m)),
+        }
     }
 
     async fn current_passphrase(&self) -> Result<Sensitive, PbErr> {
@@ -202,6 +230,10 @@ impl CredentialProvider for PassboltProvider {
             let (s, m, a) = not_ready(PbErr::NoPassphrase);
             return (s, Some(m), a);
         }
+        if self.unanswered.is_marked() {
+            let (s, m, a) = not_ready(self.skipped());
+            return (s, Some(m), a);
+        }
         (ProviderState::Ready, None, None)
     }
 
@@ -209,6 +241,8 @@ impl CredentialProvider for PassboltProvider {
         let AuthInput::MasterPassword(pw) = input else {
             return AuthOutcome { state: ProviderState::Locked, message: Some("Enter your Passbolt passphrase.".into()), updated_secret: None };
         };
+        // Asked by the user: the server is tried even if it did not answer before.
+        self.unanswered.clear();
         // Check it by logging in (listing folders is the smallest call that needs the key).
         let res = match self.passbolt(&["list", "folder", "--json"], &pw).await {
             Ok(out) if out.ok => Ok(()),
@@ -316,6 +350,17 @@ impl CredentialProvider for PassboltProvider {
         *self.passphrase.lock().await = None;
         let _ = std::fs::remove_dir_all(&self.runtime_dir);
     }
+
+    fn unanswered(&self) -> Option<&reach::Unanswered> {
+        Some(&self.unanswered)
+    }
+
+    async fn answers(&self) -> bool {
+        match &self.server_url {
+            Some(url) if !self.is_closed() => reach::server_answers(url, "/healthcheck/status.json", self.ca_cert_path.as_deref()).await,
+            _ => true,
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -330,6 +375,7 @@ mod tests {
 LOG="$(dirname "$0")/argv.log"
 echo "$@" >> "$LOG"
 read -r PW
+[ -e "$(dirname "$0")/down" ] && { echo 'Error: Login: Get "https://passbolt.example.test/auth/verify.json": dial tcp: lookup passbolt.example.test: no such host' >&2; exit 1; }
 [ "$PW" = "correct horse" ] || { echo "Error: Login: Decrypting User Private Key: openpgp: invalid data: private key checksum failure" >&2; exit 1; }
 case "$1 $2" in
   "list folder") echo '[]' ;;
@@ -414,5 +460,58 @@ esac
         let mut bad = inst.clone();
         bad.key_path = Some(exe.to_string_lossy().into());
         assert!(PassboltProvider::new(&bad, d.path().join("x")).validate_config().unwrap_err().contains("not an OpenPGP private key"));
+    }
+
+    /// D49: a server that cannot be reached is not asked again until it answers.
+    #[tokio::test]
+    async fn a_server_that_does_not_answer_is_skipped_until_it_does() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("passbolt");
+        std::fs::write(&exe, FAKE_PASSBOLT).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let key = d.path().join("passbolt_private.asc");
+        std::fs::write(&key, "-----BEGIN PGP PRIVATE KEY BLOCK-----\nfictitious\n-----END PGP PRIVATE KEY BLOCK-----\n").unwrap();
+        // The background check asks this server (its certificate is not trusted: an answer all the same).
+        let port = crate::net::testing::serve(&crate::net::testing::pki(), "200 OK", b"{}".to_vec()).await;
+        let mut inst = ProviderInstance::new_kind(ProviderKind::Passbolt, "Passbolt");
+        inst.server_url = Some(format!("https://localhost:{port}"));
+        inst.key_path = Some(key.to_string_lossy().into());
+        inst.cli_path = Some(exe.to_string_lossy().into());
+        let p = PassboltProvider::new(&inst, d.path().join("pb-1"));
+        let q = HostQuery { address: "10.20.0.11".into(), port: 22 };
+        let calls = || std::fs::read_to_string(d.path().join("argv.log")).unwrap_or_default().lines().count();
+        let down = d.path().join("down");
+        let pw = || AuthInput::MasterPassword(Sensitive::new("correct horse".into()));
+        assert_eq!(p.authenticate(pw()).await.state, ProviderState::Ready);
+
+        std::fs::write(&down, "").unwrap();
+        let s = p.search(&q).await;
+        assert!(!s.complete && s.state == ProviderState::Offline && s.action == Some(ProviderAction::Retry));
+        assert!(s.message.unwrap().contains("did not answer (just now): skipped"));
+        let n = calls();
+        // Skipped at once: the tool is not run again.
+        assert!(!p.search(&q).await.complete);
+        let Err(ResolveError::Unavailable { state, .. }) = p.resolve("11111111-2222-3333-4444-555555555555", &q).await else { panic!() };
+        assert_eq!(state, ProviderState::Offline);
+        assert_eq!(p.status().await.0, ProviderState::Offline);
+        assert_eq!(calls(), n);
+
+        // The background check: the server answers again.
+        std::fs::remove_file(&down).unwrap();
+        assert!(p.answers().await);
+        p.unanswered().unwrap().end_check(true);
+        assert!(p.search(&q).await.complete);
+
+        // Retry forgets it at once; so does unlocking again.
+        std::fs::write(&down, "").unwrap();
+        assert!(!p.search(&q).await.complete);
+        std::fs::remove_file(&down).unwrap();
+        p.unanswered().unwrap().clear();
+        assert!(p.search(&q).await.complete);
+        std::fs::write(&down, "").unwrap();
+        assert!(!p.search(&q).await.complete);
+        std::fs::remove_file(&down).unwrap();
+        assert_eq!(p.authenticate(pw()).await.state, ProviderState::Ready);
+        assert!(p.search(&q).await.complete);
     }
 }

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**Changed: password managers**
+* A password manager that does not answer is not waited for again: its server could not be
+  reached, or its app hangs. Searches and connections skip it at once and go on with the others,
+  until it answers. Cernux checks it every 5 minutes while it is unlocked; Retry tries it at once.
+* Vaultwarden/Bitwarden: when the server does not answer, the entries come from the last sync
+  that worked (the search says so), instead of the whole search failing.
+* Shorter waits for a manager that does not answer: Vaultwarden/Bitwarden 30 s (10 s for a sync
+  when an earlier one can be used), Passbolt 30 s, KeePassXC 5 s to connect. Questions that wait
+  for you (KeePassXC, 1Password) keep their time.
+
 ## 0.3.9 — 2026-12-18
 
 **Changed: AI assistants**

@@ -679,6 +679,37 @@ impl AppState {
         });
     }
 
+    /// Password managers that did not answer are checked again in the background, each every
+    /// `reach::CHECK_EVERY`, only while Cernux is unlocked (D49). The checks run on their own
+    /// tasks: a slow one never holds up another, nor the lock.
+    pub fn spawn_manager_checks(self: &Arc<Self>) {
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                if !me.is_unlocked() {
+                    continue;
+                }
+                let due: Vec<_> = me
+                    .providers
+                    .read()
+                    .await
+                    .values()
+                    .filter(|p| p.unanswered().is_some_and(|u| u.claim_check()))
+                    .cloned()
+                    .collect();
+                for p in due {
+                    tauri::async_runtime::spawn(async move {
+                        let answered = p.answers().await;
+                        if let Some(u) = p.unanswered() {
+                            u.end_check(answered);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     pub async fn provider(&self, id: &str) -> AppResult<Arc<dyn CredentialProvider>> {
         self.require_unlocked()?;
         self.providers
