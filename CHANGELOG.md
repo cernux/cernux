@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.9 — 2026-12-18
+
 **Changed: AI assistants**
 * Reading a terminal gives an assistant only what it has not received yet: commands, keys and the
   new "new output" read no longer repeat earlier output. Reading the last lines takes, by default,
