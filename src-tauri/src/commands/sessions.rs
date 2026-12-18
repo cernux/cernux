@@ -23,6 +23,25 @@ pub async fn connect_start(w: WebviewWindow, st: S<'_>, request: ConnectRequest,
     Ok(id)
 }
 
+/// Whether an SSH server answers at a saved host's or connection's address now (D50): a dropped
+/// tab or a connection that could not reach it waits with this, nothing else is sent (no password
+/// manager is asked, no login). `ok: false` with why; an error when the host no longer exists.
+#[derive(Serialize)]
+pub struct ProbeResult {
+    ok: bool,
+    message: String,
+}
+
+#[tauri::command]
+pub async fn host_probe(w: WebviewWindow, st: S<'_>, target: connect::Target) -> AppResult<ProbeResult> {
+    main_only(&w)?;
+    let (address, port) = st.read(|s| connect::target_address(s, &target)).await??;
+    Ok(match connect::probe(&address, port).await {
+        Ok(()) => ProbeResult { ok: true, message: String::new() },
+        Err(message) => ProbeResult { ok: false, message },
+    })
+}
+
 #[tauri::command]
 pub async fn connect_respond(w: WebviewWindow, st: S<'_>, request_id: String, response: ConnectResponse) -> AppResult<()> {
     main_only(&w)?;

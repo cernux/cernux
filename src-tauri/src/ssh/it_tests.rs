@@ -130,6 +130,7 @@ fn req_m(cred: CredentialChoice, sudo: Option<SudoSource>, sudo_method: SudoMeth
         rows: 30,
         purpose: Default::default(),
         replace_key: None,
+        continues: None,
     }
 }
 
@@ -1231,6 +1232,7 @@ async fn ssh_it_key_then_password_and_saved_password() {
         rows: 30,
         purpose: Default::default(),
         replace_key: None,
+        continues: None,
     };
     let evs = drive(&h, preq("p-dave"), vec![("key_passphrase", Some("key-pass-123".into()))], false).await;
     assert!(has(&evs, "connected"), "saved password used after the key: {evs:?}");
@@ -1655,5 +1657,80 @@ async fn ssh_it_ai_tools() {
     // The assistants' terminals end with their session.
     h.app.sessions.close(&sid).await.unwrap();
     assert!(term.is_closed() && term_b.is_closed() && term_c.is_closed());
+    h.app.sessions.close_all().await;
+}
+
+/// The next "closed" event of an attached view.
+async fn closed_event(rx: &mut mpsc::UnboundedReceiver<Value>) -> Value {
+    loop {
+        let v = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await.expect("the session ends in time").expect("view channel");
+        if v["type"] == "closed" {
+            return v;
+        }
+    }
+}
+
+fn connected_id(evs: &[Value]) -> String {
+    evs.iter().find(|e| e["type"] == "connected").unwrap_or_else(|| panic!("{evs:?}"))["session_id"].as_str().unwrap().to_string()
+}
+
+/// D50: a connection lost under the shell (its process on the server killed, as when the server
+/// goes down) is reported as lost to the view that sees it; a shell that ends, or a session Cernux
+/// closes, is not. The session connected again in its place starts with its output and how it
+/// ended. A server is waited for with `probe` (nothing but its greeting).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_lost_connection_and_the_session_that_goes_on() {
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    assert_eq!(connect::probe(&addr, port).await, Ok(()), "the SSH server answers");
+    let free = std::net::TcpListener::bind((addr.as_str(), 0)).unwrap().local_addr().unwrap().port();
+    let e = connect::probe(&addr, free).await.unwrap_err();
+    assert!(e.starts_with("Could not connect"), "{e}");
+    let target = h.app.read(|s| connect::target_address(s, &Target::Host { host_id: "h1".into() })).await.unwrap().unwrap();
+    assert_eq!(target, (addr.clone(), port));
+
+    let pw = || vec![("password", Some("alice-pass-123".to_string()))];
+    let sid = connected_id(&drive(&h, req(CredentialChoice::AskPassword, None), pw(), true).await);
+    // Shown before the end (killing the server's process at once could lose output still on its way).
+    let out = run_cmd(&h, &sid, "echo drop-$((6*7))\n", "drop-42").await;
+    assert!(out.contains("drop-42"), "{out:?}");
+    let (ch, mut rx) = json_channel::<TermEvent>();
+    h.app.sessions.attach(&sid, ch, "main".into()).unwrap();
+    h.app.sessions.get(&sid).unwrap().send(b"kill -9 $PPID\n").await.unwrap();
+    let closed = closed_event(&mut rx).await;
+    assert_eq!(closed["lost"], true, "{closed}");
+    assert_eq!(closed["reason"], "Connection lost.", "{closed}");
+    // Attached again (another window, after unlocking): it never connects again by itself.
+    let (ch, mut rx) = json_channel::<TermEvent>();
+    h.app.sessions.attach(&sid, ch, "main".into()).unwrap();
+    assert_eq!(closed_event(&mut rx).await["lost"], false);
+
+    // Connected again in its place: the old output, how it ended, then the new shell.
+    let mut again = req(CredentialChoice::AskPassword, None);
+    again.continues = Some(sid.clone());
+    let sid2 = connected_id(&drive(&h, again, pw(), false).await);
+    let out = run_cmd(&h, &sid2, "echo after-$((6*7))\n", "after-42").await;
+    let at = |what: &str| out.find(what).unwrap_or_else(|| panic!("{what} missing: {out:?}"));
+    assert!(at("drop-42") < at("[Connection lost.]") && at("[Connection lost.]") < at("after-42"), "{out:?}");
+    // Only an ended session of the same host is carried over.
+    h.app.sessions.close(&sid).await.unwrap();
+    let mut other = req(CredentialChoice::AskPassword, None);
+    other.continues = Some(sid2.clone());
+    let sid3 = connected_id(&drive(&h, other, pw(), false).await);
+    let out = run_cmd(&h, &sid3, "echo third\n", "third").await;
+    assert!(!out.contains("after-42"), "a session still open is not carried over: {out:?}");
+
+    // The shell ends by itself: not lost.
+    let (ch, mut rx) = json_channel::<TermEvent>();
+    h.app.sessions.attach(&sid2, ch, "main".into()).unwrap();
+    h.app.sessions.get(&sid2).unwrap().send(b"exit\n").await.unwrap();
+    let closed = closed_event(&mut rx).await;
+    assert_eq!((closed["reason"].as_str().unwrap(), closed["lost"].as_bool().unwrap()), ("Connection closed (exit status 0).", false));
+    // Closed by Cernux (tab closed, lock): not lost.
+    let (ch, mut rx) = json_channel::<TermEvent>();
+    h.app.sessions.attach(&sid3, ch, "main".into()).unwrap();
+    h.app.sessions.close(&sid3).await.unwrap();
+    assert_eq!(closed_event(&mut rx).await["lost"], false);
     h.app.sessions.close_all().await;
 }

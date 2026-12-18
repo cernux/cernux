@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+**New: terminals connect again by themselves**
+* A terminal whose connection is lost (the server rebooted, the network dropped) says so, as
+  before, and below it that it is trying to connect every 30 s: it connects again by itself, in
+  the same tab, once the server answers (Enter still connects at once). Meanwhile Cernux only
+  checks whether an SSH server answers: no password manager is asked and no login is tried until
+  it does. Settings › General turns it off.
+* Connecting to a server that does not answer (switched off, still starting) tries every 30 s in
+  the dialog and connects as soon as it answers, instead of failing.
+* A terminal that connects again goes on below its old output, after the line saying how the
+  connection ended: the earlier output is kept.
+* The end of a terminal says "Connection lost." when the connection ended under the shell (and
+  the signal, when the server ended the shell with one); a server name that does not resolve now
+  says why.
+
 ## 0.3.10 — 2026-12-18
 
 **Changed: password managers**

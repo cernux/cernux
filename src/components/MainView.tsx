@@ -6,7 +6,8 @@ import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import { t } from "../i18n";
 import { filterHosts, parseQuickTarget, profileMatches, sortByAddress } from "../logic";
-import type { AiOpenRequest, Host, Inventory, Profile, SessionInfo, StateView, SyncReport, SaveOffer } from "../types";
+import type { AiOpenRequest, Host, Inventory, Profile, SessionInfo, StateView, SyncReport, SaveOffer, Target } from "../types";
+import { HostWait } from "../hostWait";
 import ConnectFlow, { FlowSpec } from "./ConnectFlow";
 import SavePasswordDialog from "./SavePasswordDialog";
 import TerminalView from "./LazyTerminal";
@@ -333,13 +334,15 @@ export default function MainView() {
   };
 
   const flowSeq = useRef(0);
-  const startFlow = (spec: Omit<FlowSpec, "key" | "subject" | "size">) => {
+  /** False when one to the same server is being connected already. */
+  const startFlow = (spec: Omit<FlowSpec, "key" | "subject" | "size">): boolean => {
     const subject =
       (spec.target.type === "host" ? `h:${spec.target.host_id}` : `p:${spec.target.profile_id}`) + (spec.purpose === "sftp" ? ":sftp" : "");
     // One at a time (a double-click). A connection already open that is still becoming root does
     // not stop another one to the same server.
-    if (flows.some((f) => f.subject === subject && !f.connected)) return;
+    if (flows.some((f) => f.subject === subject && !f.connected)) return false;
     setFlows((f) => [...f, { ...spec, subject, key: `${subject}#${++flowSeq.current}`, size: termSize() }]);
+    return true;
   };
 
   const connectHost = (h: Host, mode: FlowSpec["mode"] = "auto", asRoot = false) =>
@@ -423,17 +426,75 @@ export default function MainView() {
     }
   };
   // A dropped tab connects again in its place (Enter in it, or its menu): same host or
-  // connection, the same checks as a click.
-  const reconnect = (sid: string) => {
+  // connection, the same checks as a click; the new terminal goes on below the old output (D50).
+  // "busy": another connection to the same server is being made (it may start later).
+  const connectAgain = (sid: string): "started" | "busy" | "no" => {
     const tab = tabsRef.current.find((x) => x.sessionId === sid);
-    if (!st || !tab?.closed || !tab.hostKey || tab.aiOf) return;
+    if (!st || !tab?.closed || !tab.hostKey || tab.aiOf) return "no";
     const k = tab.hostKey;
     const p = k.startsWith("p:") ? st.profiles.find((x) => `p:${x.id}` === k) : undefined;
     const h = p ? undefined : st.hosts.find((x) => x.id === k);
-    if (p) startFlow({ target: { type: "profile", profile_id: p.id }, profile: p, mode: "auto", asRoot: p.sudo.enabled, replaces: sid });
-    else if (h) startFlow({ target: { type: "host", host_id: h.id }, host: h, mode: "auto", asRoot: false, replaces: sid });
-    else toast("error", "This host or connection no longer exists.");
+    const started = p
+      ? startFlow({ target: { type: "profile", profile_id: p.id }, profile: p, mode: "auto", asRoot: p.sudo.enabled, replaces: sid })
+      : h
+        ? startFlow({ target: { type: "host", host_id: h.id }, host: h, mode: "auto", asRoot: false, replaces: sid })
+        : null;
+    if (started === null) toast("error", "This host or connection no longer exists.");
+    return started ? "started" : started === false ? "busy" : "no";
   };
+  const connectAgainRef = useRef(connectAgain);
+  connectAgainRef.current = connectAgain;
+
+  // Dropped tabs that try to connect again by themselves (D50), by session id: a lost connection
+  // (Settings › General), or "connect again" that could not reach the server. Only the check
+  // runs meanwhile; once the server answers, it connects as "connect again" does.
+  const waits = useRef(new Map<string, HostWait>());
+  const [waiting, setWaiting] = useState<string[]>([]);
+  const stopWait = (sid: string) => {
+    waits.current.get(sid)?.stop();
+    waits.current.delete(sid);
+    setWaiting((l) => (l.includes(sid) ? l.filter((x) => x !== sid) : l));
+  };
+  const waitForServer = (sid: string, hostKey: string) => {
+    const old = waits.current.get(sid);
+    if (old) return old.resume();
+    const target: Target = hostKey.startsWith("p:") ? { type: "profile", profile_id: hostKey.slice(2) } : { type: "host", host_id: hostKey };
+    const w = new HostWait(
+      () => api.hostProbe(target),
+      // It answers: connect again. Another tab of the same server connecting first (both dropped
+      // with it): this one tries again later.
+      () => {
+        const r = connectAgainRef.current(sid);
+        if (r === "busy") waits.current.get(sid)?.resume();
+        else if (r === "no") stopWait(sid);
+      },
+      (e) => {
+        stopWait(sid);
+        toast("error", errorMessage(e));
+      },
+    );
+    waits.current.set(sid, w);
+    setWaiting((l) => [...l, sid]);
+  };
+  // A tab's session ended: a lost connection tries to connect again by itself.
+  const tabClosed = (tab: Tab, lost: boolean) => {
+    setTabs((ts) => ts.map((x) => (x.sessionId === tab.sessionId ? { ...x, closed: true } : x)));
+    if (lost && tab.hostKey && !tab.aiOf && st?.settings.reconnect_dropped) waitForServer(tab.sessionId, tab.hostKey);
+  };
+  // Waits of tabs that are gone (closed, connected again, moved to a window) end; all end when the
+  // window goes (locked).
+  useEffect(() => {
+    for (const sid of [...waits.current.keys()]) if (!tabs.some((t) => t.sessionId === sid && t.closed)) stopWait(sid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs]);
+  useEffect(
+    () => () => {
+      for (const w of waits.current.values()) w.stop();
+    },
+    [],
+  );
+
+  const reconnect = (sid: string) => void connectAgain(sid);
   const reconnectRef = useRef(reconnect);
   reconnectRef.current = reconnect;
   const onReconnect = useCallback((sid: string) => reconnectRef.current(sid), []);
@@ -521,6 +582,7 @@ export default function MainView() {
 
   // Closing a tab disconnects immediately (no confirmation, by the owner's choice).
   const closeTab = async (tab: Tab) => {
+    stopWait(tab.sessionId);
     await api.sessionClose(tab.sessionId).catch(() => {});
     setTabs((ts) => {
       // The AI assistants' terminals on this session ended with it: their tabs go too (D43).
@@ -931,8 +993,9 @@ export default function MainView() {
                 visible={tab.sessionId === active}
                 tabKeys={tabKeys}
                 onError={termError}
-                onClosed={() => setTabs((ts) => ts.map((x) => (x.sessionId === tab.sessionId ? { ...x, closed: true } : x)))}
+                onClosed={(_, lost) => tabClosed(tab, lost)}
                 onReconnect={tab.hostKey && !tab.aiOf ? onReconnect : undefined}
+                waiting={waiting.includes(tab.sessionId)}
                 aiWaiting={aiWaiting(tab.sessionId)}
               />
             ))}
@@ -1054,7 +1117,17 @@ export default function MainView() {
           reload={reload}
           providerName={(id) => st.providers.find((p) => p.id === id)?.name ?? "a password manager"}
           onSessionChanged={refreshLive}
+          // "Connect again" that cannot reach the server: the tab tries again by itself (D50).
+          onUnreachable={
+            f.replaces
+              ? () => {
+                  const tab = tabsRef.current.find((x) => x.sessionId === f.replaces && x.closed);
+                  if (tab?.hostKey) waitForServer(tab.sessionId, tab.hostKey);
+                }
+              : undefined
+          }
           onConnected={(sid, title) => {
+            if (f.replaces) stopWait(f.replaces);
             setFlows((fs) => fs.map((x) => (x.key === f.key ? { ...x, connected: true } : x)));
             // The dropped session it replaces is closed for good (its output is no longer kept).
             if (f.replaces && tabsRef.current.some((x) => x.sessionId === f.replaces && x.closed)) api.sessionClose(f.replaces).catch(() => {});
@@ -1072,6 +1145,9 @@ export default function MainView() {
           onSaveOffer={(o) => setSaveOffers((x) => [...x, o])}
           onDone={() => {
             if (f.aiRequest) api.aiOpenDone(f.aiRequest).catch(() => {});
+            // Connecting again after the server answered did not go through (cancelled, refused):
+            // the tab stops trying.
+            if (f.replaces && waits.current.get(f.replaces)?.active === false) stopWait(f.replaces);
             setFlows((fs) => fs.filter((x) => x.key !== f.key));
           }}
         />

@@ -34,6 +34,7 @@ import type {
   Settings,
   StateView,
   SudoConfig,
+  Target,
   TermEvent,
   UpdateInfo,
   VaultStatus,
@@ -215,6 +216,9 @@ export const api = {
   connectRespond: (requestId: string, response: ConnectResponse) =>
     invoke<void>("connect_respond", { requestId, response }),
   connectCancel: (connectId: string) => invoke<void>("connect_cancel", { connectId }),
+  /** Does an SSH server answer at this host's address now (D50)? Nothing else is sent. Rejects
+   * when the host or connection no longer exists. */
+  hostProbe: (target: Target) => invoke<{ ok: boolean; message: string }>("host_probe", { target }),
 
   sessionAttach: (sessionId: string, onEvent: (e: TermEvent) => void) => {
     const ch = new Channel<TermEvent>();

@@ -293,6 +293,7 @@ pub fn run() {
             commands::known_host_remove,
             commands::agent_identities,
             commands::connect_start,
+            commands::host_probe,
             commands::connect_respond,
             commands::connect_cancel,
             commands::session_attach,

@@ -219,7 +219,7 @@ export function General(props: { state: StateView; version: string; reload: () =
       un.then((f) => f());
     };
   }, []);
-  const box = (k: "disconnect_on_lock" | "check_updates") => ({
+  const box = (k: "disconnect_on_lock" | "check_updates" | "reconnect_dropped") => ({
     checked: s[k],
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => (setS({ ...s, [k]: e.target.checked }), save({ [k]: e.target.checked })),
   });
@@ -246,6 +246,11 @@ export function General(props: { state: StateView; version: string; reload: () =
         <input type="checkbox" {...box("disconnect_on_lock")} />
         Disconnect all sessions when Cernux locks
       </label>
+      <label className="check">
+        <input type="checkbox" {...box("reconnect_dropped")} />
+        Connect again by itself when a connection is lost
+      </label>
+      <small className="hint">Tries every 30 s until the server answers (after a reboot, for example), in the same tab.</small>
       <label className="check">
         <input type="checkbox" {...box("check_updates")} />
         Check for updates once a day

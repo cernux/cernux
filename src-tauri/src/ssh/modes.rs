@@ -149,6 +149,27 @@ impl Modes {
         }
         s
     }
+
+    /// What brings a terminal in these modes back to a new terminal's (the reverse of `restore`):
+    /// the output that follows starts as in a new terminal (a session that connects again in the
+    /// place of one that dropped in the middle of a full-screen program, D50).
+    pub fn leave(&self) -> String {
+        let mut s = String::new();
+        if self.alt {
+            s.push_str("\x1b[?1049l");
+        }
+        if self.region.is_some() {
+            s.push_str("\x1b[r");
+        }
+        let on = OFF_BY_DEFAULT.iter().enumerate().filter(|(i, _)| self.on & (1 << i) != 0).map(|(_, n)| *n);
+        for n in on.chain(self.mouse) {
+            s.push_str(&format!("\x1b[?{n}l"));
+        }
+        for (_, n) in ON_BY_DEFAULT.iter().enumerate().filter(|(i, _)| self.off & (1 << i) != 0) {
+            s.push_str(&format!("\x1b[?{n}h"));
+        }
+        s
+    }
 }
 
 #[cfg(test)]
@@ -191,5 +212,20 @@ mod tests {
         assert!(m.partial.is_empty());
         assert_eq!(after(&[b"\x1b[?47h", b"", b"x"]).restore(), "\x1b[?1049h");
         assert!(after(&[b"\x1b[5;2r\x1b[?r"]).region.is_none());
+    }
+
+    #[test]
+    fn leave_goes_back_to_a_new_terminal() {
+        // tmux in the alternate screen, the cursor hidden and wrapping off in the normal one.
+        let mut m = after(&[b"\x1b[?25l\x1b[?7l\x1b[2;20r\x1b[?1049h\x1b[?1h\x1b=\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[1;41r"]);
+        assert_eq!(m.leave(), "\x1b[?1049l\x1b[r\x1b[?1l\x1b[?66l\x1b[?1006l\x1b[?2004l\x1b[?1002l\x1b[?7h\x1b[?25h");
+        m.feed(m.leave().as_bytes());
+        assert_eq!(m, Modes::default());
+        // The normal screen's scroll region.
+        let mut m = after(&[b"\x1b[3;9r"]);
+        assert_eq!(m.leave(), "\x1b[r");
+        m.feed(m.leave().as_bytes());
+        assert_eq!(m, Modes::default());
+        assert_eq!(Modes::default().leave(), "");
     }
 }

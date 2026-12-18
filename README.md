@@ -47,8 +47,9 @@ and the head is Cernux, where they meet.
   Bitwarden and Vaultwarden, 1Password, Passbolt. Several at once, limited per context if you
   like (only the client's vault for the client's servers).
 * **A terminal you can live in:** tabs you can drag and detach into their own windows (the session
-  keeps running), a "separate windows" mode, search in the scrollback, 12 colour themes and 5
-  bundled terminal fonts.
+  keeps running), tabs that connect again by themselves when their server comes back from a
+  reboot, below their old output, a "separate windows" mode, search in the scrollback, 12 colour
+  themes and 5 bundled terminal fonts.
 * **SFTP on the same connection:** two panes, driven from the keyboard, with filters and a
   transfer queue; double-click a file to open it with its usual application.
 * **AI assistants in your terminals, on your terms** (off by default): Claude Code, Cursor, Codex

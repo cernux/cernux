@@ -114,6 +114,9 @@ const CTRL = "", SHIFT = "", ENTER = "", ESC = "";
 // The lines on screen of every terminal, whatever draws them (WebGL or the DOM renderer).
 const termText = () =>
   js(`return [...document.querySelectorAll(".term-host")].map(h => h.cernuxLines ? h.cernuxLines().join("\\n") : [...h.querySelectorAll(".xterm-rows")].map(r => r.textContent).join("\\n")).join("\\n")`);
+/** The lines on screen in the terminal shown now (not the hidden tabs'). */
+const activeTermText = () =>
+  js(`const h = [...document.querySelectorAll(".term-host")].find(h => h.style.display !== "none"); return h && h.cernuxLines ? h.cernuxLines().join("\\n") : "";`);
 
 /** Synthetic pointer drag (the app uses pointer events for tabs): from element center to (x, y). */
 const pointerDrag = (el, toX, toY) =>
@@ -434,7 +437,7 @@ try {
     await waitFor(() => byText(".sidebar .group", "Recent"), "Recent group");
   });
 
-  await step("search: user@host:port + Enter connects; ↓ Enter from the search; tab menu: Become root; Enter connects a dropped tab again", async () => {
+  await step("search: user@host:port + Enter connects; ↓ Enter from the search; tab menu: Become root; Enter connects a dropped tab again, below its old output; a lost connection connects again by itself", async () => {
     const n = (await find(".tabs .tab")).length;
     const login = async (how) => {
       const pw = await waitFor(async () => (await find('.modal input[type="password"]'))[0], `password prompt (${how})`);
@@ -461,6 +464,23 @@ try {
     await login("connect again");
     await waitFor(async () => (await js(`return document.querySelector(".tabs .tab.active")?.dataset.sid`)) !== sid, "new session");
     assert.equal((await find(".tabs .tab")).length, n + 1, "in the same tab");
+    // The new terminal goes on below the old one's output (D50).
+    await waitFor(async () => (await activeTermText()).includes("[Connection closed (exit status 0).]"), "old output kept above the new session");
+    // The connection is lost under the shell (its process on the server killed, as when the
+    // server goes down): the tab says so, tries every 30 s and connects again by itself, in the
+    // same tab, below the old output (the typed password is asked again: it is never kept).
+    const sid2 = await js(`return document.querySelector(".tabs .tab.active")?.dataset.sid`);
+    await keys("echo drop-$((6*7))" + ENTER);
+    await waitFor(async () => (await activeTermText()).includes("\ndrop-42"), "output before the drop");
+    await keys("kill -9 $PPID" + ENTER);
+    await waitFor(async () => (await activeTermText()).includes("[Trying to connect every 30 s.]"), "says it tries again");
+    assert.ok((await activeTermText()).includes("[Connection lost.] Press Enter to connect again."), "says the connection was lost");
+    await waitFor(async () => (await find('.modal input[type="password"]')).length > 0, "connects again by itself", 45000);
+    await login("after a lost connection");
+    await waitFor(async () => (await js(`return document.querySelector(".tabs .tab.active")?.dataset.sid`)) !== sid2, "new session after the lost one");
+    assert.equal((await find(".tabs .tab")).length, n + 1, "still the same tab");
+    const after = await activeTermText();
+    assert.ok(after.includes("drop-42") && after.includes("[Connection lost.]"), after);
     // Tab menu (right click): Become root, the host's way. The password typed at login is not
     // kept: sudo's prompt is left to the user (the bar says so), who types it in the terminal.
     await js(`const t=document.querySelector(".tabs .tab.active"); const r=t.getBoundingClientRect(); t.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:r.left+10,clientY:r.top+10}));`);

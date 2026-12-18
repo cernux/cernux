@@ -1012,6 +1012,9 @@ pub struct Settings {
     /// Locking the app withdraws every authorization given to AI assistants (D43; off by
     /// default: while locked they can do nothing anyway).
     pub ai_revoke_on_lock: bool,
+    /// A terminal whose connection was lost (the server rebooted, the network dropped) waits for
+    /// the server to answer and connects again in the same tab by itself (D50).
+    pub reconnect_dropped: bool,
 }
 
 impl Default for Settings {
@@ -1025,6 +1028,7 @@ impl Default for Settings {
             check_updates: true,
             ai_enabled: false,
             ai_revoke_on_lock: false,
+            reconnect_dropped: true,
         }
     }
 }

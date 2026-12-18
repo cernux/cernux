@@ -97,6 +97,10 @@ pub struct ConnectRequest {
     /// is a changed key again, and the saved key stays.
     #[serde(default)]
     pub replace_key: Option<KeyReplace>,
+    /// "Connect again" in a dropped tab: that ended session's output is shown first, and the new
+    /// terminal goes on below it (D50). Only an ended session to the same host or connection.
+    #[serde(default)]
+    pub continues: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -155,6 +159,9 @@ pub enum ConnectEvent {
     /// password, signing in, pairing). Sent before `Failed`: the UI asks for that and connects
     /// with the same entry, instead of searching for others.
     ManagerNotReady { provider_id: String, state: ProviderState, message: String, action: ProviderAction },
+    /// The server could not be reached (no connection, or no SSH server answering on it). Sent
+    /// before `Failed`: the UI may wait until it answers and connect again (D50).
+    Unreachable,
     /// `credential_status`: "gone" | "not_matching" lets the UI offer a new search.
     Failed { message: String, credential_status: Option<String> },
     Sudo { status: SudoStatus, message: String },
@@ -860,7 +867,15 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         login_pw,
         login_id: login_id(&plan.credential),
     };
-    let session = app.sessions.register(title.clone(), summary, meta, handle, read, write);
+    // Connected again in a dropped tab: its old output first (only an ended session of the same
+    // host or connection, never an AI assistant's terminal).
+    let history = req
+        .continues
+        .as_deref()
+        .and_then(|id| app.sessions.get(id).ok())
+        .filter(|old| old.parent.is_none() && old.meta.subject == subject)
+        .and_then(|old| old.history());
+    let session = app.sessions.register(title.clone(), summary, meta, handle, read, write, history);
     session.set_rows(req.rows);
     ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title, summary: session.summary() });
 
@@ -912,15 +927,96 @@ async fn within_handshake_limit<T>(fut: impl std::future::Future<Output = T>, li
     }
 }
 
+/// Waiting for a server to answer again (D50): the connection, then its greeting, each get this long.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// What the server may send before its greeting line (RFC 4253 §4.2) and still count.
+const PROBE_MAX_BYTES: usize = 8192;
+
+/// Why a TCP connection could not be made, for the user.
+fn connect_error(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::ConnectionRefused
+        | K::ConnectionReset
+        | K::ConnectionAborted
+        | K::HostUnreachable
+        | K::NetworkUnreachable
+        | K::NetworkDown
+        | K::TimedOut
+        | K::AddrNotAvailable => e.kind().to_string(),
+        // A name that does not resolve, and the rest: the system's own words.
+        _ => e.to_string(),
+    }
+}
+
+/// The connection ended during the SSH greeting or key exchange (a server starting up or going
+/// down), as opposed to a server that answered and disagreed (algorithms, protocol).
+fn handshake_cut(e: &russh::Error) -> bool {
+    use russh::Error as E;
+    matches!(
+        e,
+        E::IO(_) | E::Disconnect | E::HUP | E::ConnectionTimeout | E::KeepaliveTimeout | E::InactivityTimeout | E::Elapsed(_) | E::RecvError | E::SendError
+    )
+}
+
+/// Address and port of a saved host or manual connection.
+pub fn target_address(s: &crate::model::State, target: &Target) -> AppResult<(String, u16)> {
+    match target {
+        Target::Host { host_id } => s.host(host_id).map(|h| (h.address.clone(), h.port)),
+        Target::Profile { profile_id } => s.profile(profile_id).map(|p| (p.address.clone(), p.port)),
+    }
+}
+
+/// Does an SSH server answer at `address:port` now (D50)? A connection and the server's greeting
+/// line (`SSH-…`); nothing is sent, and the connection is closed at once. A port that accepts
+/// connections without an SSH server behind it yet (a forwarded port, a server still starting)
+/// does not count. Err: why not, for the user.
+pub async fn probe(address: &str, port: u16) -> Result<(), String> {
+    use tokio::io::AsyncReadExt;
+    let mut stream = tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect((address, port)))
+        .await
+        .map_err(|_| "Connection timed out.".to_string())?
+        .map_err(|e| format!("Could not connect: {}", connect_error(&e)))?;
+    let greeting = async {
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 512];
+        while seen.len() < PROBE_MAX_BYTES {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => return false,
+                Ok(n) => seen.extend_from_slice(&buf[..n]),
+            }
+            if greeting_seen(&seen) {
+                return true;
+            }
+        }
+        false
+    };
+    if tokio::time::timeout(PROBE_TIMEOUT, greeting).await.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err("The server accepted the connection, but no SSH server answered on it yet.".into())
+    }
+}
+
+/// A line starting with `SSH-` in what the server sent so far (other lines may come first).
+fn greeting_seen(b: &[u8]) -> bool {
+    b.starts_with(b"SSH-") || b.windows(5).any(|w| w == b"\nSSH-")
+}
+
 /// Phase 1 of a connection: TCP, key exchange and the server's key checked (a key you confirm
 /// now is saved). Returns the connection and how its key was verified (for the summary).
 async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<ClientHandler>, String), Fail> {
     let app = ctx.app.clone();
     ctx.emit(ConnectEvent::Stage { stage: "connecting".into() });
+    // Not reached: the UI may wait for the server (sent before `Failed`).
+    let unreachable = |message: String| -> Fail {
+        ctx.emit(ConnectEvent::Unreachable);
+        (message, None)
+    };
     let stream = tokio::time::timeout(TCP_TIMEOUT, tokio::net::TcpStream::connect((plan.address.as_str(), plan.port)))
         .await
-        .map_err(|_| ("Connection timed out.".to_string(), None))?
-        .map_err(|e| (format!("Could not connect: {}", e.kind()), None))?;
+        .map_err(|_| unreachable("Connection timed out.".to_string()))?
+        .map_err(|e| unreachable(format!("Could not connect: {}", connect_error(&e))))?;
     let _ = stream.set_nodelay(true);
     let config = Arc::new(client::Config {
         keepalive_interval: (plan.keepalive > 0).then(|| Duration::from_secs(plan.keepalive as u64)),
@@ -943,7 +1039,7 @@ async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<Cl
     };
     let conn = within_handshake_limit(client::connect_stream(config, stream, handler), HANDSHAKE_LIMIT, &asking)
         .await
-        .ok_or_else(|| ("The server accepted the connection but did not answer as an SSH server.".to_string(), None))?;
+        .ok_or_else(|| unreachable("The server accepted the connection but did not answer as an SSH server.".to_string()))?;
     let hk = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let handle = match (conn, hk) {
         (_, HostKeyOutcome::Changed { algorithm, expected, presented }) => {
@@ -963,6 +1059,8 @@ async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<Cl
         }
         (_, HostKeyOutcome::Rejected) => return Err(("Host key not trusted. Connection aborted.".into(), None)),
         (Ok(h), HostKeyOutcome::Trusted | HostKeyOutcome::Accepted(_) | HostKeyOutcome::Replaced { .. }) => h,
+        // Closed or reset while it was starting up or going down: not there yet.
+        (Err(e), _) if handshake_cut(&e) => return Err(unreachable(format!("SSH handshake failed: {e}"))),
         (Err(e), _) => return Err((format!("SSH handshake failed: {e}"), None)),
         (Ok(_), HostKeyOutcome::Pending) => return Err(("Host key was not verified.".into(), None)),
     };
@@ -2137,3 +2235,63 @@ fn watch_handover(
     });
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn greeting_lines() {
+        assert!(greeting_seen(b"SSH-2.0-OpenSSH_9.9\r\n"));
+        assert!(greeting_seen(b"SSH-"), "the start of the line is enough");
+        assert!(greeting_seen(b"Welcome\r\nSSH-2.0-x\r\n"), "other lines may come first");
+        assert!(!greeting_seen(b"HTTP/1.1 400 Bad Request\r\n"));
+        assert!(!greeting_seen(b"SS"));
+    }
+
+    /// A local port in each state a server waited for can be in.
+    #[tokio::test]
+    async fn probe_waits_for_an_ssh_greeting() {
+        // An SSH server: answers.
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut c, _) = l.accept().await.unwrap();
+            let _ = c.write_all(b"SSH-2.0-Test\r\n").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        });
+        assert_eq!(probe("127.0.0.1", port).await, Ok(()));
+        // Accepted and closed at once (a forwarded port with nothing behind it, a server starting).
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (c, _) = l.accept().await.unwrap();
+            drop(c);
+        });
+        let e = probe("127.0.0.1", port).await.unwrap_err();
+        assert!(e.contains("no SSH server answered"), "{e}");
+        // Another program on the port.
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut c, _) = l.accept().await.unwrap();
+            let _ = c.write_all(b"220 smtp ready\r\n").await;
+        });
+        assert!(probe("127.0.0.1", port).await.is_err());
+        // Nothing listening.
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert_eq!(probe("127.0.0.1", port).await, Err("Could not connect: connection refused".into()));
+    }
+
+    #[test]
+    fn handshake_ends_that_mean_not_there_yet() {
+        assert!(handshake_cut(&russh::Error::Disconnect));
+        assert!(handshake_cut(&russh::Error::IO(std::io::Error::from(std::io::ErrorKind::ConnectionReset))));
+        assert!(!handshake_cut(&russh::Error::Version), "a server that answers otherwise is not waited for");
+        assert!(!handshake_cut(&russh::Error::KexInit));
+    }
+}

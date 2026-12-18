@@ -9,6 +9,7 @@ import { api, errorMessage } from "../api";
 import type { AiUi, PasswordCandidate, SudoUi } from "../types";
 import { AiBar } from "./Ai";
 import { Modal } from "./ui";
+import { RETRY_MS } from "../hostWait";
 import { getGpuTerminal, getOsc52, getTermFontSize, setOsc52, terminalTheme, termFontFamily } from "../prefs";
 import { serverWidths } from "../termWidth";
 import { clipboardPreview, countChars, decodeOsc52, isTerminalReport, PASTE_END, PASTE_START, pasteLines, sanitizePaste, splitInput } from "../logic";
@@ -57,10 +58,14 @@ type OscAsk = { text: string; preview: ReturnType<typeof clipboardPreview>; igno
 type Props = {
   sessionId: string;
   visible: boolean;
-  onClosed?: (reason: string) => void;
+  /** The session ended (`lost`: see TermEvent "closed"; the window may then connect again by
+   * itself, D50). */
+  onClosed?: (reason: string, lost: boolean) => void;
   onLocked?: () => void;
   /** The tab can connect again: Enter in the ended terminal (stable callback). */
   onReconnect?: (sessionId: string) => void;
+  /** The ended terminal tries to connect again by itself (D50): a line says so. */
+  waiting?: boolean;
   /** This window switches tabs with Ctrl+PageUp/PageDown right now (keys not sent to the server). */
   tabKeys?: () => boolean;
   /** Input could not be sent (shown as an error; a note in the terminal otherwise). */
@@ -79,6 +84,7 @@ const same = (a: Props, b: Props) =>
   a.tabKeys === b.tabKeys &&
   a.onError === b.onError &&
   a.onReconnect === b.onReconnect &&
+  a.waiting === b.waiting &&
   a.aiWaiting?.name === b.aiWaiting?.name &&
   a.aiWaiting?.sessionId === b.aiWaiting?.sessionId;
 
@@ -120,6 +126,8 @@ function TerminalView(props: Props) {
   // Latest callbacks, for the handlers installed once per session.
   const cbs = useRef(props);
   cbs.current = props;
+  // The session ended (input is no longer sent; Enter connects again).
+  const endedRef = useRef(false);
 
   useEffect(() => {
     const sid = props.sessionId;
@@ -472,8 +480,10 @@ function TerminalView(props: Props) {
             setAiUi(null);
             // Taken by another window (detached / re-attached): not a disconnect.
             if (ev.reason === MOVED) break;
+            endedRef.current = true;
+            setSudoUi(null);
             term.write(`\r\n\x1b[2m[${ev.reason}]${cbs.current.onReconnect ? " Press Enter to connect again." : ""}\x1b[0m\r\n`);
-            cbs.current.onClosed?.(ev.reason);
+            cbs.current.onClosed?.(ev.reason, !!ev.lost);
             break;
           case "locked":
             cbs.current.onLocked?.();
@@ -532,6 +542,16 @@ function TerminalView(props: Props) {
       });
     }
   }, [props.visible]);
+
+  // Below the line saying how it ended: it tries to connect again by itself (D50), or no longer
+  // does (the login did not go through).
+  const wasWaiting = useRef(false);
+  useEffect(() => {
+    const now = !!props.waiting;
+    if (now !== wasWaiting.current && endedRef.current)
+      termRef.current?.write(`\x1b[2m[${now ? `Trying to connect every ${RETRY_MS / 1000} s.` : "Stopped trying to connect."}]\x1b[0m\r\n`);
+    wasWaiting.current = now;
+  }, [props.waiting]);
 
   const answerSudo = (remember: boolean) => {
     api

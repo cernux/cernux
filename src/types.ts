@@ -242,6 +242,8 @@ export interface Settings {
   ai_enabled: boolean;
   /** Locking withdraws every authorization given to AI assistants (D43). */
   ai_revoke_on_lock: boolean;
+  /** A terminal whose connection was lost waits for the server and connects again by itself (D50). */
+  reconnect_dropped: boolean;
 }
 
 /** A newer version found by the update check (D40). */
@@ -374,6 +376,8 @@ export interface ConnectRequest {
   purpose?: "shell" | "sftp";
   /** "Replace key": the saved key `old` is replaced only if the server presents exactly `new`. */
   replace_key?: { old: string; new: string } | null;
+  /** "Connect again" in a dropped tab: that ended session's output comes first (D50). */
+  continues?: string | null;
 }
 
 export type InputKind = "username" | "password" | "key_passphrase";
@@ -413,6 +417,8 @@ export type ConnectEvent =
   | { type: "sftp_ready"; sftp_id: string; title: string }
   /** Sent before "failed": the manager of the chosen entry gives it after `action`, done here. */
   | { type: "manager_not_ready"; provider_id: string; state: ProviderState; message: string; action: ProviderAction }
+  /** Sent before "failed": the server could not be reached; the UI may wait for it (D50). */
+  | { type: "unreachable" }
   | { type: "failed"; message: string; credential_status: string | null }
   | { type: "sudo"; status: SudoStatus; message: string }
   | { type: "passphrase_from_vault"; provider_id: string; credential_ref: string }
@@ -434,7 +440,9 @@ export type TermEvent =
   | { type: "resync"; data: string; redraw?: boolean }
   /** Live output; `n` (bytes) is acknowledged with session_ack once the terminal processed it. */
   | { type: "data"; data: string; n: number }
-  | { type: "closed"; reason: string }
+  /** `lost`: the connection ended under the shell, seen as it happened: the view may connect
+   * again by itself (D50). */
+  | { type: "closed"; reason: string; lost?: boolean }
   | { type: "locked" }
   /** "Become root" bar above the terminal (null: none). */
   | { type: "sudo"; ui: SudoUi | null }

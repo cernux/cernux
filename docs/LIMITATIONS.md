@@ -93,6 +93,9 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   with nothing such as tmux or screen started at login; otherwise the assistant can only type keys
   and read the screen. Assistants read plain text, not a terminal emulator's screen: full-screen
   programs are approximate. A command's answer waits up to about 45 seconds (longer ones keep running).
+* A terminal that connects again by itself (D50) is a new login: what ran in the old one (an
+  editor, a long command) ended with it, unless it ran inside tmux or screen on the server. Only
+  tabs in the main window connect again by themselves; a terminal in its own window does not.
 * SFTP is deliberately simple: no resuming interrupted transfers, no permission editing, at
   most two transfers at once per window (the others wait in a queue), no server-to-server copy. Remote symbolic links are not
   followed, and pipes, sockets and devices have nothing to copy: inside a folder they are skipped

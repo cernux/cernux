@@ -19,7 +19,7 @@ use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{AppError, AppResult};
 
@@ -53,7 +53,10 @@ pub enum TermEvent {
     /// The view fell too far behind heavy output: it is cleared and shows the end of it
     /// (written like a replay).
     Resync { data: String, redraw: bool },
-    Closed { reason: String },
+    /// `lost`: the connection ended under a shell that did not end by itself (dropped, the server
+    /// went down or rebooted), seen as it happened: the view may connect again by itself (D50).
+    /// Always false for a session that had already ended when the view attached.
+    Closed { reason: String, lost: bool },
     /// The app was locked: the view must hide the terminal and detach.
     Locked,
     /// "Become root" bar above the terminal (None: no bar).
@@ -249,6 +252,8 @@ struct Shared {
     attached: Option<(Channel<TermEvent>, String)>,
     decoder: Utf8Stream,
     closed: Option<String>,
+    /// Cernux itself is ending it (tab closed, lock): not a lost connection.
+    closing: bool,
     /// Elevation flow, then (after a root shell started) watching for the user leaving it.
     sudo: Option<SudoWatch>,
     /// Bytes sent to the view and not acknowledged yet (flow control).
@@ -300,6 +305,14 @@ pub(crate) fn channel_error(e: &russh::Error) -> String {
         russh::Error::Disconnect | russh::Error::SendError => "the connection was closed.".into(),
         e => e.to_string(),
     }
+}
+
+/// What a dropped session showed (`Session::history`), carried into the session that connects
+/// again in its place (D50). Wiped when dropped.
+pub struct History {
+    bytes: Zeroizing<Vec<u8>>,
+    first_modes: modes::Modes,
+    trimmed: bool,
 }
 
 /// See `Session::snapshot`; `end` is also the total output so far.
@@ -421,6 +434,7 @@ impl Shared {
             attached: None,
             decoder: Utf8Stream::default(),
             closed: None,
+            closing: false,
             sudo: None,
             unacked: 0,
             lagging: false,
@@ -437,6 +451,31 @@ impl Shared {
             ai_ui: None,
             rows: 0,
         }
+    }
+
+    /// A session's state that starts with `h` (a dropped session's output, from the same point:
+    /// its modes there, its trimmed start), D50.
+    fn after(summary: ConnSummary, h: History) -> Self {
+        let mut sh = Shared::new(summary);
+        sh.first_modes = h.first_modes.clone();
+        sh.modes = h.first_modes;
+        sh.trimmed = h.trimmed;
+        Session::display(&mut sh, &h.bytes, false);
+        sh
+    }
+
+    /// See `Session::history`.
+    fn history(&self) -> Option<History> {
+        let reason = self.closed.as_ref()?;
+        let mut bytes = Zeroizing::new(Vec::with_capacity(self.scrollback.len() + 256));
+        bytes.extend(self.scrollback.iter().copied());
+        // A sequence cut by the end is abandoned (CAN), whatever it left switched on is switched
+        // off and the rest reset (DECSTR: colours, character set, origin...): the new shell starts
+        // as in a new terminal, below the old output. Then how it ended, as the view showed it.
+        bytes.push(0x18);
+        bytes.extend_from_slice(self.modes.leave().as_bytes());
+        bytes.extend_from_slice(format!("\x1b[!p\r\n\x1b[2m[{reason}]\x1b[0m\r\n").as_bytes());
+        Some(History { bytes, first_modes: self.first_modes.clone(), trimmed: self.trimmed })
     }
 
     /// See `Session::output_since_concealed`.
@@ -703,11 +742,17 @@ impl Session {
         self.sh().filter_input(data)
     }
 
-    fn mark_closed(&self, reason: String) {
+    /// The first reason given is kept (the output reader and a close by Cernux may both report
+    /// the end). `lost`: see `TermEvent::Closed` (never when Cernux itself is ending it).
+    fn mark_closed(&self, reason: String, lost: bool) {
         let mut sh = self.sh();
+        if sh.closed.is_some() {
+            return;
+        }
         if let Some(held) = sh.hold.take() {
             Self::display(&mut sh, &held, true);
         }
+        let lost = lost && !sh.closing;
         sh.closed = Some(reason.clone());
         sh.sudo = None;
         sh.sudo_ui = None;
@@ -715,8 +760,14 @@ impl Session {
         sh.input_hold = false;
         sh.ai_ui = None;
         if let Some((ch, _)) = &sh.attached {
-            let _ = ch.send(TermEvent::Closed { reason });
+            let _ = ch.send(TermEvent::Closed { reason, lost });
         }
+    }
+
+    /// What this ended session showed, and how it ended, for the session that connects again in
+    /// its place: the same terminal goes on after it (D50). None while it is still open.
+    pub fn history(&self) -> Option<History> {
+        Shared::history(&self.sh())
     }
 
     /// Start retaining output (not displayed, not in scrollback).
@@ -1085,10 +1136,12 @@ impl Session {
     /// Close the connection. Never waits on the input writer (it may be stuck behind a server
     /// that stopped reading) and never longer than a few seconds.
     async fn disconnect(self: &Arc<Self>) {
+        // Whatever the output reader reports meanwhile, this end is not a lost connection.
+        self.sh().closing = true;
         if self.parent.is_some() {
             // An AI assistant's terminal closes its channel only (the connection is its parent's).
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, async { self.writer.lock().await.close().await }).await;
-            self.mark_closed("Closed.".into());
+            self.mark_closed("Closed.".into(), false);
             return;
         }
         match tokio::time::timeout(CLOSE_TIMEOUT, self.handle.lock()).await {
@@ -1108,8 +1161,30 @@ impl Session {
                 });
             }
         }
-        self.mark_closed("Disconnected.".into());
+        self.mark_closed("Disconnected.".into(), false);
     }
+}
+
+/// How a shell's channel ended: the reason shown, and whether the connection was lost under it
+/// (see `TermEvent::Closed`). An exit status, or the server closing the channel without one, is
+/// the shell's own end; a signal (the server shutting down kills the shell) or the connection
+/// ending under the channel is not.
+fn end_of_shell(exit: Option<u32>, signal: Option<String>, channel_closed: bool) -> (String, bool) {
+    match (exit, signal) {
+        (Some(c), _) => (format!("Connection closed (exit status {c})."), false),
+        (None, Some(s)) => (format!("Connection closed (the shell was ended by signal {s})."), true),
+        (None, None) if channel_closed => ("Connection closed.".to_string(), false),
+        (None, None) => ("Connection lost.".to_string(), true),
+    }
+}
+
+/// A signal's name for the user (`HUP`, `TERM`...).
+fn signal_text(s: &russh::Sig) -> String {
+    let name = match s {
+        russh::Sig::Custom(c) => c.clone(),
+        other => format!("{other:?}"),
+    };
+    name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(32).collect()
 }
 
 pub struct SessionManager {
@@ -1130,7 +1205,9 @@ impl SessionManager {
         self.map().get(id).cloned().ok_or_else(|| AppError::NotFound("session".into()))
     }
 
-    /// Register a new session and start its output reader.
+    /// Register a new session and start its output reader. `history`: what the dropped session it
+    /// replaces showed, shown first (D50).
+    #[allow(clippy::too_many_arguments)]
     pub fn register(
         &self,
         title: String,
@@ -1139,8 +1216,9 @@ impl SessionManager {
         handle: Handle<connect::ClientHandler>,
         read: ChannelReadHalf,
         write: ChannelWriteHalf<Msg>,
+        history: Option<History>,
     ) -> Arc<Session> {
-        self.insert(title, summary, meta, Some(handle), None, read, write)
+        self.insert(title, summary, meta, Some(handle), None, read, write, history)
     }
 
     /// Register an AI assistant's terminal: a shell channel on `parent`'s connection (D43).
@@ -1150,7 +1228,7 @@ impl SessionManager {
         summary.sudo = None;
         summary.connected_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let meta = parent.meta.clone();
-        self.insert(title, summary, meta, None, Some(parent), read, write)
+        self.insert(title, summary, meta, None, Some(parent), read, write, None)
     }
 
     /// AI assistants' terminals using `id`'s connection.
@@ -1168,7 +1246,12 @@ impl SessionManager {
         parent: Option<Arc<Session>>,
         read: ChannelReadHalf,
         write: ChannelWriteHalf<Msg>,
+        history: Option<History>,
     ) -> Arc<Session> {
+        let shared = match history {
+            Some(h) => Shared::after(summary, h),
+            None => Shared::new(summary),
+        };
         let s = Arc::new(Session {
             id: uuid::Uuid::new_v4().to_string(),
             title,
@@ -1176,7 +1259,7 @@ impl SessionManager {
             writer: AsyncMutex::new(write),
             handle: AsyncMutex::new(handle),
             parent,
-            shared: std::sync::Mutex::new(Shared::new(summary)),
+            shared: std::sync::Mutex::new(shared),
         });
         self.map().insert(s.id.clone(), s.clone());
         let unlocked = self.unlocked.clone();
@@ -1184,6 +1267,10 @@ impl SessionManager {
         tokio::spawn(async move {
             let mut read = read;
             let mut exit: Option<u32> = None;
+            let mut signal: Option<String> = None;
+            // The server closed the channel itself (the shell's end): no exit status from some
+            // devices (network equipment), but not a lost connection either.
+            let mut channel_closed = false;
             // A message read while gathering output, handled next (None inside: the channel ended).
             let mut next: Option<Option<ChannelMsg>> = None;
             loop {
@@ -1211,15 +1298,17 @@ impl SessionManager {
                         sess.on_output(batch.as_deref().unwrap_or(&data[..]), unlocked.load(Ordering::SeqCst));
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
-                    Some(ChannelMsg::Close) | None => break,
+                    Some(ChannelMsg::ExitSignal { signal_name, .. }) => signal = Some(signal_text(&signal_name)),
+                    Some(ChannelMsg::Close) => {
+                        channel_closed = true;
+                        break;
+                    }
+                    None => break,
                     _ => {}
                 }
             }
-            let reason = match exit {
-                Some(c) => format!("Connection closed (exit status {c})."),
-                None => "Connection closed.".to_string(),
-            };
-            sess.mark_closed(reason);
+            let (reason, lost) = end_of_shell(exit, signal, channel_closed);
+            sess.mark_closed(reason, lost);
         });
         s
     }
@@ -1230,7 +1319,7 @@ impl SessionManager {
         let s = self.get(id)?;
         let mut sh = s.sh();
         if let Some((old, _)) = sh.attached.take() {
-            let _ = old.send(TermEvent::Closed { reason: "Moved to another window.".into() });
+            let _ = old.send(TermEvent::Closed { reason: "Moved to another window.".into(), lost: false });
         }
         // The end of the scrollback (a trimmed one starts anywhere, mid-character or escape
         // sequence: from a line start).
@@ -1240,8 +1329,9 @@ impl SessionManager {
         }
         sh.unacked = 0;
         sh.lagging = false;
+        // Ended before this view: it never connects again by itself.
         if let Some(reason) = &sh.closed {
-            let _ = ch.send(TermEvent::Closed { reason: reason.clone() });
+            let _ = ch.send(TermEvent::Closed { reason: reason.clone(), lost: false });
         }
         if let Some(ui) = &sh.sudo_ui {
             let _ = ch.send(TermEvent::Sudo { ui: Some(ui.clone()) });
@@ -1297,7 +1387,7 @@ impl SessionManager {
         }
         for c in &children {
             if let Some(c) = self.map().remove(c) {
-                c.mark_closed("Connection closed.".into());
+                c.mark_closed("Connection closed.".into(), false);
             }
         }
         Ok(children)
@@ -1361,6 +1451,54 @@ mod tests {
 
     fn test_shared() -> Shared {
         Shared::new(ConnSummary::default())
+    }
+
+    #[test]
+    fn how_a_shell_ended() {
+        assert_eq!(end_of_shell(Some(0), None, true), ("Connection closed (exit status 0).".into(), false));
+        // An exit status wins, also when the connection then drops.
+        assert_eq!(end_of_shell(Some(130), Some("HUP".into()), false).1, false);
+        // Network equipment closes the channel without an exit status: its own end.
+        assert_eq!(end_of_shell(None, None, true), ("Connection closed.".into(), false));
+        // The server shutting down kills the shell, or the connection ends under it.
+        assert_eq!(end_of_shell(None, Some("HUP".into()), true), ("Connection closed (the shell was ended by signal HUP).".into(), true));
+        assert_eq!(end_of_shell(None, None, false), ("Connection lost.".into(), true));
+        assert_eq!(signal_text(&russh::Sig::TERM), "TERM");
+        assert_eq!(signal_text(&russh::Sig::Custom("X\x1b[2J".into())), "X2J");
+    }
+
+    #[test]
+    fn a_session_connected_again_goes_on_below_the_old_output() {
+        let mut old = test_shared();
+        assert!(old.history().is_none(), "only an ended session");
+        // Dropped in the middle of a full-screen program that uses the mouse, the line-drawing
+        // character set and colours, and in the middle of an escape sequence.
+        Session::display(&mut old, b"user@h:~$ ls\r\nfile-one\r\nuser@h:~$ htop\r\n\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b(0\x1b[31mqqq\x1b[1", true);
+        old.closed = Some("Connection lost.".into());
+        let h = old.history().unwrap();
+        let mut new = Shared::after(ConnSummary::default(), h);
+        assert_eq!(new.modes, modes::Modes::default(), "the new shell starts as in a new terminal");
+        let all = String::from_utf8(new.scrollback.iter().copied().collect()).unwrap();
+        assert!(all.starts_with("user@h:~$ ls\r\nfile-one\r\n"), "{all:?}");
+        assert!(all.ends_with("\x18\x1b[?1049l\x1b[?1006l\x1b[?1000l\x1b[!p\r\n\x1b[2m[Connection lost.]\x1b[0m\r\n"), "{all:?}");
+        assert_eq!(new.total, all.len() as u64);
+        // The new session's output follows; a view gets both, the old output first.
+        Session::display(&mut new, b"Last login: today\r\nuser@h:~$ ", true);
+        let (replay, redraw) = Session::replay(&mut new);
+        assert!(!redraw);
+        let (a, b, c) = (replay.find("file-one").unwrap(), replay.find("[Connection lost.]").unwrap(), replay.find("Last login").unwrap());
+        assert!(a < b && b < c, "{replay:?}");
+        // A trimmed old output stays trimmed (a replay starts at a line).
+        let mut old = test_shared();
+        old.trimmed = true;
+        old.first_modes.feed(b"\x1b[?2004h");
+        old.modes.feed(b"\x1b[?2004h");
+        Session::display(&mut old, b"tail of a long line\r\nnext\r\n", true);
+        old.closed = Some("Connection lost.".into());
+        let mut new = Shared::after(ConnSummary::default(), old.history().unwrap());
+        assert!(new.trimmed);
+        let (replay, _) = Session::replay(&mut new);
+        assert!(replay.starts_with("\x1b[?2004hnext"), "{replay:?}");
     }
 
     #[test]

@@ -8,6 +8,7 @@ import type { ConnectEvent, ConnectRequest, CredentialChoice, Host, Profile, Pro
 import { Modal, SecretInput, StateBadge } from "./ui";
 import { SudoMethodSelect } from "./Editors";
 import { EntryList, ManagerActions } from "./Entries";
+import { HostWait, RETRY_MS } from "../hostWait";
 
 export interface FlowSpec {
   key: string;
@@ -26,7 +27,7 @@ export interface FlowSpec {
   purpose?: "shell" | "sftp";
   /** Asked by an AI assistant (D43): told to the backend when the flow ends. */
   aiRequest?: number;
-  /** "Connect again" on a dropped tab: the new terminal takes its place. */
+  /** "Connect again" on a dropped tab: the new terminal takes its place, below its output (D50). */
   replaces?: string;
 }
 
@@ -53,6 +54,9 @@ export default function ConnectFlow(props: {
   onDone: () => void;
   /** Something about the new session changed (sudo result): refresh what the tabs show. */
   onSessionChanged?: () => void;
+  /** "Connect again" (`spec.replaces`) could not reach the server: the tab tries again by itself
+   * instead of this dialog (D50); the flow then ends. */
+  onUnreachable?: () => void;
   toast: (kind: "info" | "error" | "ok", text: string) => void;
   reload: () => void;
   providerName: (id: string) => string;
@@ -69,7 +73,8 @@ export default function ConnectFlow(props: {
   const searchFirst = !remembered && (!!host || profile?.auth.type === "search" || spec.mode !== "auto");
   const subjectLabel = host ? (host.label ?? host.address) : (profile?.name ?? "");
   // "waiting": the chosen entry's manager needs something first; then it connects with that entry.
-  const [phase, setPhase] = useState<"searching" | "picking" | "connecting" | "waiting" | "failed">(searchFirst ? "searching" : "connecting");
+  // "unreachable": the server does not answer; it connects with the same choice once it does (D50).
+  const [phase, setPhase] = useState<"searching" | "picking" | "connecting" | "waiting" | "unreachable" | "failed">(searchFirst ? "searching" : "connecting");
   const [search, setSearch] = useState<SearchResult | null>(null);
   const [scope, setScope] = useState<"associated" | "all_allowed">(spec.mode === "all" || !host ? "all_allowed" : "associated");
   const [skipped, setSkipped] = useState<string[]>([]);
@@ -102,6 +107,11 @@ export default function ConnectFlow(props: {
   const fastPathRef = useRef(false);
   const fallbackRef = useRef(false);
   const waitingRef = useRef<(WaitingManager & { state: string }) | null>(null);
+  // The attempt could not reach the server (sent before "failed").
+  const unreachableRef = useRef(false);
+  const waiter = useRef<HostWait | null>(null);
+  // Why the server was not reached (shown while it tries again).
+  const [unreached, setUnreached] = useState("");
   const rememberChoiceRef = useRef(rememberChoice);
   rememberChoiceRef.current = rememberChoice;
   rememberSudoRef.current = rememberSudo;
@@ -121,9 +131,28 @@ export default function ConnectFlow(props: {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      waiter.current?.stop();
     };
   }, []);
   const over = () => closedRef.current || !mounted.current;
+
+  /** The server does not answer: try again here, then connect with the same choice (D50). */
+  const waitForServer = (message: string) => {
+    if (over()) return;
+    setUnreached(message);
+    setPhase("unreachable");
+    if (waiter.current) return waiter.current.resume();
+    waiter.current = new HostWait(
+      () => api.hostProbe(spec.target),
+      () => startConnect(chosen.current),
+      (e) => {
+        if (over()) return;
+        setFailure({ message: errorMessage(e), credential_status: null });
+        setPhase("failed");
+      },
+      (m) => !over() && setUnreached(m),
+    );
+  };
 
   const runSearch = async (sc = scope, skip = skipped) => {
     if (over()) return;
@@ -169,6 +198,7 @@ export default function ConnectFlow(props: {
     if (over()) return;
     started.current = true;
     waitingRef.current = null;
+    unreachableRef.current = false;
     chosen.current = cred;
     setPhase("connecting");
     setFailure(null);
@@ -183,6 +213,7 @@ export default function ConnectFlow(props: {
       rows: spec.size.rows,
       purpose: isSftp ? "sftp" : "shell",
       replace_key: replaceKey,
+      continues: spec.replaces ?? null,
     };
     api
       .connectStart(req, onEvent)
@@ -291,8 +322,22 @@ export default function ConnectFlow(props: {
       case "manager_not_ready":
         waitingRef.current = { id: ev.provider_id, name: props.providerName(ev.provider_id), state: ev.state, action: ev.action, message: ev.message };
         break;
+      case "unreachable":
+        unreachableRef.current = true;
+        break;
       case "failed":
         setPrompt(null);
+        if (unreachableRef.current) {
+          unreachableRef.current = false;
+          // A dropped tab tries again by itself (this flow ends); otherwise this dialog does.
+          if (spec.replaces && props.onUnreachable) {
+            props.onUnreachable();
+            break;
+          }
+          fallbackRef.current = true;
+          waitForServer(ev.message);
+          break;
+        }
         if (waitingRef.current) {
           // An entry is chosen: only its manager is asked, for what it needs. No search.
           fallbackRef.current = true;
@@ -339,6 +384,7 @@ export default function ConnectFlow(props: {
   const close = () => {
     if (closedRef.current) return;
     closedRef.current = true;
+    waiter.current?.stop();
     if (connectId.current) api.connectCancel(connectId.current).catch(() => {});
     props.onDone();
   };
@@ -585,6 +631,20 @@ export default function ConnectFlow(props: {
       </Modal>
     );
   }
+
+  if (phase === "unreachable")
+    return (
+      <Modal title={`${isSftp ? "SFTP to" : "Connect to"} ${subjectLabel}`} onClose={close}>
+        <p className="error">{unreached}</p>
+        <p className="muted">Trying to connect every {RETRY_MS / 1000} s.</p>
+        <div className="actions">
+          <button autoFocus onClick={close}>
+            Cancel
+          </button>
+        </div>
+        {prompts}
+      </Modal>
+    );
 
   if (phase === "failed" && failure)
     return (
