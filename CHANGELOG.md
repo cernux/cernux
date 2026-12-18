@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.11 — 2026-12-18
+
 **New: terminals connect again by themselves**
 * A terminal whose connection is lost (the server rebooted, the network dropped) says so, as
   before, and below it that it is trying to connect every 30 s: it connects again by itself, in
@@ -12,9 +14,8 @@
   the dialog and connects as soon as it answers, instead of failing.
 * A terminal that connects again goes on below its old output, after the line saying how the
   connection ended: the earlier output is kept.
-* The end of a terminal says "Connection lost." when the connection ended under the shell (and
-  the signal, when the server ended the shell with one); a server name that does not resolve now
-  says why.
+* A connection that drops now ends with "Connection lost." instead of "Connection closed.". A
+  shell ended by a signal says which one, and a server name that does not resolve says why.
 
 ## 0.3.10 — 2026-12-18
 
