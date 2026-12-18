@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.10 — 2026-12-18
+
 **Changed: password managers**
 * A password manager that does not answer is not waited for again: its server could not be
   reached, or its app hangs. Searches and connections skip it at once and go on with the others,
