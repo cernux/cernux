@@ -265,6 +265,9 @@ struct SessState {
     writing: Option<String>,
     /// Assistants revoked here: the user is asked again, whatever the host's settings.
     ask_again: HashSet<String>,
+    /// (connection, terminal's session id) -> output position up to which that connection was
+    /// given the terminal's output (its own terminal, or the user's tab), by any tool.
+    seen: HashMap<(u64, String), u64>,
 }
 
 impl SessState {
@@ -560,6 +563,7 @@ impl AiHub {
         for ss in hub.sessions.values_mut() {
             ss.grants.remove(&conn);
             ss.denied.remove(&conn);
+            ss.seen.retain(|(c, _), _| *c != conn);
             if ss.consent.as_ref().is_some_and(|a| a.client == conn) {
                 if let Some(a) = ss.consent.take() {
                     a.clear();

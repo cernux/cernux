@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Changed: AI assistants**
+* Reading a terminal gives an assistant only what it has not received yet: commands, keys and the
+  new "new output" read no longer repeat earlier output. Reading the last lines takes, by default,
+  as many lines as the terminal shows (it was 60), and says how many of them are new.
+* An output longer than about 30 KB keeps its beginning as well as its end (only the end was kept),
+  and says where the part left out is: the assistant can read it while Cernux still keeps it.
+
 ## 0.3.8 — 2026-12-17
 
 **New**

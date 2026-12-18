@@ -282,6 +282,8 @@ struct Shared {
     elevating: bool,
     /// An AI assistant's consent or approval bar (D43).
     ai_ui: Option<crate::ai::AiUi>,
+    /// The terminal's height in rows (as last asked of the server; 0: not known).
+    rows: u32,
 }
 
 /// Why the server did not open a channel, for the user (a refusal says why).
@@ -328,6 +330,21 @@ impl Drop for Shared {
             h.zeroize();
         }
     }
+}
+
+/// The scrollback from byte `from` to byte `to` (excluded).
+fn copy_range(q: &VecDeque<u8>, from: usize, to: usize) -> Vec<u8> {
+    let (a, b) = q.as_slices();
+    let to = to.min(q.len());
+    let from = from.min(to);
+    let mut v = Vec::with_capacity(to - from);
+    if from < a.len() {
+        v.extend_from_slice(&a[from..to.min(a.len())]);
+    }
+    if to > a.len() {
+        v.extend_from_slice(&b[from.saturating_sub(a.len())..to - a.len()]);
+    }
+    v
 }
 
 /// The scrollback from byte `from` to its end.
@@ -418,6 +435,7 @@ impl Shared {
             line_dirty: false,
             elevating: false,
             ai_ui: None,
+            rows: 0,
         }
     }
 
@@ -426,6 +444,14 @@ impl Shared {
         let first = self.total - self.scrollback.len() as u64;
         let start = from.max(first).max(self.total.saturating_sub(max as u64)).min(self.total);
         (copy_from(&self.scrollback, (start - first) as usize), start, self.total)
+    }
+
+    /// See `Session::output_between`.
+    fn output_between(&self, from: u64, to: u64) -> (Vec<u8>, u64, u64) {
+        let first = self.total - self.scrollback.len() as u64;
+        let end = to.clamp(first, self.total);
+        let start = from.clamp(first, end);
+        (copy_range(&self.scrollback, (start - first) as usize, (end - first) as usize), start, end)
     }
 
     fn prompt_pending(&self, marker: &[u8]) -> bool {
@@ -790,6 +816,35 @@ impl Session {
             (bytes, start, total, before)
         };
         (bytes, start, total, crate::ai::screen::concealed_after(&before))
+    }
+
+    /// Output between positions `from` and `to` (excluded), as far as the scrollback still holds
+    /// it: the bytes, the positions they start and end at, and whether text is concealed where
+    /// they start (see `output_since_concealed`).
+    pub fn output_between(&self, from: u64, to: u64) -> (Vec<u8>, u64, u64, bool) {
+        let (bytes, start, end, before) = {
+            let sh = self.sh();
+            let (bytes, start, end) = sh.output_between(from, to);
+            let first = sh.total - sh.scrollback.len() as u64;
+            let a = start.saturating_sub(256 * 1024).max(first);
+            (bytes, start, end, copy_range(&sh.scrollback, (a - first) as usize, (start - first) as usize))
+        };
+        (bytes, start, end, crate::ai::screen::concealed_after(&before))
+    }
+
+    /// Position of the oldest output still kept (older output left the scrollback).
+    pub fn kept_from(&self) -> u64 {
+        let sh = self.sh();
+        sh.total - sh.scrollback.len() as u64
+    }
+
+    /// The terminal's height in rows (None: not known yet).
+    pub fn rows(&self) -> Option<u32> {
+        Some(self.sh().rows).filter(|&r| r > 0)
+    }
+
+    pub fn set_rows(&self, rows: u32) {
+        self.sh().rows = if rows == 0 { 0 } else { rows.clamp(2, 500) };
     }
 
     /// Time since the last output.
@@ -1226,6 +1281,7 @@ impl SessionManager {
         let s = self.get(id)?;
         let cols = cols.clamp(2, 1000);
         let rows = rows.clamp(2, 500);
+        s.set_rows(rows);
         match tokio::time::timeout(CLOSE_TIMEOUT, async { s.writer.lock().await.window_change(cols, rows, 0, 0).await }).await {
             Ok(Ok(())) => Ok(()),
             _ => Err(AppError::Other("The terminal size could not be sent to the server.".into())),
@@ -1521,9 +1577,36 @@ mod tests {
         let (bytes, start, _) = sh.output_since(total - 150, 1000);
         assert_eq!((bytes.len(), start), (150, total - 150));
         assert_eq!(&bytes[bytes.len() - 100..], &line[..]);
+        // A range (assistants' excerpts): exact, clamped to what is kept.
+        let first = total - sh.scrollback.len() as u64;
+        let all = copy_from(&sh.scrollback, 0);
+        let (b, s, e) = sh.output_between(0, first + 250);
+        assert_eq!((s, e, b.len()), (first, first + 250, 250));
+        for (a, z) in [(first, total), (first + 1, first + 2), (total - 1000, total - 10), (first + 12_345, first + 999_999)] {
+            let (b, s, e) = sh.output_between(a, z);
+            assert_eq!((s, e), (a, z));
+            assert_eq!(b, all[(a - first) as usize..(z - first) as usize]);
+        }
+        assert!(sh.output_between(total + 5, total + 10).0.is_empty());
+        assert!(sh.output_between(total - 5, total - 10).0.is_empty());
         // The replay is the last lines, from a line start.
         let (r, redraw) = Session::replay(&mut sh);
         assert!(r.starts_with('x') && r.lines().count() == REPLAY_LINES && !redraw, "{}", r.lines().count());
+    }
+
+    #[test]
+    fn copy_range_reads_both_halves() {
+        let mut q: VecDeque<u8> = VecDeque::with_capacity(8);
+        q.extend(0..8u8);
+        q.drain(..5);
+        q.extend(8..13u8);
+        let v: Vec<u8> = q.iter().copied().collect();
+        for from in 0..=v.len() {
+            for to in from..=v.len() + 2 {
+                assert_eq!(copy_range(&q, from, to), v[from..to.min(v.len())], "{from}..{to}");
+            }
+        }
+        assert!(copy_range(&q, 5, 2).is_empty());
     }
 
     #[test]

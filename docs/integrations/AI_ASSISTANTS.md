@@ -183,8 +183,11 @@ Cernux puts you in charge of each step, but it cannot judge commands for you:
   runs.
 * A command's answer waits up to about 45 seconds; longer commands keep running and the assistant
   checks them later. One command at a time per assistant and session; one bar at a time per tab.
-* Reading gives plain text (no colours, at most about 30 KB per answer, the last 500 lines);
-  full-screen programs (vim, top) are read as their last screen.
+* Reading gives plain text (no colours, at most about 30 KB per answer); full-screen programs
+  (vim, top) are read as their last screen. A longer output is given as its beginning and its end,
+  with the position of the part left out: the assistant can read that part while Cernux still keeps
+  it (the last 2 MB of each terminal). The assistant gets each piece of output once (commands,
+  keys, and its "new output" reads); reading the last lines may repeat what it already had.
 * Claude Desktop extension (`.mcpb`): built to the published format (manifest 0.3, a "binary"
   server, the key in its configuration) but not tried with Claude Desktop yet. On macOS,
   Gatekeeper may refuse the unsigned program inside it; the configuration file route works

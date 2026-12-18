@@ -49,7 +49,7 @@ pub fn tools() -> Value {
         {
             "name": "run_command",
             "title": "Run a command on the server",
-            "description": "Run a shell command in your own terminal on the session's server (bash/zsh/sh) and return its exit status and output. Depending on the user's settings, the user approves it in Cernux first. Multi-line scripts are allowed; tabs and other control characters are not. If it runs longer than wait_seconds it keeps running: use command_status.",
+            "description": "Run a shell command in your own terminal on the session's server (bash/zsh/sh) and return its exit status and output (a long output: its beginning and end, with the position of the part left out). Depending on the user's settings, the user approves it in Cernux first. Multi-line scripts are allowed; tabs and other control characters are not. If it runs longer than wait_seconds it keeps running: use command_status.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -66,7 +66,7 @@ pub fn tools() -> Value {
         {
             "name": "command_status",
             "title": "Follow the running command",
-            "description": "Wait for the command running in your own terminal and return its new output and, once finished, its exit status.",
+            "description": "Wait for the command running in your own terminal and return the output you were not given yet and, once finished, its exit status.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -81,7 +81,7 @@ pub fn tools() -> Value {
         {
             "name": "send_keys",
             "title": "Type keys in your terminal",
-            "description": "Type text and/or one key in your own terminal, e.g. to answer a prompt of the running program. Counts as a command (may need the user's approval), except Ctrl+C alone.",
+            "description": "Type text and/or one key in your own terminal, e.g. to answer a prompt of the running program, and return the output you were not given yet. Counts as a command (may need the user's approval), except Ctrl+C alone.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -106,13 +106,15 @@ pub fn tools() -> Value {
         {
             "name": "read_screen",
             "title": "Read a terminal",
-            "description": "Read the last lines shown in your own terminal (\"own\") or, if the user allowed it, in the user's own tab (\"user\": only what it showed since you were authorized). Plain text: colours removed, full-screen programs approximate.",
+            "description": "Read your own terminal (\"own\") or, if the user allowed it, the user's own tab (\"user\": only what it showed since you were authorized). Mode \"last\" (default): its last lines, as many as the terminal shows unless you give \"lines\", saying how many are new to you. Mode \"new\": only the output you were not given yet by any tool (whole when short; otherwise its beginning and end, with the position of the part left out). \"from\": the output from a position given in an earlier answer (a part left out, or the rest of a page). Plain text: colours removed, full-screen programs approximate.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "session": {"type": "string", "description": SESSION},
                     "terminal": {"type": "string", "enum": ["own", "user"], "description": "Which terminal (default \"own\")."},
-                    "lines": {"type": "integer", "minimum": 1, "maximum": 500, "description": "How many lines (default 60)."}
+                    "mode": {"type": "string", "enum": ["last", "new"], "description": "\"last\" (default): the last lines; \"new\": only what you were not given yet."},
+                    "lines": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Mode \"last\": how many lines (default: the terminal's height)."},
+                    "from": {"type": "integer", "minimum": 0, "description": "A position given in an earlier answer: read from there instead (mode is then ignored)."}
                 },
                 "required": ["session"],
                 "additionalProperties": false

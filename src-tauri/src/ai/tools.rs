@@ -168,6 +168,25 @@ impl Call<'_> {
         screen::clean_display(self.str_arg("reason").unwrap_or(""), 300)
     }
 
+    /// Position up to which this connection was given `term`'s output (never before `base`).
+    fn seen(&self, sid: &str, term: &Session, base: u64) -> u64 {
+        self.st.ai.with_sess(sid, |ss| ss.seen.get(&(self.client, term.id.clone())).copied().unwrap_or(0)).max(base)
+    }
+
+    /// This connection was given `term`'s output up to `to`, from `from` on (None: whatever came
+    /// before `to` counts as given, e.g. a command's prompt and echo). Output given from a
+    /// position after the cursor leaves a gap: the cursor then stays where it is. `base`: where
+    /// the cursor starts (the user's tab: the authorization).
+    fn got(&self, sid: &str, term: &Session, base: u64, from: Option<u64>, to: u64) {
+        self.st.ai.with_sess(sid, |ss| {
+            let cur = ss.seen.entry((self.client, term.id.clone())).or_insert(base);
+            *cur = (*cur).max(base);
+            if from.is_none_or(|f| f <= *cur) {
+                *cur = (*cur).max(to);
+            }
+        })
+    }
+
     /// What is left of the call's time, at most `want` and at least one second.
     fn left(&self, want: Duration) -> Duration {
         CALL_BUDGET.saturating_sub(self.t0.elapsed()).min(want).max(Duration::from_secs(1))
@@ -555,11 +574,12 @@ impl Call<'_> {
         if !self.granted_now(&s.id) {
             return Err(format!("{WITHDRAWN}: no output is returned."));
         }
-        let report = hub.with_sess(&s.id, |ss| {
-            let Some(x) = ss.terms.get_mut(&self.ai) else { return "No command has been run in your terminal yet.".to_string() };
+        let seen = self.seen(&s.id, t, 0);
+        let taken = hub.with_sess(&s.id, |ss| {
+            let Some(x) = ss.terms.get_mut(&self.ai) else { return Err("No command has been run in your terminal yet.".to_string()) };
             x.note_blind_end();
-            let Some(j) = x.job.as_mut() else { return "No command has been run in your terminal yet.".to_string() };
-            let out = j.take_output(t);
+            let Some(j) = x.job.as_mut() else { return Err("No command has been run in your terminal yet.".to_string()) };
+            let (range, given) = j.take_range(t, seen);
             let head = match j.done {
                 Some(d) => {
                     if d.uid.is_some() {
@@ -583,14 +603,17 @@ impl Call<'_> {
                     j.started.elapsed().as_secs()
                 ),
             };
-            if out.trim().is_empty() {
-                format!("{head}\n(no new output)")
-            } else {
-                format!("{head}\n{}", untrusted(&out))
-            }
+            Ok((head, range, given))
         });
         hub.changed();
-        Ok(report)
+        let (head, range, given) = match taken {
+            Ok(x) => x,
+            Err(m) => return Ok(m),
+        };
+        // Built outside the assistants' lock; only the output not given yet (new to this caller).
+        let out = range.map(|(a, b)| term::excerpt(t, a, b).text).unwrap_or_default();
+        self.got(&s.id, t, 0, None, given);
+        Ok(if out.trim().is_empty() { format!("{head}\n(no new output)") } else { format!("{head}\n{}", untrusted(&out)) })
     }
 
     async fn run_command(&self) -> R {
@@ -750,9 +773,16 @@ impl Call<'_> {
         if running {
             return Ok(format!("Keys sent.\n{}", self.follow(&s, &t, Duration::ZERO).await?));
         }
-        let (bytes, _, _, concealed) = t.output_since_concealed(pos, MAX_READ);
-        let out = screen::keep_end(&screen::to_text_from(&bytes, concealed), MAX_TEXT);
-        Ok(if out.trim().is_empty() { "Keys sent. (no new output yet; read_screen shows the terminal)".into() } else { format!("Keys sent.\n{}", untrusted(&out)) })
+        // What the terminal showed that this caller was not given yet (before the keys too: in
+        // its own terminal that is the answer of its earlier keys or commands).
+        let from = self.seen(&s.id, &t, 0).min(pos);
+        let out = term::excerpt(&*t, from, t.total());
+        self.got(&s.id, &t, 0, Some(from), out.end);
+        Ok(if out.text.trim().is_empty() {
+            "Keys sent. (no new output yet; read_screen shows the terminal)".into()
+        } else {
+            format!("Keys sent.\n{}", untrusted(&out.text))
+        })
     }
 
     async fn interrupt(&self) -> R {
@@ -766,10 +796,21 @@ impl Call<'_> {
     }
 
     async fn read_screen(&self) -> R {
-        let n = self.args.get("lines").and_then(Value::as_u64).unwrap_or(60).clamp(1, 500) as usize;
         let which = self.str_arg("terminal").unwrap_or("own");
+        let mode = self.str_arg("mode").unwrap_or("last");
+        if !matches!(mode, "last" | "new") {
+            return Err("\"mode\" is \"last\" or \"new\".".into());
+        }
+        let from = match self.args.get("from") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or("\"from\" is a position (a whole number) given in an earlier answer.")?),
+        };
+        let lines = match self.args.get("lines") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or("\"lines\" is a whole number.")?.clamp(1, 500) as usize),
+        };
         let (s, g) = self.authorized().await?;
-        let (t, since, note) = match which {
+        let (t, base, name) = match which {
             "own" => {
                 let Some(t) = self.st.ai.with_sess(&s.id, |ss| ss.terms.get(&self.ai).map(|x| x.term.clone())) else {
                     return Ok("Your terminal is not open yet (it opens with your first command).".into());
@@ -780,13 +821,63 @@ impl Call<'_> {
                 if g.tab == AiTab::None {
                     return Err("The user did not allow reading their own tab in this session.".into());
                 }
-                (s.clone(), g.since, "the user's tab (only what it showed since you were authorized)")
+                // Never what it showed before the authorization.
+                (s.clone(), g.since, "the user's tab")
             }
             _ => return Err("\"terminal\" is \"own\" or \"user\".".into()),
         };
-        let (bytes, _, _, concealed) = t.output_since_concealed(since, MAX_READ);
-        let text = screen::keep_end(&screen::last_lines(&screen::to_text_from(&bytes, concealed), n), MAX_TEXT);
-        let mut head = format!("Last {n} lines of {note}");
+        let total = t.total();
+        let seen = self.seen(&s.id, &t, base);
+        let (head, text) = if let Some(from) = from {
+            // A part left out of an earlier answer, or the rest of a page.
+            let from = from.max(base);
+            if from >= total {
+                return Ok(format!("Nothing at position {from} of {name} yet (its output so far ends at {total})."));
+            }
+            let p = term::page(&*t, from, total);
+            self.got(&s.id, &t, base, Some(from), p.end);
+            (format!("{} lines of {name} from position {from}", p.lines()), p.text)
+        } else if mode == "new" {
+            if seen >= total {
+                return Ok(format!("Nothing new in {name} since you last received its output."));
+            }
+            let e = term::excerpt(&*t, seen, total);
+            self.got(&s.id, &t, base, Some(seen), e.end);
+            (format!("{} new lines of {name}, not given to you before", e.lines()), e.text)
+        } else {
+            // The last lines: by default as many as the terminal shows.
+            let n = lines.unwrap_or_else(|| t.rows().map_or(60, |r| r as usize)).clamp(1, 500);
+            let (bytes, _, _, concealed) = t.output_since_concealed(base, MAX_READ);
+            let all = screen::last_lines(&screen::to_text_from(&bytes, concealed), n);
+            let text = screen::keep_end(&all, MAX_TEXT);
+            let shown = if text.trim().is_empty() { 0 } else { all.split('\n').count() };
+            // How many of them this caller was not given yet (the output since its cursor, as text).
+            let unseen = if seen >= total {
+                0
+            } else if total - seen > MAX_READ as u64 {
+                usize::MAX
+            } else {
+                let (b, _, _, c) = t.output_between(seen, total);
+                let x = screen::to_text_from(&b, c);
+                if x.trim().is_empty() { 0 } else { x.split('\n').count() }
+            };
+            // Everything not given before is in this answer: from now on it counts as given.
+            if unseen <= shown && text.len() == all.len() {
+                self.got(&s.id, &t, base, None, total);
+            }
+            let new = match unseen.min(shown) {
+                _ if shown == 0 => String::new(),
+                0 => " (none new to you)".into(),
+                k if k == shown => " (all new to you)".into(),
+                k => format!(" ({k} of them new to you)"),
+            };
+            let above = if unseen > shown { "; more output new to you comes before them: mode \"new\" gives it" } else { "" };
+            (format!("Last {shown} lines of {name}{new}{above}"), text)
+        };
+        let mut head = head;
+        if which == "user" {
+            head.push_str(" (only what it showed since you were authorized)");
+        }
         if t.alt_screen() {
             head.push_str("; a full-screen program is open, its screen is approximate");
         }
@@ -1054,8 +1145,11 @@ impl Call<'_> {
         if !self.granted_now(&s.id) {
             return Err(format!("Typed in the user's tab, but {}: no output is returned.", WITHDRAWN_LC));
         }
-        let (bytes, _, _, concealed) = s.output_since_concealed(pos, MAX_READ);
-        let out = screen::keep_end(&screen::to_text_from(&bytes, concealed), MAX_TEXT);
+        // From where it typed (what the user's tab showed before is the user's own work: read
+        // with read_screen when needed).
+        let e = term::excerpt(&*s, pos, s.total());
+        self.got(&s.id, &s, g.since, Some(pos), e.end);
+        let out = e.text;
         let head = if ended {
             "Typed in the user's tab; the shell prompt is back (no exit status from that tab)."
         } else {

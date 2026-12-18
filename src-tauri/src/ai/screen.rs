@@ -256,7 +256,11 @@ fn sgr_conceal(params: &str, mut concealed: bool) -> bool {
 /// Whether text is concealed at the end of `bytes` (only SGR sequences are looked at): the
 /// state a slice of output that starts there begins with.
 pub fn concealed_after(bytes: &[u8]) -> bool {
-    let mut concealed = false;
+    concealed_from(false, bytes)
+}
+
+/// As `concealed_after`, for `bytes` that start with text concealed or not.
+pub fn concealed_from(mut concealed: bool, bytes: &[u8]) -> bool {
     let mut i = 0;
     while let Some(k) = memchr::memchr(0x1b, &bytes[i..]) {
         let j = i + k;
@@ -354,6 +358,20 @@ pub fn to_text_from(bytes: &[u8], concealed: bool) -> String {
 pub fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// At most `max` bytes of `text`, keeping its beginning, cut at a line end when there is one;
+/// says that the rest was left out.
+pub fn keep_start(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut to = max;
+    while !text.is_char_boundary(to) {
+        to -= 1;
+    }
+    let to = text[..to].rfind('\n').filter(|&i| i > 0).unwrap_or(to);
+    format!("{}\n[{} more bytes left out]", &text[..to], text.len() - to)
 }
 
 /// At most `max` bytes of `text`, keeping its end (where the latest output is), cut at a line
@@ -454,6 +472,17 @@ mod tests {
         assert!(line_dirty_after(false, b"\x1b[200~text\x1b[201~"));
         assert!(!line_dirty_after(false, b"cmd\r"));
         assert!(line_dirty_after(false, b"\t"));
+    }
+
+    #[test]
+    fn keep_start_and_concealed_from() {
+        assert_eq!(keep_start("short", 10), "short");
+        let t = keep_start("line one\nline two\nline three", 20);
+        assert!(t.starts_with("line one\nline two\n[") && t.contains("more bytes left out"), "{t}");
+        assert!(keep_start("ééééé", 3).starts_with('é'), "cut on a character boundary");
+        assert!(concealed_from(true, b"plain text"), "stays concealed");
+        assert!(!concealed_from(true, b"\x1b[0m"));
+        assert!(concealed_from(false, b"\x1b[8m"));
     }
 
     #[test]

@@ -861,6 +861,7 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         login_id: login_id(&plan.credential),
     };
     let session = app.sessions.register(title.clone(), summary, meta, handle, read, write);
+    session.set_rows(req.rows);
     ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title, summary: session.summary() });
 
     // ---- 5. Optional sudo (opt-in)

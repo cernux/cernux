@@ -28,6 +28,11 @@ use super::screen;
 pub const MAX_TEXT: usize = 30_000;
 /// Output read from the terminal's memory to build that text.
 pub const MAX_READ: usize = 512 * 1024;
+/// Of a longer output, about this much text of its beginning is kept (the command's first lines,
+/// often the first error); the rest of `MAX_TEXT` goes to its end.
+const HEAD_TEXT: usize = 6_000;
+/// Room for the notes put in the text (left out, continues).
+const NOTE_ROOM: usize = 300;
 /// Output looked through per poll for a command's markers.
 const POLL_READ: usize = 8 << 20;
 
@@ -327,6 +332,7 @@ pub(crate) async fn open(st: &AppState, parent: &Arc<Session>, name: &str) -> Re
     let (read, write) = ch.split();
     let title = format!("{} · {}", parent.title, screen::clean_display(name, 40));
     let s = st.sessions.register_child(parent.clone(), title, read, write);
+    s.set_rows(32);
     st.ai.changed();
     s.wait_prompt(Duration::from_millis(400), Duration::from_secs(15)).await;
     Ok(s)
@@ -480,28 +486,266 @@ impl Job {
         }
     }
 
-    /// The command's output not given to the assistant yet, as text.
-    pub fn take_output(&mut self, t: &Session) -> String {
-        let Some(from) = self.out_start.or(self.done.map(|_| self.sent)) else { return String::new() };
-        let from = from.max(self.reported);
+    /// The command's output not given yet (to this caller, who got the terminal's output up to
+    /// `seen`, or to anyone): where it starts and ends, marked as given (None: nothing new), and
+    /// the position the caller has the output up to once it gets that (the command's end, or the
+    /// output so far).
+    pub fn take_range(&mut self, t: &Session, seen: u64) -> (Option<(u64, u64)>, u64) {
         let to = self.done.map_or_else(|| t.total(), |d| d.end);
+        let Some(from) = self.out_start.or(self.done.map(|_| self.sent)) else { return (None, seen) };
+        let from = from.max(self.reported).max(seen);
         if to <= from {
-            return String::new();
+            return (None, to);
         }
-        let (bytes, start, _, concealed) = t.output_since_concealed(from, MAX_READ);
-        let n = (to.saturating_sub(start) as usize).min(bytes.len());
         self.reported = to;
-        let mut text = screen::to_text_from(&bytes[..n], concealed);
-        if start > from {
-            text = format!("[{} bytes of output no longer available]\n{text}", start - from);
-        }
-        screen::keep_end(&text, MAX_TEXT)
+        (Some((from, to)), to)
     }
+}
+
+/// Text of a terminal's output between two positions, for an assistant.
+pub(crate) struct Excerpt {
+    pub text: String,
+    /// Position where the text ends (a page that stops early: where the rest starts).
+    pub end: u64,
+}
+
+impl Excerpt {
+    pub fn lines(&self) -> usize {
+        if self.text.trim().is_empty() {
+            0
+        } else {
+            self.text.split('\n').count()
+        }
+    }
+}
+
+/// A terminal's output as the excerpts read it (a session; a plain buffer in tests).
+pub(crate) trait Output {
+    /// See `Session::output_between`.
+    fn between(&self, from: u64, to: u64) -> (Vec<u8>, u64, u64, bool);
+    fn kept_from(&self) -> u64;
+    fn total(&self) -> u64;
+}
+
+impl Output for Session {
+    fn between(&self, from: u64, to: u64) -> (Vec<u8>, u64, u64, bool) {
+        self.output_between(from, to)
+    }
+    fn kept_from(&self) -> u64 {
+        Session::kept_from(self)
+    }
+    fn total(&self) -> u64 {
+        Session::total(self)
+    }
+}
+
+/// Output lost from the terminal's memory before `from` reads, and where reading can start.
+fn kept(t: &impl Output, from: u64, to: u64) -> (u64, u64, String) {
+    let a = from.max(t.kept_from());
+    let b = to.min(t.total()).max(a);
+    let lost = if a > from { format!("[{} bytes of output no longer available]\n", a - from) } else { String::new() };
+    (a, b, lost)
+}
+
+/// The output between `a` and `b` as text when it fits in `room` (read whole).
+fn whole(t: &impl Output, a: u64, b: u64, room: usize) -> Option<String> {
+    if b - a > MAX_READ as u64 {
+        return None;
+    }
+    let (bytes, _, _, concealed) = t.between(a, b);
+    Some(screen::to_text_from(&bytes, concealed)).filter(|x| x.len() <= room)
+}
+
+/// The longest piece at one end of the output between `a` and `b` whose text fits in `room`, cut
+/// at a line end: from `a` on (`head`) or up to `b`. Its text, and the position of its other end.
+fn piece(t: &impl Output, a: u64, b: u64, room: usize, head: bool) -> (String, u64) {
+    let mut raw = room as u64;
+    let mut best: Option<(String, u64)> = None;
+    let mut last = (String::new(), if head { a } else { b });
+    for _ in 0..10 {
+        let (lo, hi) = if head { (a, b.min(a + raw)) } else { (a.max(b.saturating_sub(raw)), b) };
+        let (bytes, start, end, concealed) = t.between(lo, hi);
+        let all = if head { end >= b } else { start <= a };
+        let cut = if all {
+            None
+        } else if head {
+            bytes.iter().rposition(|&c| c == b'\n').map(|i| i + 1).filter(|&i| i > 0)
+        } else {
+            bytes.iter().position(|&c| c == b'\n').map(|i| i + 1).filter(|&i| i < bytes.len())
+        };
+        let (text, edge) = match cut {
+            Some(i) if head => (screen::to_text_from(&bytes[..i], concealed), start + i as u64),
+            Some(i) => (screen::to_text_from(&bytes[i..], screen::concealed_from(concealed, &bytes[..i])), start + i as u64),
+            None => (screen::to_text_from(&bytes, concealed), if head { end } else { start }),
+        };
+        // Text is usually shorter than the output (colour codes): the next try is sized by how
+        // much of the room this one filled; the largest piece that fits wins.
+        let len = text.len();
+        if len <= room {
+            let full = all || len * 5 >= room * 4;
+            if best.as_ref().is_none_or(|(b, _)| len > b.len()) {
+                best = Some((text, edge));
+            }
+            if full {
+                break;
+            }
+        } else {
+            last = (text, edge);
+            if raw < 512 {
+                break;
+            }
+        }
+        let next = (raw as f64 * (room as f64 * 0.9 / len.max(1) as f64).clamp(0.1, 16.0)) as u64;
+        if next == raw {
+            break;
+        }
+        raw = next.max(256);
+    }
+    best.unwrap_or_else(|| {
+        // Even a small piece is too long as text (one huge line): cut the text itself.
+        let (text, edge) = last;
+        let text = if head { screen::keep_start(&text, room) } else { screen::keep_end(&text, room) };
+        (text, edge)
+    })
+}
+
+/// The output between `from` and `to` as text: whole when it fits in `MAX_TEXT`, otherwise its
+/// beginning and its end, with a note in between saying where the part left out is (it can be
+/// read with read_screen's "from" while the terminal still keeps it).
+pub(crate) fn excerpt(t: &impl Output, from: u64, to: u64) -> Excerpt {
+    let (a, b, lost) = kept(t, from, to);
+    if let Some(text) = whole(t, a, b, MAX_TEXT) {
+        return Excerpt { text: format!("{lost}{text}"), end: b };
+    }
+    let (head, h) = piece(t, a, b, HEAD_TEXT, true);
+    let (tail, k) = piece(t, h, b, MAX_TEXT - head.len().min(HEAD_TEXT) - NOTE_ROOM, false);
+    let text = if k > h {
+        format!("{lost}{head}\n[{} bytes of output left out here (positions {h} to {k}): read_screen with \"from\": {h} shows them]\n{tail}", k - h)
+    } else {
+        format!("{lost}{head}\n{tail}")
+    };
+    Excerpt { text, end: b }
+}
+
+/// The output from `from` on, as text: whole when it fits in `MAX_TEXT`, otherwise as much of its
+/// beginning as fits, with a note saying where the rest starts.
+pub(crate) fn page(t: &impl Output, from: u64, to: u64) -> Excerpt {
+    let (a, b, lost) = kept(t, from, to);
+    if let Some(text) = whole(t, a, b, MAX_TEXT) {
+        return Excerpt { text: format!("{lost}{text}"), end: b };
+    }
+    let (head, h) = piece(t, a, b, MAX_TEXT - NOTE_ROOM, true);
+    Excerpt { text: format!("{lost}{head}\n[continues at position {h}: read_screen with \"from\": {h}]"), end: h }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terminal's output kept from position `first` on.
+    struct Buf {
+        data: Vec<u8>,
+        first: u64,
+    }
+
+    impl Output for Buf {
+        fn between(&self, from: u64, to: u64) -> (Vec<u8>, u64, u64, bool) {
+            let end = to.clamp(self.first, self.total());
+            let start = from.clamp(self.first, end);
+            let (a, z) = ((start - self.first) as usize, (end - self.first) as usize);
+            (self.data[a..z].to_vec(), start, end, screen::concealed_after(&self.data[..a]))
+        }
+        fn kept_from(&self) -> u64 {
+            self.first
+        }
+        fn total(&self) -> u64 {
+            self.first + self.data.len() as u64
+        }
+    }
+
+    fn numbered(n: usize, fmt: impl Fn(usize) -> String) -> Buf {
+        Buf { data: (0..n).map(fmt).collect::<String>().into_bytes(), first: 0 }
+    }
+
+    /// The positions in a "left out" or "continues" note.
+    fn positions(text: &str) -> Vec<u64> {
+        let note = text.lines().find(|l| l.starts_with('[') && l.contains("read_screen")).unwrap_or("");
+        note.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).filter_map(|x| x.parse().ok()).collect()
+    }
+
+    #[test]
+    fn short_output_is_whole() {
+        let b = numbered(10, |i| format!("line {i}\r\n"));
+        let e = excerpt(&b, 0, b.total());
+        assert_eq!((e.text.lines().count(), e.end, e.lines()), (10, b.total(), 10));
+        assert!(e.text.starts_with("line 0\nline 1") && !e.text.contains('['));
+        assert_eq!(excerpt(&b, 7, 7).lines(), 0);
+    }
+
+    #[test]
+    fn long_output_keeps_both_ends_and_the_middle_can_be_read() {
+        let b = numbered(8000, |i| format!("line {i}\r\n"));
+        let e = excerpt(&b, 0, b.total());
+        assert!(e.text.len() <= MAX_TEXT + NOTE_ROOM, "{}", e.text.len());
+        assert!(e.text.starts_with("line 0\n") && e.text.ends_with("line 7999"));
+        assert_eq!(e.end, b.total());
+        let p = positions(&e.text);
+        assert_eq!(p.len(), 4, "count, from, to, from again: {p:?}");
+        let (h, k) = (p[1], p[2]);
+        assert_eq!(p[3], h);
+        assert!(h > 0 && k > h && k < b.total());
+        // Head, the pages read from the note's position up to its end, and the tail: every line
+        // once, in order.
+        let note = |l: &&str| l.starts_with('[');
+        let mut got: Vec<String> = e.text.lines().take_while(|l| !note(l)).map(String::from).collect();
+        let mut at = h;
+        while at < k {
+            let pg = page(&b, at, k);
+            assert!(pg.text.len() <= MAX_TEXT + NOTE_ROOM);
+            got.extend(pg.text.lines().filter(|l| !note(l)).map(String::from));
+            assert!(pg.end > at);
+            at = pg.end;
+        }
+        got.extend(e.text.lines().skip_while(|l| !note(l)).skip(1).map(String::from));
+        let want: Vec<String> = (0..8000).map(|i| format!("line {i}")).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn colour_codes_do_not_waste_the_room() {
+        let b = numbered(6000, |i| format!("\x1b[1;38;2;200;100;50mred {i}\x1b[0m \x1b[32mgreen\x1b[0m\r\n"));
+        let e = excerpt(&b, 0, b.total());
+        assert!(e.text.len() > MAX_TEXT * 3 / 4 && e.text.len() <= MAX_TEXT + NOTE_ROOM, "{}", e.text.len());
+        assert!(!e.text.contains('\x1b'));
+    }
+
+    #[test]
+    fn lost_output_and_concealed_text_are_reported_safely() {
+        let mut b = numbered(10, |i| format!("line {i}\r\n"));
+        b.first = 1000;
+        assert!(excerpt(&b, 0, b.total()).text.starts_with("[1000 bytes of output no longer available]\nline 0"));
+        // Concealed (SGR 8) before the cut stays concealed in the tail.
+        let mut data = b"start\r\n\x1b[8m".to_vec();
+        for i in 0..45_000 {
+            data.extend_from_slice(format!("secret {i}\r\n").as_bytes());
+        }
+        data.extend_from_slice(b"\x1b[0mvisible end\r\n");
+        let b = Buf { data, first: 0 };
+        let e = excerpt(&b, 0, b.total());
+        assert!(e.text.contains("left out") && e.text.starts_with("start") && e.text.contains("visible end"), "{}", &e.text[..200]);
+        assert!(!e.text.contains("secret"));
+        let p = positions(&e.text);
+        assert!(!page(&b, p[1], b.total()).text.contains("secret"));
+    }
+
+    #[test]
+    fn one_huge_line_is_cut() {
+        let b = Buf { data: vec![b'x'; 200_000], first: 0 };
+        let e = excerpt(&b, 0, b.total());
+        assert!(e.text.len() <= MAX_TEXT + NOTE_ROOM && e.text.contains("left out"), "{}", e.text.len());
+        let p = page(&b, 0, b.total());
+        assert!(p.text.len() <= MAX_TEXT + NOTE_ROOM && p.end > 0 && p.end < b.total());
+    }
 
     #[test]
     fn command_lines_quote_exactly() {

@@ -1394,6 +1394,27 @@ async fn ssh_it_ai_tools() {
     let (t, _) = call("read_screen", json!({"session": short, "lines": 30})).await.unwrap();
     assert!(t.contains("late") && t.contains("untrusted") && t.contains("$ sleep 30\n") && !t.contains("__cernux"), "{t}");
 
+    // Reads give what this assistant was not given yet: "new" twice has nothing the second time,
+    // and the last lines say none of them is new.
+    let _ = call("read_screen", json!({"session": short, "mode": "new"})).await.unwrap();
+    let (t, _) = call("read_screen", json!({"session": short, "mode": "new"})).await.unwrap();
+    assert!(t.contains("Nothing new"), "{t}");
+    let (t, _) = call("read_screen", json!({"session": short})).await.unwrap();
+    assert!(t.starts_with("Last ") && t.contains("(none new to you)"), "{t}");
+    // A long output: its beginning and end, and the part left out read by its position.
+    let (t, _) = call("run_command", json!({"session": short, "command": "seq 1 30000", "reason": "t", "wait_seconds": 20})).await.unwrap();
+    assert!(t.contains("exit status 0") && t.contains("\n1\n2\n3\n") && t.contains("\n30000") && t.contains("left out here"), "{t}");
+    assert!(t.len() < 31_000, "{}", t.len());
+    let note = t.lines().find(|l| l.contains("left out here")).unwrap();
+    let pos: Vec<u64> = note.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+    let head_last: u64 = t.lines().take_while(|l| !l.contains("left out")).filter_map(|l| l.trim().parse().ok()).last().unwrap();
+    let (p, _) = call("read_screen", json!({"session": short, "from": pos[1]})).await.unwrap();
+    assert_eq!(p.lines().filter_map(|l| l.trim().parse::<u64>().ok()).next(), Some(head_last + 1), "{p}");
+    assert!(p.contains("continues at position"), "a page of the middle: {}", &p[p.len().saturating_sub(300)..]);
+    // The command's output counts as given: only the prompt is new.
+    let (t, _) = call("read_screen", json!({"session": short, "mode": "new"})).await.unwrap();
+    assert!(!t.contains("29999") && !t.contains("left out"), "{t}");
+
     // The user's tab: typed after the approval (always asked), marked in the history.
     let mut typed = call("run_in_user_tab", json!({"session": short, "command": "echo FROM_AI", "reason": "t"}));
     let u = wait_ai_ui(&user, &mut typed).await;
@@ -1405,6 +1426,8 @@ async fn ssh_it_ai_tools() {
     assert!(!user.input_held(), "the user's keys come back");
     let (t, _) = call("read_screen", json!({"session": short, "terminal": "user"})).await.unwrap();
     assert!(t.contains("FROM_AI"), "{t}");
+    let (t, _) = call("read_screen", json!({"session": short, "terminal": "user", "mode": "new"})).await.unwrap();
+    assert!(!t.contains("FROM_AI"), "already given: {t}");
     // Never after the user's own text on the line.
     let _ = user.filter_input(b"ls -");
     let (t, err) = call("run_in_user_tab", json!({"session": short, "command": "id", "reason": "t"})).await.unwrap();
