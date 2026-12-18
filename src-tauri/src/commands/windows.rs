@@ -161,6 +161,97 @@ pub async fn window_session(w: WebviewWindow, st: S<'_>) -> AppResult<Option<Str
     Ok(st.detached.lock().unwrap_or_else(|e| e.into_inner()).get(w.label()).cloned())
 }
 
+/// The session a terminal window shows, if it can connect again (D50): a user's own terminal on a
+/// host or connection (not an AI assistant's).
+fn own_reconnectable(st: &AppState, label: &str) -> Option<SessionInfo> {
+    let sid = st.detached.lock().unwrap_or_else(|e| e.into_inner()).get(label).cloned()?;
+    st.sessions.list().into_iter().find(|s| s.id == sid && s.ai_of.is_none() && !s.subject.is_empty())
+}
+
+/// Whether this terminal window's session can connect again when it ends (Enter, D50).
+#[tauri::command]
+pub async fn window_can_reconnect(w: WebviewWindow, st: S<'_>) -> AppResult<bool> {
+    if w.label() == MAIN {
+        return Ok(false);
+    }
+    st.require_unlocked()?;
+    Ok(own_reconnectable(&st, w.label()).is_some())
+}
+
+#[derive(Serialize, Clone)]
+pub struct WindowReconnect {
+    session_id: String,
+    /// Enter: connect again at once. Otherwise the connection was lost: wait for the server.
+    now: bool,
+}
+
+/// A terminal window's ended session connects again (D50) through the main window, where the
+/// connections, their dialogs and the wait for a server that does not answer are: `now` (Enter)
+/// connects at once; otherwise the connection was lost and the main window tries every 30 s. The
+/// new session then takes this window (`window_session_swap`).
+#[tauri::command]
+pub async fn window_reconnect(app: AppHandle, w: WebviewWindow, st: S<'_>, now: bool) -> AppResult<()> {
+    st.require_unlocked()?;
+    let s = own_reconnectable(&st, w.label()).ok_or(AppError::Forbidden)?;
+    if s.closed {
+        let _ = app.emit_to(MAIN, "window-reconnect", WindowReconnect { session_id: s.id, now });
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Clone)]
+pub struct SessionWaiting {
+    session_id: String,
+    waiting: bool,
+}
+
+/// The main window tells a terminal window whether its ended session is trying to connect again
+/// (D50): the terminal says so below its last line.
+#[tauri::command]
+pub async fn window_session_waiting(app: AppHandle, w: WebviewWindow, st: S<'_>, session_id: String, waiting: bool) -> AppResult<()> {
+    main_only(&w)?;
+    let label = st.detached.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, s)| **s == session_id).map(|(l, _)| l.clone());
+    if let Some(label) = label {
+        let _ = app.emit_to(label.as_str(), "session-waiting", SessionWaiting { session_id, waiting });
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Clone)]
+pub struct WindowSession {
+    session_id: String,
+}
+
+/// The session that connected again in place of a terminal window's ended one (D50) takes that
+/// window: same place, the new terminal below the old output. False when the window is gone (the
+/// main window then shows the new session as usual).
+#[tauri::command]
+pub async fn window_session_swap(app: AppHandle, w: WebviewWindow, st: S<'_>, old_id: String, new_id: String) -> AppResult<bool> {
+    main_only(&w)?;
+    st.require_unlocked()?;
+    let list = st.sessions.list();
+    let (Some(old), Some(new)) = (list.iter().find(|s| s.id == old_id), list.iter().find(|s| s.id == new_id)) else {
+        return Ok(false);
+    };
+    // Only a fresh session of the same host, not shown anywhere yet, replacing one that ended.
+    if !old.closed || new.closed || old.subject != new.subject || new.ai_of.is_some() || new.window.is_some() {
+        return Err(AppError::Forbidden);
+    }
+    let label = {
+        let mut detached = st.detached.lock().unwrap_or_else(|e| e.into_inner());
+        if detached.values().any(|s| *s == new_id) {
+            return Err(AppError::Forbidden);
+        }
+        let Some(label) = detached.iter().find(|(_, s)| **s == old_id).map(|(l, _)| l.clone()) else {
+            return Ok(false);
+        };
+        detached.insert(label.clone(), new_id.clone());
+        label
+    };
+    let _ = app.emit_to(label.as_str(), "window-session", WindowSession { session_id: new_id });
+    Ok(true)
+}
+
 #[derive(Serialize, Clone)]
 pub struct ReattachEvent {
     pub(super) session_id: String,

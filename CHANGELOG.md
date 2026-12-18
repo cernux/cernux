@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Fixed**
+* A terminal in its own window (separate windows, or a tab dragged out) now also connects again
+  by itself when its connection is lost, and Enter connects it again: in the same window, below
+  its old output. In 0.3.11 only tabs did.
+
 ## 0.3.11 — 2026-12-18
 
 **New: terminals connect again by themselves**

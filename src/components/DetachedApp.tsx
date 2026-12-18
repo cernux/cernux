@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "../api";
@@ -14,6 +14,10 @@ import { openSftp } from "./sftp/open";
  * main window's tabs cannot be detected (Wayland, macOS), a re-attach handle (click, or drag it
  * onto the main window). On Windows and Linux/X11 the window itself is dragged onto the tabs
  * (backend windrag.rs). The window's own X disconnects.
+ *
+ * An ended session connects again in this window (D50): Enter, or by itself when the connection
+ * was lost. The main window does the connecting (and the trying every 30 s); the new session then
+ * comes here and goes on below the old output.
  */
 export default function DetachedApp() {
   const [sid, setSid] = useState<string | null>(null);
@@ -30,6 +34,11 @@ export default function DetachedApp() {
   useActivityPing();
   // The AI assistants' state of this window's session (D43).
   const aiStatus = useAiStatus();
+  // D50: whether this session can connect again, and whether it is trying to (per session).
+  const [canReconnect, setCanReconnect] = useState<{ sid: string; ok: boolean } | null>(null);
+  const [waiting, setWaiting] = useState<{ sid: string; on: boolean } | null>(null);
+  const sidRef = useRef(sid);
+  sidRef.current = sid;
 
   useEffect(() => {
     api
@@ -51,6 +60,36 @@ export default function DetachedApp() {
       .windowSession()
       .then((s) => (s ? setSid(s) : setErr("No session.")))
       .catch(() => setErr("Locked."));
+    // Connected again: the new session comes to this window (D50).
+    const unSwap = listen<{ session_id: string }>("window-session", (e) => {
+      setErr2(null);
+      setSid(e.payload.session_id);
+    });
+    const unWait = listen<{ session_id: string; waiting: boolean }>("session-waiting", (e) => {
+      if (e.payload.session_id === sidRef.current) setWaiting({ sid: e.payload.session_id, on: e.payload.waiting });
+    });
+    return () => {
+      unSwap.then((f) => f());
+      unWait.then((f) => f());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sid) return;
+    let gone = false;
+    api
+      .windowCanReconnect()
+      .then((ok) => !gone && setCanReconnect({ sid, ok }))
+      .catch(() => !gone && setCanReconnect({ sid, ok: false }));
+    return () => {
+      gone = true;
+    };
+  }, [sid]);
+  const onReconnect = useCallback(() => {
+    api.windowReconnect(true).catch((e) => setErr2(errorMessage(e)));
+  }, []);
+  const onClosed = useCallback((_: string, lost: boolean) => {
+    if (lost) api.windowReconnect(false).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -158,9 +197,20 @@ export default function DetachedApp() {
           {err2}
         </div>
       )}
-      <Suspense fallback={null}>
-        <TerminalView sessionId={sid} visible onError={setErr2} onLocked={() => api.windowCloseSelf().catch(() => {})} />
-      </Suspense>
+      {canReconnect?.sid === sid && (
+        <Suspense fallback={null}>
+          <TerminalView
+            key={sid}
+            sessionId={sid}
+            visible
+            onError={setErr2}
+            onLocked={() => api.windowCloseSelf().catch(() => {})}
+            onClosed={canReconnect.ok ? onClosed : undefined}
+            onReconnect={canReconnect.ok ? onReconnect : undefined}
+            waiting={waiting?.sid === sid && waiting.on}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

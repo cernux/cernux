@@ -249,6 +249,14 @@ export const api = {
   windowTabDrag: (phase: "move" | "drop" | "cancel") => invoke<boolean>("window_tab_drag", { phase }),
   windowSession: () => invoke<string | null>("window_session"),
   windowReattach: () => invoke<void>("window_reattach"),
+  /** Terminal window: its session can connect again when it ends (D50). */
+  windowCanReconnect: () => invoke<boolean>("window_can_reconnect"),
+  /** Terminal window: its ended session connects again through the main window (now: Enter; else lost: wait). */
+  windowReconnect: (now: boolean) => invoke<void>("window_reconnect", { now }),
+  /** Main window: a terminal window's ended session is (no longer) trying to connect again. */
+  windowSessionWaiting: (sessionId: string, waiting: boolean) => invoke<void>("window_session_waiting", { sessionId, waiting }),
+  /** Main window: the new session takes the window of the ended one it replaces (false: no such window). */
+  windowSessionSwap: (oldId: string, newId: string) => invoke<boolean>("window_session_swap", { oldId, newId }),
   /** "Separate windows" mode (remembered in the vault). */
   uiSetWindowMode: (enabled: boolean) => invoke<void>("ui_set_window_mode", { enabled }),
   windowModeGet: () => invoke<boolean>("window_mode_get"),

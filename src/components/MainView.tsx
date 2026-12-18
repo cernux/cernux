@@ -177,6 +177,7 @@ export default function MainView() {
     const un = listen<{ session_id: string; x: number | null }>("session-reattach", (e) => {
       const at = e.payload.x === null ? null : tabIndexAt(e.payload.x / getZoom());
       setDropIndex(null);
+      if (windowSids.current.delete(e.payload.session_id)) stopWaitRef.current(e.payload.session_id, true);
       api.sessionList().then((list) => {
         const s = list.find((x) => x.id === e.payload.session_id);
         // Already shown by another window again (a late event): it does not come back as a tab.
@@ -281,6 +282,14 @@ export default function MainView() {
         setLiveKeys((prev) => (prev.join() === next.join() ? prev : next));
         const roots = l.filter((s) => !s.closed && s.summary.elevated).map((s) => s.id);
         setRootSids((prev) => (prev.join() === roots.join() ? prev : roots));
+        // Terminal windows' sessions trying to connect again: not when that window is gone (closed,
+        // back as a tab here).
+        for (const sid of [...windowSids.current.keys()]) {
+          const s = l.find((x) => x.id === sid);
+          if (s?.closed && s.window && s.window !== "main") continue;
+          stopWaitRef.current(sid, true);
+          windowSids.current.delete(sid);
+        }
       })
       .catch(() => {});
   }, []);
@@ -430,8 +439,9 @@ export default function MainView() {
   // "busy": another connection to the same server is being made (it may start later).
   const connectAgain = (sid: string): "started" | "busy" | "no" => {
     const tab = tabsRef.current.find((x) => x.sessionId === sid);
-    if (!st || !tab?.closed || !tab.hostKey || tab.aiOf) return "no";
-    const k = tab.hostKey;
+    // A tab here, or an ended session in a terminal window (it asked, see windowReconnect).
+    const k = tab ? (tab.closed && !tab.aiOf ? tab.hostKey : undefined) : windowSids.current.get(sid);
+    if (!st || !k) return "no";
     const p = k.startsWith("p:") ? st.profiles.find((x) => `p:${x.id}` === k) : undefined;
     const h = p ? undefined : st.hosts.find((x) => x.id === k);
     const started = p
@@ -450,11 +460,20 @@ export default function MainView() {
   // runs meanwhile; once the server answers, it connects as "connect again" does.
   const waits = useRef(new Map<string, HostWait>());
   const [waiting, setWaiting] = useState<string[]>([]);
-  const stopWait = (sid: string) => {
-    waits.current.get(sid)?.stop();
+  // Ended sessions shown in terminal windows (separate windows, or a tab dragged out) that connect
+  // again through this window, by session id: their host or connection. Their terminal is told
+  // whether it is trying (window_session_waiting), and the new session takes its window.
+  const windowSids = useRef(new Map<string, string>());
+  // quiet: the window is not told (it shows the new session).
+  const stopWait = (sid: string, quiet = false) => {
+    const w = waits.current.get(sid);
+    w?.stop();
     waits.current.delete(sid);
     setWaiting((l) => (l.includes(sid) ? l.filter((x) => x !== sid) : l));
+    if (w && !quiet && windowSids.current.has(sid)) api.windowSessionWaiting(sid, false).catch(() => {});
   };
+  const stopWaitRef = useRef(stopWait);
+  stopWaitRef.current = stopWait;
   const waitForServer = (sid: string, hostKey: string) => {
     const old = waits.current.get(sid);
     if (old) return old.resume();
@@ -475,6 +494,7 @@ export default function MainView() {
     );
     waits.current.set(sid, w);
     setWaiting((l) => [...l, sid]);
+    if (windowSids.current.has(sid)) api.windowSessionWaiting(sid, true).catch(() => {});
   };
   // A tab's session ended: a lost connection tries to connect again by itself.
   const tabClosed = (tab: Tab, lost: boolean) => {
@@ -484,7 +504,8 @@ export default function MainView() {
   // Waits of tabs that are gone (closed, connected again, moved to a window) end; all end when the
   // window goes (locked).
   useEffect(() => {
-    for (const sid of [...waits.current.keys()]) if (!tabs.some((t) => t.sessionId === sid && t.closed)) stopWait(sid);
+    for (const sid of [...waits.current.keys()])
+      if (!windowSids.current.has(sid) && !tabs.some((t) => t.sessionId === sid && t.closed)) stopWait(sid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs]);
   useEffect(
@@ -495,6 +516,26 @@ export default function MainView() {
   );
 
   const reconnect = (sid: string) => void connectAgain(sid);
+  // A terminal window's ended session (its Enter: now; or its connection was lost): as for a tab.
+  const windowReconnect = (sid: string, now: boolean) =>
+    api
+      .sessionList()
+      .then((list) => {
+        const s = list.find((x) => x.id === sid);
+        if (!s?.closed || !s.subject || s.ai_of || !s.window || s.window === "main") return;
+        windowSids.current.set(sid, s.subject);
+        if (now) connectAgain(sid);
+        else if (st?.settings.reconnect_dropped) waitForServer(sid, s.subject);
+      })
+      .catch(() => {});
+  const windowReconnectRef = useRef(windowReconnect);
+  windowReconnectRef.current = windowReconnect;
+  useEffect(() => {
+    const un = listen<{ session_id: string; now: boolean }>("window-reconnect", (e) => windowReconnectRef.current(e.payload.session_id, e.payload.now));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
   const reconnectRef = useRef(reconnect);
   reconnectRef.current = reconnect;
   const onReconnect = useCallback((sid: string) => reconnectRef.current(sid), []);
@@ -1121,16 +1162,33 @@ export default function MainView() {
           onUnreachable={
             f.replaces
               ? () => {
-                  const tab = tabsRef.current.find((x) => x.sessionId === f.replaces && x.closed);
-                  if (tab?.hostKey) waitForServer(tab.sessionId, tab.hostKey);
+                  const r = f.replaces!;
+                  const k = tabsRef.current.find((x) => x.sessionId === r && x.closed)?.hostKey ?? windowSids.current.get(r);
+                  if (k) waitForServer(r, k);
                 }
               : undefined
           }
           onConnected={(sid, title) => {
-            if (f.replaces) stopWait(f.replaces);
             setFlows((fs) => fs.map((x) => (x.key === f.key ? { ...x, connected: true } : x)));
+            const old = f.replaces;
+            const addTab = () => {
+              setTabs((ts) => [...ts, { sessionId: sid, title, closed: false, hostKey: f.host?.id ?? (f.profile ? `p:${f.profile.id}` : undefined), num: nextNum(ts, title) }]);
+              setActive(sid);
+            };
+            // Connected again for a terminal window: the new session takes that window (below the
+            // old output), and the ended one is closed for good. A window closed meanwhile: a tab.
+            if (old && windowSids.current.has(old)) {
+              windowSids.current.delete(old);
+              stopWait(old, true);
+              api.windowSessionSwap(old, sid).then(
+                (ok) => (ok ? api.sessionClose(old).catch(() => {}) : addTab()),
+                () => addTab(),
+              );
+              return;
+            }
+            if (old) stopWait(old);
             // The dropped session it replaces is closed for good (its output is no longer kept).
-            if (f.replaces && tabsRef.current.some((x) => x.sessionId === f.replaces && x.closed)) api.sessionClose(f.replaces).catch(() => {});
+            if (old && tabsRef.current.some((x) => x.sessionId === old && x.closed)) api.sessionClose(old).catch(() => {});
             setTabs((ts) => {
               const tab: Tab = { sessionId: sid, title, closed: false, hostKey: f.host?.id ?? (f.profile ? `p:${f.profile.id}` : undefined), num: nextNum(ts, title) };
               // Connected again: in the dropped tab's place (and number).

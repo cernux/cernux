@@ -571,7 +571,7 @@ try {
     assert.ok(labels[0].includes("(2)"), `the moved tab keeps its number: ${labels}`);
   });
 
-  await step("drag a tab away from the tab bar opens it in a new window; re-attach brings it back", async () => {
+  await step("drag a tab away from the tab bar opens it in a new window, which connects again by itself after a lost connection; re-attach brings it back", async () => {
     const n = (await find(".tabs .tab")).length;
     const main = await wd("GET", s("/window"));
     const tab = (await find(".tabs .tab"))[0];
@@ -594,6 +594,38 @@ try {
       await closeSelf();
     });
     await windowGone("SFTP");
+    await wd("POST", s("/window"), { handle: detachedHandle });
+    // A terminal in its own window whose connection is lost (D50): it says so, tries every 30 s
+    // and connects again by itself in the same window, below its old output (the connecting,
+    // and a typed password if one is asked, happen in the main window).
+    await click((await find(".xterm-helper-textarea"))[0]).catch(() => {});
+    await keys("echo win-$((6*7))" + ENTER);
+    await waitFor(async () => (await termText()).includes("\nwin-42"), "output in the window before the drop");
+    await keys("kill -9 $PPID" + ENTER);
+    await waitFor(async () => (await termText()).includes("[Trying to connect every 30 s.]"), "the window says it tries again");
+    assert.ok((await termText()).includes("[Connection lost.] Press Enter to connect again."), "the window says the connection was lost");
+    const windows = (await handles()).length;
+    let typed = false;
+    await waitFor(
+      async () => {
+        await wd("POST", s("/window"), { handle: main });
+        const pw = typed ? null : (await find('.modal input[type="password"]'))[0];
+        if (pw) {
+          await type(pw, "alice-pass-123" + ENTER);
+          typed = true;
+        }
+        await wd("POST", s("/window"), { handle: detachedHandle });
+        return /win-42[^]*\[Connection lost\.\]\s*\n[^]*alice@/.test(await termText());
+      },
+      "the window connects again by itself",
+      60000,
+    );
+    await click((await find(".xterm-helper-textarea"))[0]).catch(() => {});
+    await keys("echo after-$((6*7))" + ENTER);
+    await waitFor(async () => (await termText()).includes("\nafter-42"), "the new session in the same window");
+    assert.equal((await handles()).length, windows, "no other window opened");
+    await wd("POST", s("/window"), { handle: main });
+    assert.equal((await find(".tabs .tab")).length, n - 1, "no tab added in the main window");
     await wd("POST", s("/window"), { handle: detachedHandle });
     // Re-attach: the handle where the title bar cannot be used (Wayland/macOS), else the same
     // command the title-bar drop uses.
