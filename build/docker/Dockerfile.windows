@@ -2,7 +2,7 @@
 # Debian 13 is used because Tauri's NSIS template needs NSIS >= 3.09 (Win\RestartManager.nsh);
 # the resulting .exe does not depend on this image's glibc. Linux bundles use ./Dockerfile (Debian 12).
 # Base image pinned by digest; the tag is for readability (Dependabot proposes updates).
-FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254
+FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2
 
 ENV DEBIAN_FRONTEND=noninteractive
 # libayatana-appindicator3-dev: tauri-cli checks for it on the (Linux) host when the tray is used,
@@ -13,8 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* && makensis -VERSION
 
 # Node.js LTS, same version and pinned SHA-256 as ./Dockerfile (see the comment there).
-ARG NODE_VERSION=24.22.3
-ARG NODE_SHA256=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
+ARG NODE_VERSION=26.15.0
+ARG NODE_SHA256=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
 RUN set -eux; cd /tmp; \
     curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
     echo "${NODE_SHA256}  node-v${NODE_VERSION}-linux-x64.tar.xz" | sha256sum -c -; \

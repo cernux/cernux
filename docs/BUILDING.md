@@ -1,7 +1,7 @@
 # Building
 
 ## Requirements (native build)
-* Rust stable ≥ 1.94 (`rustup`), Node.js LTS ≥ 22.12 (tested with 24.22.3)
+* Rust stable ≥ 1.94 (`rustup`), Node.js LTS ≥ 22.12 (tested with 26.15.0)
 * Linux: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
   (official list: https://v2.tauri.app/start/prerequisites/)
 * Windows: Microsoft C++ Build Tools + WebView2 (preinstalled on Windows 10/11)
@@ -115,7 +115,7 @@ sudo asks for root's password, with the entry chosen from a simulated Bitwarden 
 selectors and text, not screen coordinates. The tests make no assumption about the home folder
 (CI starts with an empty one) and use a 1280x800 virtual screen. Requires the release binary
 (`scripts/build-in-docker.sh linux`, or `npx tauri build --no-bundle`) and `tauri-driver`
-(`cargo install tauri-driver --locked --version 2.1.0` in the build container). CI runs the same tests (job
+(`cargo install tauri-driver --locked --version 2.2.0` in the build container). CI runs the same tests (job
 `gui-e2e`). Native file dialogs (import picker, backup save/open) and dropping files from the
 system cannot be driven by WebDriver and remain manual checks.
 

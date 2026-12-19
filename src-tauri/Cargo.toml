@@ -54,17 +54,18 @@ crypto_box = { version = "0.9", features = ["salsa20"] }
 aes = "0.9"
 des = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
-# digest 0.10 generation: still in the tree through wry (sha2 0.10).
-md-5 = "0.10"
+md-5 = "0.11"
 # Read legacy encrypted PKCS#8 keys (PBKDF2-HMAC-SHA1, DES-EDE3-CBC) - decryption of existing
 # keys only. Cargo feature unification enables this in the PKCS#8 path used by russh.
 pkcs5 = { version = "0.8", features = ["3des", "sha1-insecure"] }
 # Read OpenSSH-format keys encrypted with the legacy "3des-cbc" cipher (decryption only).
-ssh-cipher = { version = "0.3", features = ["tdes"] }
+ssh-cipher = { version = "0.4", features = ["tdes"] }
 
 # SSH: pure-Rust client, ring backend (portable cross-compilation, no cmake/nasm).
 # No "flate2": russh prefers no compression and we never change that, so zlib was dead code.
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+# Since 0.66 the algorithms are feature-gated: these are the ones 0.65 always built in (the new
+# post-quantum extras "kex-mlkem-nistp" and "key-mldsa" stay off).
+russh = { version = "0.66", default-features = false, features = ["ring", "key-rsa", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption", "hash-sha1"] }
 # SFTP client over an SSH channel (same author ecosystem; Apache-2.0).
 # raw-string: names as the server sends them, not only valid UTF-8 (sftp.rs).
 russh-sftp = { version = "4", features = ["raw-string"] }
@@ -72,7 +73,7 @@ russh-sftp = { version = "4", features = ["raw-string"] }
 trash = "5.4"
 # Native icons in the theme's colours, rendered from the official SVG (brand.rs, D35;
 # Apache-2.0 OR MIT). No text, fonts or embedded raster images: the icon has none.
-resvg = { version = "0.50", default-features = false }
+resvg = { version = "0.51", default-features = false }
 # HTTPS client for the live host sources (Zabbix, Proxmox VE), D38: rustls with ring (the same
 # crypto as SSH, no aws-lc), the operating system's trust store, plus an optional CA file or a
 # pinned server certificate the user confirmed. HTTP/1.1 only, no redirects, size/time limits.
@@ -90,14 +91,14 @@ libc = "0.2"
 # in the dependency tree through Tauri.
 dirs = "7"
 
-# Mouse position/button while a detached window is dragged by its title bar (windrag.rs); both
-# are already in the dependency tree through Tauri.
+# Mouse position/button while a detached window is dragged by its title bar (windrag.rs); gtk is
+# already in the dependency tree through Tauri (windows-sys too, but Tauri is still on 0.61).
 # Also the title bar / taskbar icons at the window's DPI (brand.rs).
 [target.'cfg(windows)'.dependencies]
 # Also: the KeePassXC named pipe's server must run as this user (keepass.rs); rename without
 # replacing (sftp.rs); the AI assistants' named pipe for this user only (winsec.rs, D43); opening a
 # file with its default application (ShellExecuteW, sftp.rs, D45).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # macOS Dock icon in the theme's colours (brand.rs); already in the dependency tree through Tauri.
 [target.'cfg(target_os = "macos")'.dependencies]

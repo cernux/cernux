@@ -2,13 +2,13 @@
 # GUI end-to-end tests (Linux) through tauri-driver + WebKitWebDriver, against the disposable
 # test SSH server. Uses the release binary from `scripts/build-in-docker.sh linux`.
 # Requirements: docker, the build image (docs/BUILDING.md), tauri-driver in .cache/cargo/bin
-# (installed once with: cargo install tauri-driver --locked --version 2.1.0, inside the build container).
+# (installed once with: cargo install tauri-driver --locked --version 2.2.0, inside the build container).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/src-tauri/target/release/cernux"
 DRIVER="$ROOT/.cache/cargo/bin/tauri-driver"
 [ -x "$APP" ] || { echo "Build first: scripts/build-in-docker.sh linux" >&2; exit 2; }
-[ -x "$DRIVER" ] || { echo "Missing $DRIVER (cargo install tauri-driver --locked --version 2.1.0 in the build container)" >&2; exit 2; }
+[ -x "$DRIVER" ] || { echo "Missing $DRIVER (cargo install tauri-driver --locked --version 2.2.0 in the build container)" >&2; exit 2; }
 OWNER_UID="$(stat -c %u "$ROOT")"
 mkdir -p "$ROOT/.cache/it/keys"
 docker build -q --network host -t sshclient-it-sshd "$ROOT/tests/sshd" >/dev/null

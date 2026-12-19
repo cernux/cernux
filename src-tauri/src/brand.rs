@@ -198,7 +198,7 @@ pub fn render_png(svg: &str, size: u32, pad: f32) -> Option<Vec<u8>> {
 
 fn pixmap(svg: &str, size: u32, pad: f32) -> Option<resvg::tiny_skia::Pixmap> {
     use resvg::{tiny_skia, usvg};
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
     let mut pm = tiny_skia::Pixmap::new(size, size)?;
     let s = size as f32 * (1.0 - 2.0 * pad) / tree.size().width().max(tree.size().height());
     let off = size as f32 * pad;

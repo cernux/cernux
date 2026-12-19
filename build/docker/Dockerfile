@@ -3,7 +3,7 @@
 # Base image pinned by digest; the tag is for readability (Dependabot proposes updates). The rust
 # image is based on buildpack-deps, which already ships curl, wget, git, openssh-client, xz-utils
 # and libssl-dev; the list below only names what the build itself needs.
-FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -16,8 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Node.js LTS from the official tarball. Its SHA-256 is pinned here (copied from the release's
 # GPG-signed SHASUMS256.txt, checked against the Node.js release keys) rather than trusting a
 # checksum file downloaded from the same server at build time. Update both ARGs together.
-ARG NODE_VERSION=24.22.3
-ARG NODE_SHA256=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
+ARG NODE_VERSION=26.15.0
+ARG NODE_SHA256=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
 RUN set -eux; \
     cd /tmp; \
     curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
