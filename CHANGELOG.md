@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.13 — 2026-12-19
+
 **Changed**
 * Dependencies updated: russh 0.65 → 0.66 (fixes GHSA-x27v-4rm5-89m6, a host certificate accepted in place of a user certificate and the other way round, and GHSA-x28r-6p66-v6mv), ssh-key 0.7 and ssh-cipher 0.4, resvg 0.51, rustls 0.23.49, tokio 1.54.2, hyper 1.13.1, windows-sys 0.101. The SSH algorithms offered are unchanged.
 * Build: TypeScript 7, Vite 8.4.2, Rust 1.100.1 and Node.js 26 LTS in the build images.
