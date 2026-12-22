@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+**Security: AI assistants**
+* While Cernux becomes root in an assistant's terminal, or waits there for you to type sudo's
+  password, the assistant can no longer press Ctrl+C or send anything: the password would have
+  been typed into the shell, where it could read it.
+* Keys you approved are not sent when the terminal changed meanwhile (another question): they
+  answered what the bar showed.
+* Access you revoked stays revoked (you are asked again) when a dropped terminal connects again,
+  and after a lock with *Revoke on lock* on, also on hosts already decided. What a terminal showed
+  while an assistant's access was revoked is not given to it afterwards.
+* A read that started inside the sequence that hides text could show the hidden text.
+* Duplicating a connection, or changing its address, port or context, no longer keeps what
+  assistants were allowed on the old server: they are asked about again (*Forbidden* stays).
+* Sessions of a deleted host are no longer offered to assistants.
+* Server output is framed with a random number, so a server cannot fake the end of the frame.
+* Limits on repeated calls, unread answers and output made to keep a processor busy.
+
+**Security: terminals, logins and backups**
+* A terminal that connects again by itself no longer takes the keyboard or comes to the front:
+  what you were typing in another tab went to it. If it needs a password, its question waits
+  until you click it.
+* *Become root* in an open tab first checks, with the server, that the tab is still at its login
+  shell. After an `ssh` to another server there, that server would have received the sudo
+  password: now Cernux says which program is running and asks.
+* Questions a server asks at login show which server asks, apart from the server's own text, which
+  can no longer pass for a message from Cernux.
+* A backup with two items of the same id is refused: a kept password could have gone to another
+  server. Before restoring, *Check* lists what the backup would change here: programs, servers,
+  files, server keys and assistants. Only the file that was checked is restored.
+
+**Security: Proxmox VE**
+* A guest that reports another guest's address no longer takes its place in the list: the guest
+  that had the address keeps it, or the host shows both names. Only IP addresses are accepted.
+
 ## 0.3.13 — 2026-12-19
 
 **Changed**

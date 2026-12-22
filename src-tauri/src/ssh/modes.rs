@@ -25,6 +25,8 @@ pub struct Modes {
     mouse: Option<u16>,
     /// Scroll region (first and last line).
     region: Option<(u16, u16)>,
+    /// Text is concealed (SGR 8): never given to an AI assistant (D43).
+    concealed: bool,
     /// The start of a sequence cut by the end of the last chunk.
     partial: Vec<u8>,
 }
@@ -93,6 +95,11 @@ impl Modes {
         }
     }
 
+    /// Whether text is concealed here, and the start of a sequence cut at this point.
+    pub fn conceal_state(&self) -> (bool, &[u8]) {
+        (self.concealed, &self.partial)
+    }
+
     /// One sequence, without its ESC.
     fn apply(&mut self, s: &[u8]) {
         match s {
@@ -106,6 +113,7 @@ impl Modes {
                     self.set(n, *end == b'h');
                 }
             }
+            [b'[', .., b'm'] => self.concealed = crate::ai::screen::concealed_from(self.concealed, &[b"\x1b", s].concat()),
             [b'[', params @ .., b'r'] if params.iter().all(|c| c.is_ascii_digit() || *c == b';') => {
                 let mut n = numbers(params);
                 let (top, bottom) = (n.next().unwrap_or(0), n.next().unwrap_or(0));

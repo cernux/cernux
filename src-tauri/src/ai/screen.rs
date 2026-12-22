@@ -125,18 +125,34 @@ const MAX_COL: usize = 1000;
 const MAX_LINE: usize = 1024 * 1024;
 const MAX_ROWS: usize = 20_000;
 
+/// Characters written over or filled in by erases and cursor moves for one text (far more than any
+/// real output needs): a server repeating them over a huge line must not keep a processor busy.
+const MAX_FILL: usize = 32 << 20;
+
 struct Grid {
     rows: Vec<Vec<char>>,
     row: usize,
     col: usize,
     concealed: bool,
+    /// Characters filled in so far (`MAX_FILL`).
+    filled: usize,
     saved: Option<(Vec<Vec<char>>, usize, usize)>,
 }
 
 impl Grid {
+    /// Whether `n` more characters may be filled in.
+    fn may_fill(&mut self, n: usize) -> bool {
+        self.filled = self.filled.saturating_add(n);
+        self.filled <= MAX_FILL
+    }
+
     fn put(&mut self, c: char) {
         if self.concealed || self.col >= MAX_LINE {
             return;
+        }
+        let len = self.rows[self.row].len();
+        if len < self.col && !self.may_fill(self.col - len) {
+            self.col = len;
         }
         let line = &mut self.rows[self.row];
         while line.len() < self.col {
@@ -169,10 +185,12 @@ impl Grid {
         let n = nums.first().copied().unwrap_or(0).max(1);
         match (private, fin) {
             (false, 'K') => {
+                let what = nums.first().copied().unwrap_or(0);
+                let fill = what != 1 || self.may_fill(self.col.min(self.rows[self.row].len()));
                 let line = &mut self.rows[self.row];
-                match nums.first().copied().unwrap_or(0) {
+                match what {
                     0 => line.truncate(self.col),
-                    1 => {
+                    1 if fill => {
                         for c in line.iter_mut().take(self.col + 1) {
                             *c = ' ';
                         }
@@ -260,29 +278,73 @@ pub fn concealed_after(bytes: &[u8]) -> bool {
 }
 
 /// As `concealed_after`, for `bytes` that start with text concealed or not.
-pub fn concealed_from(mut concealed: bool, bytes: &[u8]) -> bool {
+pub fn concealed_from(concealed: bool, bytes: &[u8]) -> bool {
+    conceal_scan(concealed, bytes).0
+}
+
+/// Where the parameters of a control sequence end: its final byte (as `to_text_from` reads it).
+fn csi_end(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().position(|b| (0x40..=0x7e).contains(b))
+}
+
+/// Whether text is concealed after the control sequence with these parameters and final byte.
+fn conceal_csi(concealed: bool, params: &[u8], fin: u8) -> bool {
+    if fin != b'm' || params.contains(&b'?') {
+        return concealed;
+    }
+    // As many as `to_text_from` keeps.
+    std::str::from_utf8(&params[..params.len().min(64)]).map_or(concealed, |p| sgr_conceal(p, concealed))
+}
+
+/// Whether text is concealed at the end of `bytes`, and where a control sequence cut by that end
+/// starts.
+fn conceal_scan(mut concealed: bool, bytes: &[u8]) -> (bool, Option<usize>) {
     let mut i = 0;
     while let Some(k) = memchr::memchr(0x1b, &bytes[i..]) {
-        let j = i + k;
-        i = j + 1;
-        if bytes.get(j + 1) != Some(&b'[') {
-            continue;
-        }
-        let mut e = j + 2;
-        while e < bytes.len() && e - j < 80 && !(0x40..=0x7e).contains(&bytes[e]) {
-            e += 1;
-        }
-        if bytes.get(e) == Some(&b'm') {
-            if let Ok(p) = std::str::from_utf8(&bytes[j + 2..e]) {
-                concealed = sgr_conceal(p, concealed);
+        let esc = i + k;
+        match bytes.get(esc + 1) {
+            None => return (concealed, Some(esc)),
+            Some(b'[') => {
+                let from = esc + 2;
+                let Some(n) = csi_end(&bytes[from..]) else { return (concealed, Some(esc)) };
+                concealed = conceal_csi(concealed, &bytes[from..from + n], bytes[from + n]);
+                i = from + n + 1;
             }
-        }
-        i = e.min(bytes.len().saturating_sub(1)).max(i);
-        if i >= bytes.len() {
-            break;
+            Some(_) => i = esc + 1,
         }
     }
-    concealed
+    (concealed, None)
+}
+
+/// `bytes` are read from the middle of an output, `before` is what came just before them (which
+/// started with text concealed or not): whether they start concealed. When they start inside a
+/// control sequence, what is left of it is blanked (NUL, never shown) and it counts: a read that
+/// starts within "conceal" would otherwise show the sequence's end and the hidden text.
+pub fn start_slice(concealed: bool, before: &[u8], bytes: &mut [u8]) -> bool {
+    let (concealed, cut) = conceal_scan(concealed, before);
+    let Some(esc) = cut else { return concealed };
+    let begun = &before[esc..];
+    let skip = usize::from(begun.len() == 1);
+    if skip == 1 && bytes.first() != Some(&b'[') {
+        // Another kind of sequence (ESC and one more character).
+        if let Some(b) = bytes.first_mut() {
+            *b = 0;
+        }
+        return concealed;
+    }
+    let mut params = begun.get(2..).unwrap_or_default().to_vec();
+    match csi_end(&bytes[skip..]) {
+        Some(n) => {
+            params.extend_from_slice(&bytes[skip..skip + n]);
+            let after = conceal_csi(concealed, &params, bytes[skip + n]);
+            bytes[..=skip + n].fill(0);
+            after
+        }
+        None => {
+            bytes.fill(0);
+            concealed
+        }
+    }
 }
 
 /// The text a terminal shows for `bytes` of output (see the module documentation).
@@ -295,7 +357,7 @@ pub fn to_text(bytes: &[u8]) -> String {
 /// of what came before).
 pub fn to_text_from(bytes: &[u8], concealed: bool) -> String {
     let text = String::from_utf8_lossy(bytes);
-    let mut g = Grid { rows: vec![Vec::new()], row: 0, col: 0, concealed, saved: None };
+    let mut g = Grid { rows: vec![Vec::new()], row: 0, col: 0, concealed, filled: 0, saved: None };
     let mut it = text.chars().peekable();
     while let Some(c) = it.next() {
         match c {
@@ -433,6 +495,44 @@ mod tests {
         assert_eq!(to_text(b"\x1b[8m\tx\t\x1b[0m\ty"), format!("{}y", " ".repeat(24)));
         assert_eq!(to_text(b"a\tb\rc"), "c       b");
         assert_eq!(to_text(b"old stuff\r\n\x1b[H\x1b[2Jnew"), "new");
+    }
+
+    #[test]
+    fn a_read_from_inside_a_sequence_never_shows_hidden_text() {
+        for all in [&b"key: \x1b[8mSECRET\x1b[0m end"[..], b"key: \x1b[0;38;2;1;2;3;8mSECRET\x1b[0m end", b"a\x1b[31m\x1b[8mSECRET\x1b[28m end"] {
+            let hidden = all.windows(6).position(|w| w == b"SECRET").unwrap();
+            for cut in 0..=hidden + 6 {
+                let (before, rest) = all.split_at(cut);
+                let mut rest = rest.to_vec();
+                let concealed = start_slice(false, before, &mut rest);
+                let t = to_text_from(&rest, concealed);
+                assert!(!t.contains('S') && !t.contains("8m") && t.ends_with(" end"), "cut at {cut}: {t:?}");
+                assert_eq!(rest.len(), all.len() - cut, "positions stay");
+            }
+        }
+        // Sequences longer than any real one count the same in both.
+        let long = format!("\x1b[{}8mSECRET", "0;".repeat(30));
+        assert!(concealed_after(long.as_bytes()) && to_text(long.as_bytes()).is_empty());
+        // Not a "[" sequence, one that does not end, nothing cut.
+        let mut b = *b"Mtext";
+        assert!(!start_slice(false, b"x\x1b", &mut b) && &b == b"\0text");
+        let mut b = *b"1;2;3";
+        assert!(start_slice(true, b"x\x1b[", &mut b) && b == [0; 5]);
+        let mut b = *b"text";
+        assert!(start_slice(true, b"x", &mut b) && &b == b"text");
+    }
+
+    #[test]
+    fn repeated_erases_of_a_huge_line_are_bounded() {
+        for again in [&b"\x1b[1K"[..], b"\x1b[2Kx"] {
+            let mut out = vec![b'y'; 400_000];
+            for _ in 0..40_000 {
+                out.extend_from_slice(again);
+            }
+            let t = std::time::Instant::now();
+            to_text(&out);
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+        }
     }
 
     #[test]

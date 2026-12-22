@@ -142,7 +142,8 @@ pub async fn session_list(w: WebviewWindow, st: S<'_>) -> AppResult<Vec<SessionI
 /// and password source. Only in the user's own tab, at an idle shell prompt; answers when it ends
 /// (the bar above the terminal shows what it waits for meanwhile).
 #[tauri::command]
-pub async fn session_become_root(w: WebviewWindow, st: S<'_>, session_id: String) -> AppResult<String> {
+/// `confirmed`: the user knows that this tab may be on another server.
+pub async fn session_become_root(w: WebviewWindow, st: S<'_>, session_id: String, confirmed: bool) -> AppResult<String> {
     st.require_unlocked()?;
     session_window_ok(&st, &w, &session_id)?;
     let s = st.sessions.get(&session_id)?;
@@ -178,6 +179,21 @@ pub async fn session_become_root(w: WebviewWindow, st: S<'_>, session_id: String
         }
     }
     let _claim = Claim(&s);
+    // In a shell of another server (`ssh` typed in this tab) the password would go to that server.
+    if !confirmed {
+        use crate::ssh::foreground::Foreground;
+        let what = match crate::ssh::foreground::check(&s).await {
+            Foreground::LoginShell => None,
+            Foreground::Program(p) => Some(format!("\u{201c}{p}\u{201d} is running in this tab, which may be on another server or account now.")),
+            Foreground::Unknown => Some("Cernux could not check whether this tab is still on that server.".to_string()),
+        };
+        if let Some(what) = what {
+            return Err(AppError::Confirm(format!("{what} Become root sends the sudo password of {}@{} to whatever asks for it in this tab.", sum.user, s.meta.address)));
+        }
+        if s.line_dirty() {
+            return Err(AppError::invalid("Clear the command line first (Ctrl+U), then try again."));
+        }
+    }
     let (end, cmd, message) = crate::ssh::connect::become_root_in(st.inner(), &s).await;
     match end {
         crate::ssh::connect::SudoEnd::Root => Ok(format!("Root shell ({cmd}).")),

@@ -56,6 +56,9 @@ ever changes (a renewal, or someone in between).
   the last address Cernux saw, so the guest stays in the list. It is not used once another guest
   has that address, nor for a new guest that got the number of a deleted one. Guests on a node
   that is not online are not asked.
+* **Two guests report the same address:** a guest says its own address, so one could claim
+  another's. The guest that had it at the last sync keeps it, and the other one is not listed. If
+  that does not settle it (both are new, or both had it), the host shows both names: "a or b".
 
 Cernux prefers IPv4, and ignores loopback, link-local and container-engine interfaces
 (`docker0`, `br-…`, `veth…`). Templates are never listed. Guests with no address at all are

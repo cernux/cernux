@@ -184,6 +184,8 @@ jobs:
 
   sign:
     needs: build
+    # Only v* tags and main may use this environment.
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

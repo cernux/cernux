@@ -1734,3 +1734,165 @@ async fn ssh_it_lost_connection_and_the_session_that_goes_on() {
     assert_eq!(closed_event(&mut rx).await["lost"], false);
     h.app.sessions.close_all().await;
 }
+
+/// An AI assistant with free access to host h1 on a new session of `user` (typed password).
+async fn free_assistant(h: &H, pw: &str) -> (String, std::sync::Arc<super::Session>) {
+    use crate::model::{AiAccess, AiClient, AiConfig, AiKind, AiTab};
+    let evs = drive(h, req(CredentialChoice::AskPassword, None), vec![("password", Some(pw.into()))], true).await;
+    let sid = session_id(&evs);
+    let user = h.app.sessions.get(&sid).unwrap();
+    user.wait_prompt(Duration::from_millis(400), Duration::from_secs(10)).await;
+    h.app.ai.apply_settings(true);
+    h.app
+        .mutate(|s| {
+            s.ai_clients.push(AiClient { id: "ai-a".into(), name: "Claude Code".into(), kind: AiKind::ClaudeCode, enabled: true });
+            s.set_ai_config("h1", "ai-a", AiConfig { access: AiAccess::Free, tab: AiTab::Read, root: false })
+        })
+        .await
+        .unwrap();
+    h.app.ai.register_client(7, "ai-a", "Claude Code", "test");
+    (sid, user)
+}
+
+/// D43: while sudo waits for the user's password in the assistant's terminal, the assistant
+/// cannot interrupt it: the password would be typed into the shell, shown and read by it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_ai_cannot_interrupt_the_sudo_password() {
+    use crate::ai::call_tool;
+    use serde_json::json;
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    let (sid, _user) = free_assistant(&h, "alice-pass-123").await;
+    let app = h.app.clone();
+    let s2 = sid.clone();
+    let mut root = tokio::spawn(async move { call_tool(&app, 7, "become_root", json!({"session": s2, "reason": "t"})).await });
+    let term = ai_terminal(&h, &sid, "Claude Code").await;
+    let a = wait_ai_ui(&term, &mut root).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    h.app.ai.answer_approval(&term.id, ui_id(&a), true).unwrap();
+    let (t, err) = root.await.unwrap();
+    assert!(err && t.contains("send nothing to that prompt"), "a typed password is not kept: {t}");
+    let (t, err) = call_tool(&h.app, 7, "interrupt", json!({"session": sid})).await;
+    println!("interrupt: err={err} {t}");
+    // The user goes on typing the password.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    term.send(b"alice-pass-123\r").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (screen, _) = call_tool(&h.app, 7, "read_screen", json!({"session": sid})).await;
+    assert!(!screen.contains("alice-pass-123"), "the assistant read the password: {screen}");
+    assert!(err && t.contains("becoming root"), "{t}");
+    assert!(term.elevated(), "the user's password was accepted");
+    h.app.sessions.close_all().await;
+}
+
+/// D43: keys approved as the answer to one question are not typed at the next one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_ai_keys_answer_only_what_was_shown() {
+    use crate::ai::call_tool;
+    use crate::model::{AiAccess, AiConfig, AiTab};
+    use serde_json::json;
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "bob").await;
+    let (sid, _user) = free_assistant(&h, "bob-pass-123").await;
+    let cmd = "printf 'Continue? '; sleep 5; printf '\\nDelete everything? '; read x; echo \"got=$x\"";
+    let (t, _) = call_tool(&h.app, 7, "run_command", json!({"session": sid, "command": cmd, "reason": "t", "wait_seconds": 1})).await;
+    assert!(t.contains("still running"), "{t}");
+    h.app.mutate(|s| s.set_ai_config("h1", "ai-a", AiConfig { access: AiAccess::Approve, tab: AiTab::Read, root: false })).await.unwrap();
+    h.app.ai.settings_changed(&h.app, "h1", &[("ai-a".to_string(), false)]);
+    let term = ai_terminal(&h, &sid, "Claude Code").await;
+    let keys = || {
+        let (app, sid) = (h.app.clone(), sid.clone());
+        tokio::spawn(async move { call_tool(&app, 7, "send_keys", json!({"session": sid, "text": "y", "key": "enter", "reason": "t"})).await })
+    };
+    let mut call = keys();
+    let a = wait_ai_ui(&term, &mut call).await;
+    assert!(matches!(&a, crate::ai::AiUi::Approval { line: Some(l), .. } if l.contains("Continue?")), "{a:?}");
+    for _ in 0..100 {
+        if term.last_line().is_some_and(|l| l.contains("Delete")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    h.app.ai.answer_approval(&term.id, ui_id(&a), true).unwrap();
+    let (t, err) = call.await.unwrap();
+    assert!(err && t.contains("changed while the user was asked") && !t.contains("got=y"), "{t}");
+    // Asked about the question now shown: sent.
+    let mut call = keys();
+    let a = wait_ai_ui(&term, &mut call).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    h.app.ai.answer_approval(&term.id, ui_id(&a), true).unwrap();
+    let (t, err) = call.await.unwrap();
+    assert!(!err && t.contains("got=y"), "{t}");
+    h.app.sessions.close_all().await;
+}
+
+/// D43/D50: what the user revoked stays revoked after a lock (when chosen) and in the session
+/// that connects again in the place of a dropped one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_ai_revoked_stays_revoked() {
+    use crate::ai::call_tool;
+    use serde_json::json;
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "bob").await;
+    let (sid, user) = free_assistant(&h, "bob-pass-123").await;
+    let (t, err) = call_tool(&h.app, 7, "request_access", json!({"session": sid})).await;
+    assert!(!err, "decided host: {t}");
+    h.app.ai.revoke(&h.app, &sid);
+    user.send(b"kill -9 $PPID\n").await.unwrap();
+    for _ in 0..100 {
+        if user.is_closed() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The interface asks for the tabs' state meanwhile.
+    h.app.ai.status(&h.app);
+    let mut again = req(CredentialChoice::AskPassword, None);
+    again.continues = Some(sid.clone());
+    let evs = drive(&h, again, vec![("password", Some("bob-pass-123".into()))], false).await;
+    let sid2 = session_id(&evs);
+    let new = h.app.sessions.get(&sid2).unwrap();
+    h.app.sessions.close(&sid).await.unwrap();
+    let (app, s2) = (h.app.clone(), sid2.clone());
+    let mut call = tokio::spawn(async move { call_tool(&app, 7, "request_access", json!({"session": s2})).await });
+    wait_ai_ui(&new, &mut call).await;
+    h.app.ai.stop(&h.app, &sid2).await;
+    assert!(call.await.unwrap().1);
+    // A deleted host: its sessions are not offered (it may have been forbidden).
+    h.app.mutate(|s| Ok(s.hosts.clear())).await.unwrap();
+    let (t, _) = call_tool(&h.app, 7, "list_sessions", json!({})).await;
+    assert!(!t.contains(&sid2[..8]), "{t}");
+    h.app.sessions.close_all().await;
+}
+
+/// "Become root" in an open tab: `ssh` typed in it leads to another server, whose sudo would get
+/// this one's password. The first server says what runs there, whatever the screen shows.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_a_tab_on_another_server_is_noticed() {
+    use super::foreground::{check, Foreground};
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    let evs = drive(&h, req(CredentialChoice::AskPassword, None), vec![("password", Some("alice-pass-123".into()))], true).await;
+    let s = h.app.sessions.get(&session_id(&evs)).unwrap();
+    s.wait_prompt(Duration::from_millis(400), Duration::from_secs(10)).await;
+    assert_eq!(check(&s).await, Foreground::LoginShell);
+    let ssh = format!("ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p {port} alice@{addr}\n");
+    for (cmd, want) in [(ssh.as_str(), "ssh"), ("sleep 60\n", "sleep"), ("bash --norc\n", "bash")] {
+        s.send(cmd.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        if want == "ssh" {
+            s.send(b"alice-pass-123\n").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert!(s.last_line().is_some_and(|l| l.contains("alice@")), "the same prompt as the first server's");
+        }
+        assert_eq!(check(&s).await, Foreground::Program(want.into()));
+        s.send(if want == "sleep" { b"\x03" } else { b"exit\n" }).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(check(&s).await, Foreground::LoginShell, "back from {want}");
+    }
+    h.app.sessions.close_all().await;
+}

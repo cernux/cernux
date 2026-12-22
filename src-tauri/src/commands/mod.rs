@@ -130,6 +130,47 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_says_what_it_would_change_here() {
+        use super::unlock::backup_review;
+        let state = |v: serde_json::Value| serde_json::from_value::<crate::model::State>(v).unwrap();
+        let key = |k: &str| serde_json::json!({"scope": "manual", "host": "10.0.0.1", "port": 22, "algorithm": "ssh-ed25519", "fingerprint": format!("SHA256:{k}"), "public_key": k, "added_at": 0});
+        let cur = state(serde_json::json!({
+            "schema_version": 1,
+            "providers": [{"id": "bw", "kind": "bitwarden", "name": "BW", "enabled": true, "server_url": "https://vault.example"}],
+            "known_hosts": [key("aaa")],
+            "ai_clients": [{"id": "a", "name": "Claude", "kind": "claude_code"}],
+            "profiles": [{"id": "p1", "name": "P", "context_id": null, "address": "10.0.0.1", "port": 22, "username": "u", "auth": {"type": "ask_password"}, "sudo": {"enabled": false}}]
+        }));
+        assert!(backup_review(&cur, &cur.clone()).is_empty(), "the same data: nothing to look at");
+        let mut new = cur.clone();
+        new.providers[0].cli_path = Some("/tmp/x/bw\n".into());
+        new.known_hosts = vec![serde_json::from_value(key("bbb")).unwrap()];
+        new.profiles[0].ai.insert("a".into(), AiConfig { access: AiAccess::Free, ..Default::default() });
+        new.settings.auto_lock_minutes = 1440;
+        let r = backup_review(&cur, &new);
+        assert_eq!(r.len(), 4, "{r:?}");
+        for (line, want) in r.iter().zip(["program /tmp/x/bw", "Another server key for 10.0.0.1:22 (SHA256:bbb)", "\u{201c}Claude\u{201d}: allowed more than now on 1", "after 1440 minutes"]) {
+            assert!(line.contains(want) && !line.contains('\n'), "{line}");
+        }
+    }
+
+    #[test]
+    fn assistants_settings_do_not_follow_a_connection_to_another_server() {
+        use super::profiles::{only_forbidden, same_server};
+        let p: Profile = serde_json::from_value(serde_json::json!({
+            "id": "p1", "name": "P", "context_id": "c1", "address": "web01.example.test", "port": 22, "username": "u",
+            "auth": {"type": "ask_password"}, "sudo": {"enabled": false},
+            "ai": {"a": {"access": "free", "tab": "read", "root": true}, "b": {"access": "forbidden", "tab": "none"}, "c": {"access": "ask", "tab": "read"}}
+        }))
+        .unwrap();
+        assert_eq!(only_forbidden(&p.ai).keys().collect::<Vec<_>>(), ["b"]);
+        assert!(same_server(&p, &Profile { username: "x".into(), address: "WEB01.example.test".into(), ..p.clone() }));
+        for other in [Profile { address: "web02".into(), ..p.clone() }, Profile { port: 2222, ..p.clone() }, Profile { context_id: None, ..p.clone() }] {
+            assert!(!same_server(&p, &other));
+        }
+    }
+
+    #[test]
     fn remembering_an_entry_changes_only_the_login() {
         let mut s: crate::model::State = serde_json::from_value(serde_json::json!({
             "schema_version": 1,

@@ -171,6 +171,29 @@ impl State {
         Ok(st)
     }
 
+    /// Each id names one thing. A crafted backup could give two the same: credentials would be
+    /// kept because of one of them, and used with the other (the first one found).
+    pub fn check_ids(&self) -> AppResult<()> {
+        fn unique<'a>(ids: impl Iterator<Item = &'a String>) -> bool {
+            let mut seen = std::collections::HashSet::new();
+            ids.into_iter().all(|x| seen.insert(x))
+        }
+        let ok = unique(self.contexts.iter().map(|x| &x.id))
+            && unique(self.inventories.iter().map(|x| &x.id))
+            && unique(self.inventories.iter().flat_map(|i| i.live_sources.iter()).map(|x| &x.id))
+            && unique(self.hosts.iter().map(|x| &x.id))
+            && unique(self.providers.iter().map(|x| &x.id))
+            && unique(self.profiles.iter().map(|x| &x.id))
+            && unique(self.ai_clients.iter().map(|x| &x.id))
+            // "p:" + id is how a manual connection is named where hosts are too.
+            && !self.hosts.iter().any(|h| h.id.starts_with("p:"));
+        if ok {
+            Ok(())
+        } else {
+            Err(AppError::invalid("This backup is damaged or was changed: two of its items have the same id. Nothing was restored."))
+        }
+    }
+
     pub fn context(&self, id: &str) -> Option<&Context> {
         self.contexts.iter().find(|c| c.id == id)
     }

@@ -115,9 +115,10 @@ fn ignored_interface(name: &str) -> bool {
     n == "lo" || ["docker", "br-", "veth", "virbr", "cni", "flannel", "cali", "kube", "lxc", "podman", "cilium", "vxlan"].iter().any(|p| n.starts_with(p))
 }
 
-/// Best address of a list of (interface, address): IPv4 first, in interface order.
+/// Best address of a list of (interface, address): IPv4 first, in interface order. Only IP
+/// addresses: whoever runs the guest writes what its agent answers, and a name would be looked up.
 fn pick(addrs: &[(String, String)]) -> Option<String> {
-    let usable: Vec<String> = addrs.iter().filter(|(i, _)| !ignored_interface(i)).filter_map(|(_, a)| usable_address(a.split('/').next().unwrap_or(""))).collect();
+    let usable: Vec<String> = addrs.iter().filter(|(i, _)| !ignored_interface(i)).map(|(_, a)| a.split('/').next().unwrap_or("")).filter(|a| a.trim().parse::<std::net::IpAddr>().is_ok()).filter_map(usable_address).collect();
     usable.iter().find(|a| !a.contains(':')).or_else(|| usable.first()).cloned()
 }
 
@@ -300,26 +301,59 @@ async fn fetch_guests(api: Api, filter: &[String], known: &BTreeMap<String, Stri
     if failed * 2 > total {
         return Err(first_error.unwrap_or_else(|| LiveError::Api("internal error".into())));
     }
-    // Same order as Proxmox lists the guests (the first name wins for a shared address).
+    // Same order as Proxmox lists the guests.
     results.sort_by_key(|(i, _, _)| *i);
+    Ok(assign(results.into_iter().map(|(_, g, a)| (g, a)).collect(), known))
+}
+
+/// The address and name of each guest, from what they answered now (`current`) and the last
+/// known addresses. A guest says its own address, so one of them can claim another's: the guest
+/// that had the address before keeps it, and when that does not settle it the host gets both
+/// names, never just the name of the one that claims it.
+fn assign(results: Vec<(Guest, Option<String>)>, known: &BTreeMap<String, String>) -> Fetched {
+    let last = |g: &Guest| known.get(&g.key()).or_else(|| known.get(&g.old_key())).cloned();
+    let mut claims: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
+    for (g, a) in results.iter().filter_map(|(g, a)| a.clone().map(|a| (g, a))) {
+        let had = last(g).as_ref() == Some(&a);
+        claims.entry(a).or_default().push((g.key(), g.name.clone(), had));
+    }
+    for c in claims.values_mut() {
+        if c.iter().any(|(_, _, had)| *had) {
+            c.retain(|(_, _, had)| *had);
+        }
+    }
     let mut hosts = Vec::new();
     let mut now_known = BTreeMap::new();
     let mut skipped = 0;
-    // A last known address that another guest has now is not this one's any more (DHCP).
-    let in_use: std::collections::HashSet<String> = results.iter().filter_map(|(_, _, a)| a.clone()).collect();
-    for (_, g, current) in results {
+    for (g, current) in results {
         let key = g.key();
-        let last = || known.get(&key).or_else(|| known.get(&g.old_key())).filter(|a| !in_use.contains(*a)).cloned();
-        match current.or_else(last) {
-            Some(a) => {
-                now_known.insert(key, a.clone());
-                hosts.push((a, g.name));
-            }
+        match current.or_else(|| last(&g)) {
+            Some(a) => match claims.get(&a) {
+                Some(c) => {
+                    // Its own (or shared), or another guest's: then only remembered if it was
+                    // this one's before (switched off meanwhile), so it is not lost to the other.
+                    let mine = c.iter().any(|(k, _, _)| *k == key);
+                    if mine || last(&g).as_ref() == Some(&a) {
+                        now_known.insert(key, a.clone());
+                    }
+                    if mine {
+                        let names: Vec<&str> = c.iter().map(|(_, n, _)| n.as_str()).collect();
+                        hosts.push((a, names.join(" or ")));
+                    } else {
+                        skipped += 1;
+                    }
+                }
+                // Its last known address, which no guest says is its own now.
+                None => {
+                    now_known.insert(key, a.clone());
+                    hosts.push((a, g.name));
+                }
+            },
             None => skipped += 1,
         }
     }
     dedup(&mut hosts);
-    Ok(Fetched { hosts, skipped, known: now_known })
+    Fetched { hosts, skipped, known: now_known }
 }
 
 #[cfg(test)]
@@ -465,6 +499,34 @@ mod tests {
             Err(LiveError::Api(m)) => assert!(m.contains("nothing was changed"), "{m}"),
             other => panic!("expected the deadline error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_guest_cannot_take_the_name_of_another_ones_address() {
+        let g = |vmid: u64, name: &str| Guest { node: "n".into(), vmid, name: name.into(), kind: "qemu".into(), running: true, offline: false };
+        let a = |s: &str| Some(s.to_string());
+        let host = |f: &Fetched| f.hosts.clone();
+        let own = |v: &[(&str, &str)]| v.iter().map(|(x, y)| (x.to_string(), y.to_string())).collect::<Vec<_>>();
+        // Normal, then "test" (listed first) says it has db01's address.
+        let f = assign(vec![(g(1, "test"), a("10.0.0.9")), (g(2, "db01"), a("10.0.0.5"))], &BTreeMap::new());
+        assert_eq!(host(&f), own(&[("10.0.0.9", "test"), ("10.0.0.5", "db01")]));
+        let f = assign(vec![(g(1, "test"), a("10.0.0.5")), (g(2, "db01"), a("10.0.0.5"))], &f.known);
+        assert_eq!((host(&f), f.skipped), (own(&[("10.0.0.5", "db01")]), 1));
+        // Still so at the next sync.
+        let f = assign(vec![(g(1, "test"), a("10.0.0.5")), (g(2, "db01"), a("10.0.0.5"))], &f.known);
+        assert_eq!(host(&f), own(&[("10.0.0.5", "db01")]));
+        // db01 is off: the address is the other's meanwhile (DHCP gives it to another guest);
+        // when it is back, neither name alone.
+        let f = assign(vec![(g(1, "test"), a("10.0.0.5")), (g(2, "db01"), None)], &f.known);
+        assert_eq!((host(&f), f.skipped), (own(&[("10.0.0.5", "test")]), 1));
+        let f = assign(vec![(g(1, "test"), a("10.0.0.5")), (g(2, "db01"), a("10.0.0.5"))], &f.known);
+        assert_eq!(host(&f), own(&[("10.0.0.5", "test or db01")]));
+        // Never seen before: both names.
+        let f = assign(vec![(g(1, "test"), a("10.0.0.5")), (g(2, "db01"), a("10.0.0.5"))], &BTreeMap::new());
+        assert_eq!(host(&f), own(&[("10.0.0.5", "test or db01")]));
+        // A name instead of an address is not one.
+        let named = json!({ "result": [{ "name": "ens18", "ip-addresses": [{ "ip-address": "db01.example.test" }] }] });
+        assert_eq!(address_from_agent(&named), None);
     }
 
     #[test]

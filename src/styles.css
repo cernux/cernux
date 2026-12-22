@@ -446,3 +446,18 @@ pre.licences {
 .ai-step .row { align-items: flex-start; }
 .ai-snippet { display: block; flex: 1; min-width: 0; margin: 0; padding: 6px 8px; border-radius: var(--r-sm); background: var(--panel2); border: 1px solid var(--border); font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; user-select: text; }
 .ai-resp { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+
+/* What a server says at login: apart from Cernux's own words, and never pushing them away. */
+.server-says {
+  margin: 8px 0;
+  padding: 4px 10px;
+  border-left: 3px solid currentColor;
+  max-height: 30vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.backup-review {
+  max-height: 30vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}

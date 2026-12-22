@@ -653,7 +653,9 @@ mod tests {
             let end = to.clamp(self.first, self.total());
             let start = from.clamp(self.first, end);
             let (a, z) = ((start - self.first) as usize, (end - self.first) as usize);
-            (self.data[a..z].to_vec(), start, end, screen::concealed_after(&self.data[..a]))
+            let mut bytes = self.data[a..z].to_vec();
+            let concealed = screen::start_slice(false, &self.data[..a], &mut bytes);
+            (bytes, start, end, concealed)
         }
         fn kept_from(&self) -> u64 {
             self.first

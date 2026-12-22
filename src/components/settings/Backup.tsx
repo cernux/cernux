@@ -61,7 +61,7 @@ export function Backup(props: { reload: () => void; toast: ToastFn }) {
     }
     setBusy(true);
     try {
-      const s = await api.backupRestore(rMaster, rPw, file, restore);
+      const s = await api.backupRestore(rMaster, rPw, file, restore, restore ? (summary?.digest ?? null) : null);
       setSummary(s);
       if (restore) {
         props.toast("ok", "Backup restored.");
@@ -127,6 +127,16 @@ export function Backup(props: { reload: () => void; toast: ToastFn }) {
               {summary.profiles} manual connections, {summary.providers} password managers, {summary.known_hosts} known hosts
               {summary.includes_secrets ? ", with password-manager credentials" : ", without password-manager credentials"}.
             </p>
+          )}
+          {summary && summary.review.length > 0 && (
+            <div className="backup-review small">
+              <b>Different from what is here now. Restore it only if you recognise all of this:</b>
+              <ul>
+                {summary.review.map((x, i) => (
+                  <li key={i}>{x}</li>
+                ))}
+              </ul>
+            </div>
           )}
           <div className="row">
             <button disabled={busy || !rPw || !rMaster} onClick={() => check(false)}>

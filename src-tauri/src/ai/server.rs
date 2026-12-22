@@ -22,6 +22,8 @@ use super::{defs, endpoint, screen, tools};
 const MAX_IN: usize = 256 * 1024;
 const UNREGISTERED: &str = "This AI assistant is not registered in Cernux, or its key was replaced. Ask the user to add it in Cernux (Settings, AI assistants) and to set it up with the configuration shown there.";
 const MAX_CALLS: usize = 8;
+/// Answers waiting for a bridge that does not read them; then no more calls are read from it.
+const MAX_QUEUED: usize = 16;
 
 pub(super) async fn listen(st: Arc<AppState>) {
     let mut l = match endpoint::Listener::bind(&st.data_dir) {
@@ -53,7 +55,7 @@ pub(super) async fn listen(st: Arc<AppState>) {
 async fn serve(st: &Arc<AppState>, stream: Box<dyn endpoint::Stream>, id: u64) {
     let (r, mut w) = tokio::io::split(stream);
     let mut r = BufReader::new(r);
-    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    let (tx, mut rx) = mpsc::channel::<Value>(MAX_QUEUED);
     let writer = tokio::spawn(async move {
         while let Some(v) = rx.recv().await {
             let mut line = serde_json::to_vec(&v).unwrap_or_default();
@@ -69,11 +71,11 @@ async fn serve(st: &Arc<AppState>, stream: Box<dyn endpoint::Stream>, id: u64) {
     };
     let refuse = |msg: &str| json!({"type": "hello", "ok": false, "error": msg});
     if hello["type"] != "hello" {
-        let _ = tx.send(refuse("Expected a hello message."));
+        let _ = tx.send(refuse("Expected a hello message.")).await;
     } else if hello["protocol"].as_u64() != Some(defs::PROTOCOL as u64) {
-        let _ = tx.send(refuse("This cernux mcp does not match the running Cernux version: set the assistant up again from Cernux's Settings."));
+        let _ = tx.send(refuse("This cernux mcp does not match the running Cernux version: set the assistant up again from Cernux's Settings.")).await;
     } else if !st.ai.enabled() {
-        let _ = tx.send(refuse("AI assistants are turned off in Cernux (Settings, AI assistants)."));
+        let _ = tx.send(refuse("AI assistants are turned off in Cernux (Settings, AI assistants).")).await;
     } else {
         let key = hello["key"].as_str().unwrap_or("").to_string();
         let found = st
@@ -84,20 +86,20 @@ async fn serve(st: &Arc<AppState>, stream: Box<dyn endpoint::Stream>, id: u64) {
             .await;
         match found {
             Err(_) => {
-                let _ = tx.send(refuse("Cernux is locked. Ask the user to unlock it, then try again."));
+                let _ = tx.send(refuse("Cernux is locked. Ask the user to unlock it, then try again.")).await;
             }
             Ok(None) => {
-                let _ = tx.send(refuse(UNREGISTERED));
+                let _ = tx.send(refuse(UNREGISTERED)).await;
             }
             Ok(Some((_, _, false))) => {
-                let _ = tx.send(refuse("This AI assistant is turned off in Cernux (Settings, AI assistants)."));
+                let _ = tx.send(refuse("This AI assistant is turned off in Cernux (Settings, AI assistants).")).await;
             }
             Ok(Some((ai, ai_name, true))) => {
                 let name = hello["client"]["name"].as_str().unwrap_or("");
                 let version = hello["client"]["version"].as_str().unwrap_or("");
                 let declared = screen::clean_display(format!("{name} {version}").trim(), 60);
                 st.ai.register_client(id, &ai, &ai_name, &declared);
-                let _ = tx.send(json!({"type": "hello", "ok": true, "version": env!("CARGO_PKG_VERSION")}));
+                let _ = tx.send(json!({"type": "hello", "ok": true, "version": env!("CARGO_PKG_VERSION")})).await;
                 run_calls(st, &mut r, &tx, id).await;
             }
         }
@@ -106,7 +108,7 @@ async fn serve(st: &Arc<AppState>, stream: Box<dyn endpoint::Stream>, id: u64) {
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
 }
 
-async fn run_calls<R: tokio::io::AsyncBufRead + Unpin>(st: &Arc<AppState>, r: &mut R, tx: &mpsc::UnboundedSender<Value>, client: u64) {
+async fn run_calls<R: tokio::io::AsyncBufRead + Unpin>(st: &Arc<AppState>, r: &mut R, tx: &mpsc::Sender<Value>, client: u64) {
     let calls: Arc<Mutex<HashMap<u64, tokio::task::AbortHandle>>> = Arc::default();
     // Calls end with the connection, also when it is aborted (assistant turned off, removed, new
     // key, AI assistants off): nothing is sent for it afterwards.
@@ -124,8 +126,17 @@ async fn run_calls<R: tokio::io::AsyncBufRead + Unpin>(st: &Arc<AppState>, r: &m
         let Some(cid) = v["id"].as_u64() else { continue };
         match v["type"].as_str() {
             Some("call") => {
-                if calls.lock().unwrap_or_else(|e| e.into_inner()).len() >= MAX_CALLS {
-                    let _ = tx.send(json!({"type": "result", "id": cid, "text": "Too many calls at once: wait for the others.", "is_error": true}));
+                let (busy, known) = {
+                    let map = calls.lock().unwrap_or_else(|e| e.into_inner());
+                    (map.len() >= MAX_CALLS, map.contains_key(&cid))
+                };
+                // An id in use: it would take the place of the call that runs, which could then
+                // be neither counted nor stopped (`cernux mcp` never does it).
+                if known {
+                    continue;
+                }
+                if busy {
+                    let _ = tx.send(json!({"type": "result", "id": cid, "text": "Too many calls at once: wait for the others.", "is_error": true})).await;
                     continue;
                 }
                 let tool = v["tool"].as_str().unwrap_or("").to_string();
@@ -134,8 +145,11 @@ async fn run_calls<R: tokio::io::AsyncBufRead + Unpin>(st: &Arc<AppState>, r: &m
                 let mut map = calls.lock().unwrap_or_else(|e| e.into_inner());
                 let h = tokio::spawn(async move {
                     let out = tools::call(&st2, client, &tool, &args).await;
+                    let room = tx2.reserve().await;
                     calls2.lock().unwrap_or_else(|e| e.into_inner()).remove(&cid);
-                    let _ = tx2.send(json!({"type": "result", "id": cid, "text": out.text, "is_error": out.is_error}));
+                    if let Ok(room) = room {
+                        room.send(json!({"type": "result", "id": cid, "text": out.text, "is_error": out.is_error}));
+                    }
                 });
                 map.insert(cid, h.abort_handle());
             }

@@ -62,8 +62,8 @@ export const api = {
   activity: () => invoke<void>("activity"),
   backupExport: (masterPassword: string, backupPassword: string, includeSecrets: boolean, path: string) =>
     invoke<void>("backup_export", { masterPassword, backupPassword, includeSecrets, path }),
-  backupRestore: (masterPassword: string, backupPassword: string, path: string, restore: boolean) =>
-    invoke<BackupSummary>("backup_restore", { masterPassword, backupPassword, path, restore }),
+  backupRestore: (masterPassword: string, backupPassword: string, path: string, restore: boolean, digest: string | null) =>
+    invoke<BackupSummary>("backup_restore", { masterPassword, backupPassword, path, restore, digest }),
 
   stateGet: () => invoke<StateView>("state_get"),
   /** Only these settings change, over the latest ones (other windows may change others). */
@@ -233,7 +233,8 @@ export const api = {
   sessionResize: (sessionId: string, cols: number, rows: number) => invoke<void>("session_resize", { sessionId, cols, rows }),
   sessionClose: (sessionId: string) => invoke<void>("session_close", { sessionId }),
   /** "Become root" in an open tab; resolves with what happened when it ends. */
-  sessionBecomeRoot: (sessionId: string) => invoke<string>("session_become_root", { sessionId }),
+  /** `confirmed`: the user was told that the tab may be on another server (error "confirm"). */
+  sessionBecomeRoot: (sessionId: string, confirmed: boolean) => invoke<string>("session_become_root", { sessionId, confirmed }),
   sessionList: () => invoke<SessionInfo[]>("session_list"),
 
   /** `background`: the terminal's "#rrggbb" background, shown while the new window loads. */

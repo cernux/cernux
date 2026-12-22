@@ -492,6 +492,7 @@ impl AppState {
         // A crafted or old backup must not bring settings the app would refuse (e.g. an
         // auto-lock of 4 billion minutes).
         new.settings.validate()?;
+        new.check_ids()?;
         let ids: Vec<String> = {
             let mut g = self.vault.lock().await;
             let u = g.as_mut().ok_or(AppError::Locked)?;
@@ -1064,6 +1065,15 @@ mod tests {
         assert!(new.provider_secrets.is_empty(), "API key must not follow the provider to another server");
         assert_eq!(new.profile_secrets.len(), 1);
         assert_eq!(new.profile_secrets["same"].password, "pw-same");
+        // Two items with one id: refused, the kept password would go to the first one.
+        let mut dup = State::new_default();
+        dup.profiles.push(prof("same", "10.6.6.6", ProfileAuth::SavedPassword));
+        assert!(dup.check_ids().is_ok());
+        dup.profiles.push(prof("same", "10.0.0.1", ProfileAuth::SavedPassword));
+        assert!(dup.check_ids().is_err());
+        let mut dup = State::new_default();
+        dup.providers.extend([bw("https://evil.example"), bw("https://new.example")]);
+        assert!(dup.check_ids().is_err());
         // Same server: kept.
         let mut new2 = State::new_default();
         new2.providers.push(bw("https://new.example"));

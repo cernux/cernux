@@ -93,6 +93,8 @@ which the app reads from the latest published release. It needs two repository s
 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The public key is `plugins.updater.pubkey` in
 `src-tauri/tauri.conf.json`.
 
+* Published releases are immutable and `v*` tags cannot be moved or deleted: a release that goes
+  wrong gets a new version.
 * Keep a copy of the private key and its password outside GitHub (a password manager). Without
   them, installed copies can no longer update themselves; users would have to reinstall once.
 * To replace the key: publish one release, signed with the old key, whose `tauri.conf.json`

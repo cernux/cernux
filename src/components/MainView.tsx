@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api, errorMessage } from "../api";
+import { api, errorKind, errorMessage } from "../api";
 import { ask } from "./dialogs";
 import { useActivityPing } from "../activity";
 import { t } from "../i18n";
@@ -33,6 +33,8 @@ interface Tab {
   /** An AI assistant's terminal (D43): the user's session it works on. In separate-windows mode
    * its window opens behind; it closes with the user's tab. */
   aiOf?: string;
+  /** Connected again by itself: it does not take the keyboard. */
+  auto?: boolean;
 }
 
 /** Lowest number not used by an open tab with the same title. */
@@ -437,7 +439,8 @@ export default function MainView() {
   // A dropped tab connects again in its place (Enter in it, or its menu): same host or
   // connection, the same checks as a click; the new terminal goes on below the old output (D50).
   // "busy": another connection to the same server is being made (it may start later).
-  const connectAgain = (sid: string): "started" | "busy" | "no" => {
+  // `auto`: by itself, not asked by the user.
+  const connectAgain = (sid: string, auto = false): "started" | "busy" | "no" => {
     const tab = tabsRef.current.find((x) => x.sessionId === sid);
     // A tab here, or an ended session in a terminal window (it asked, see windowReconnect).
     const k = tab ? (tab.closed && !tab.aiOf ? tab.hostKey : undefined) : windowSids.current.get(sid);
@@ -445,9 +448,9 @@ export default function MainView() {
     const p = k.startsWith("p:") ? st.profiles.find((x) => `p:${x.id}` === k) : undefined;
     const h = p ? undefined : st.hosts.find((x) => x.id === k);
     const started = p
-      ? startFlow({ target: { type: "profile", profile_id: p.id }, profile: p, mode: "auto", asRoot: p.sudo.enabled, replaces: sid })
+      ? startFlow({ target: { type: "profile", profile_id: p.id }, profile: p, mode: "auto", asRoot: p.sudo.enabled, replaces: sid, auto })
       : h
-        ? startFlow({ target: { type: "host", host_id: h.id }, host: h, mode: "auto", asRoot: false, replaces: sid })
+        ? startFlow({ target: { type: "host", host_id: h.id }, host: h, mode: "auto", asRoot: false, replaces: sid, auto })
         : null;
     if (started === null) toast("error", "This host or connection no longer exists.");
     return started ? "started" : started === false ? "busy" : "no";
@@ -483,7 +486,7 @@ export default function MainView() {
       // It answers: connect again. Another tab of the same server connecting first (both dropped
       // with it): this one tries again later.
       () => {
-        const r = connectAgainRef.current(sid);
+        const r = connectAgainRef.current(sid, true);
         if (r === "busy") waits.current.get(sid)?.resume();
         else if (r === "no") stopWait(sid);
       },
@@ -545,8 +548,14 @@ export default function MainView() {
     if (becoming.current.has(sid)) return;
     becoming.current.add(sid);
     api
-      .sessionBecomeRoot(sid)
-      .then((m) => toast("ok", m))
+      .sessionBecomeRoot(sid, false)
+      .catch(async (e) => {
+        // The tab may be on another server by now: its sudo would get this one's password.
+        if (errorKind(e) !== "confirm") throw e;
+        if (!(await ask(errorMessage(e), { title: "Become root", ok: "Become root there", danger: true }))) return null;
+        return api.sessionBecomeRoot(sid, true);
+      })
+      .then((m) => m && toast("ok", m))
       .catch((e) => toast("error", errorMessage(e)))
       .finally(() => {
         becoming.current.delete(sid);
@@ -1032,6 +1041,7 @@ export default function MainView() {
                 key={tab.sessionId}
                 sessionId={tab.sessionId}
                 visible={tab.sessionId === active}
+                keepKeyboard={tab.auto}
                 tabKeys={tabKeys}
                 onError={termError}
                 onClosed={(_, lost) => tabClosed(tab, lost)}
@@ -1190,7 +1200,7 @@ export default function MainView() {
             // The dropped session it replaces is closed for good (its output is no longer kept).
             if (old && tabsRef.current.some((x) => x.sessionId === old && x.closed)) api.sessionClose(old).catch(() => {});
             setTabs((ts) => {
-              const tab: Tab = { sessionId: sid, title, closed: false, hostKey: f.host?.id ?? (f.profile ? `p:${f.profile.id}` : undefined), num: nextNum(ts, title) };
+              const tab: Tab = { sessionId: sid, title, closed: false, auto: f.auto, hostKey: f.host?.id ?? (f.profile ? `p:${f.profile.id}` : undefined), num: nextNum(ts, title) };
               // Connected again: in the dropped tab's place (and number).
               const i = f.replaces ? ts.findIndex((x) => x.sessionId === f.replaces && x.closed) : -1;
               if (i < 0) return [...ts, tab];
@@ -1198,7 +1208,8 @@ export default function MainView() {
               next[i] = { ...tab, num: ts[i].title === title ? ts[i].num : tab.num };
               return next;
             });
-            setActive(sid);
+            // By itself: the tab in use stays in front (what is being typed would go to this one).
+            setActive((a) => (f.auto && a !== old ? a : sid));
           }}
           onSaveOffer={(o) => setSaveOffers((x) => [...x, o])}
           onDone={() => {

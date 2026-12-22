@@ -3,6 +3,7 @@
 //! locking the app) never interrupts the SSH connection.
 
 pub mod connect;
+pub mod foreground;
 pub mod legacy_pem;
 mod modes;
 pub mod passphrase;
@@ -493,6 +494,16 @@ impl Shared {
         (copy_range(&self.scrollback, (start - first) as usize, (end - first) as usize), start, end)
     }
 
+    /// Whether text was concealed where the scrollback starts, and the output kept before
+    /// position `start` (with the start of a sequence that lost its beginning).
+    fn before(&self, start: u64) -> (bool, Vec<u8>) {
+        let first = self.total - self.scrollback.len() as u64;
+        let (concealed, partial) = self.first_modes.conceal_state();
+        let mut before = partial.to_vec();
+        before.extend(copy_range(&self.scrollback, 0, (start - first) as usize));
+        (concealed, before)
+    }
+
     fn prompt_pending(&self, marker: &[u8]) -> bool {
         self.hold.as_ref().is_some_and(|held| last_line_has(held, marker))
     }
@@ -855,32 +866,28 @@ impl Session {
     /// Output added to the scrollback from position `from` (at most the last `max` bytes), the
     /// position it starts at, and the end position. Older output may have left the scrollback:
     /// the returned start is then later than `from`. Also whether text is concealed (SGR 8)
-    /// where the bytes start, from the output before them (at most 256 KiB are looked at): a
-    /// slice must not show hidden text.
+    /// where the bytes start, from the output before them: a slice must not show hidden text.
     pub fn output_since_concealed(&self, from: u64, max: usize) -> (Vec<u8>, u64, u64, bool) {
-        let (bytes, start, total, before) = {
+        let (mut bytes, start, total, (concealed, before)) = {
             let sh = self.sh();
             let (bytes, start, total) = sh.output_since(from, max);
-            let first = sh.total - sh.scrollback.len() as u64;
-            let a = start.saturating_sub(256 * 1024).max(first);
-            let before: Vec<u8> = sh.scrollback.range((a - first) as usize..(start - first) as usize).copied().collect();
-            (bytes, start, total, before)
+            (bytes, start, total, sh.before(start))
         };
-        (bytes, start, total, crate::ai::screen::concealed_after(&before))
+        let concealed = crate::ai::screen::start_slice(concealed, &before, &mut bytes);
+        (bytes, start, total, concealed)
     }
 
     /// Output between positions `from` and `to` (excluded), as far as the scrollback still holds
     /// it: the bytes, the positions they start and end at, and whether text is concealed where
     /// they start (see `output_since_concealed`).
     pub fn output_between(&self, from: u64, to: u64) -> (Vec<u8>, u64, u64, bool) {
-        let (bytes, start, end, before) = {
+        let (mut bytes, start, end, (concealed, before)) = {
             let sh = self.sh();
             let (bytes, start, end) = sh.output_between(from, to);
-            let first = sh.total - sh.scrollback.len() as u64;
-            let a = start.saturating_sub(256 * 1024).max(first);
-            (bytes, start, end, copy_range(&sh.scrollback, (a - first) as usize, (start - first) as usize))
+            (bytes, start, end, sh.before(start))
         };
-        (bytes, start, end, crate::ai::screen::concealed_after(&before))
+        let concealed = crate::ai::screen::start_slice(concealed, &before, &mut bytes);
+        (bytes, start, end, concealed)
     }
 
     /// Position of the oldest output still kept (older output left the scrollback).

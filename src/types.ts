@@ -531,6 +531,10 @@ export interface BackupSummary {
   profiles: number;
   providers: number;
   known_hosts: number;
+  /** What it would change here that deserves a look (programs, servers, keys, assistants). */
+  review: string[];
+  /** Of the file checked: only that same file is restored. */
+  digest: string;
 }
 
 /** What an AI assistant may do in a host's sessions (D43). */

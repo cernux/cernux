@@ -869,13 +869,13 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
     };
     // Connected again in a dropped tab: its old output first (only an ended session of the same
     // host or connection, never an AI assistant's terminal).
-    let history = req
-        .continues
-        .as_deref()
-        .and_then(|id| app.sessions.get(id).ok())
-        .filter(|old| old.parent.is_none() && old.meta.subject == subject)
-        .and_then(|old| old.history());
+    let old = req.continues.as_deref().and_then(|id| app.sessions.get(id).ok()).filter(|old| old.parent.is_none() && old.meta.subject == subject);
+    let history = old.as_ref().and_then(|old| old.history());
+    let goes_on = old.filter(|_| history.is_some());
     let session = app.sessions.register(title.clone(), summary, meta, handle, read, write, history);
+    if let Some(old) = goes_on {
+        app.ai.session_continues(&old.id, &session.id);
+    }
     session.set_rows(req.rows);
     ctx.emit(ConnectEvent::Connected { session_id: session.id.clone(), title, summary: session.summary() });
 

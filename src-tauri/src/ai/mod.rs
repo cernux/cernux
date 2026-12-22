@@ -217,6 +217,9 @@ struct AiTerm {
     other_shell: bool,
     /// The prompt of the last shell where the helper was defined.
     prompt: Option<String>,
+    /// Output before this position is not given to the assistant (shown while its access was
+    /// revoked).
+    base: u64,
 }
 
 impl AiTerm {
@@ -236,7 +239,15 @@ impl AiTerm {
             recheck: false,
             other_shell: false,
             prompt: None,
+            base: 0,
         }
+    }
+
+    /// Cernux is becoming root in it, or waits there for sudo's password (its own or the user's):
+    /// nothing an assistant sends may reach it, not even Ctrl+C. The password would be typed into
+    /// the shell that comes back, shown and saved in its history.
+    fn becoming_root(&self) -> bool {
+        self.elevating || self.term.sudo_busy() || (self.term.sudo_watching() && !self.term.elevated())
     }
 
     /// `line`, the terminal's last one, is the prompt of a shell, not a program's question.
@@ -265,12 +276,24 @@ struct SessState {
     writing: Option<String>,
     /// Assistants revoked here: the user is asked again, whatever the host's settings.
     ask_again: HashSet<String>,
+    /// Assistants that had access here.
+    used: HashSet<String>,
     /// (connection, terminal's session id) -> output position up to which that connection was
     /// given the terminal's output (its own terminal, or the user's tab), by any tool.
     seen: HashMap<(u64, String), u64>,
 }
 
 impl SessState {
+    fn grant(&mut self, client: u64, ai: &str, g: Grant) {
+        self.grants.insert(client, g);
+        self.used.insert(ai.to_string());
+    }
+
+    /// Every assistant that had access or a terminal here is asked about again.
+    fn ask_all_again(&mut self) {
+        self.ask_again.extend(self.used.iter().chain(self.terms.keys()).cloned());
+    }
+
     /// End pending requests (of one assistant, or all).
     fn cancel_asks(&mut self, ai: Option<&str>, consent: Consent) {
         let mine = |a: &str| ai.map_or(true, |x| x == a);
@@ -620,7 +643,7 @@ impl AiHub {
             // The host's settings for this assistant are decided: no question.
             if matches!(cfg.access, AiAccess::Approve | AiAccess::Free) && !ss.ask_again.contains(&info.ai) {
                 let g = Grant { access: cfg.access, tab: cfg.tab, since: sess.total() };
-                ss.grants.insert(client, g);
+                ss.grant(client, &info.ai, g);
                 drop(hub);
                 self.changed();
                 return Ok(g);
@@ -707,9 +730,13 @@ impl AiHub {
         a.clear();
         let save = if ans.allow {
             let g = Grant { access: ans.access, tab: ans.tab, since: a.on.total() };
-            ss.grants.insert(a.client, g);
+            ss.grant(a.client, &a.ai, g);
             ss.denied.remove(&a.client);
-            ss.ask_again.remove(&a.ai);
+            if ss.ask_again.remove(&a.ai) {
+                if let Some(t) = ss.terms.get_mut(&a.ai) {
+                    t.base = t.term.total();
+                }
+            }
             let _ = a.tx.send(Some(Consent::Allow(g)));
             Some((a.ai.clone(), AiConfig { access: ans.access, tab: ans.tab, root: false }))
         } else {
@@ -809,14 +836,13 @@ impl AiHub {
         {
             let mut hub = self.hub();
             let mine = only.as_ref().map(|ai| hub.conns_of(ai));
-            // Every assistant with access or a terminal here (or the one of this terminal).
-            let ais: Vec<String> = match (&only, hub.sessions.get(&user_sid)) {
-                (Some(ai), _) => vec![ai.clone()],
-                (None, Some(ss)) => ss.grants.keys().filter_map(|c| hub.clients.get(c).map(|i| i.ai.clone())).chain(ss.terms.keys().cloned()).collect(),
-                (None, None) => Vec::new(),
-            };
             let Some(ss) = hub.sessions.get_mut(&user_sid) else { return };
-            ss.ask_again.extend(ais);
+            match &only {
+                Some(ai) => {
+                    ss.ask_again.insert(ai.clone());
+                }
+                None => ss.ask_all_again(),
+            }
             ss.cancel_asks(only.as_deref(), Consent::Withdrawn);
             match mine {
                 Some(m) => {
@@ -832,19 +858,34 @@ impl AiHub {
         self.changed();
     }
 
-    /// The app locks: pending requests end; authorizations too when `revoke`.
+    /// The app locks: pending requests end; authorizations too when `revoke` (as "Revoke" does:
+    /// the user is asked again, also on hosts already decided).
     pub fn on_lock(&self, revoke: bool) {
         let mut hub = self.hub();
         for ss in hub.sessions.values_mut() {
             ss.cancel_asks(None, Consent::Withdrawn);
             ss.writing = None;
             if revoke {
+                ss.ask_all_again();
                 ss.grants.clear();
                 ss.denied.clear();
             }
         }
         drop(hub);
         self.changed();
+    }
+
+    /// The session `new` goes on in the place of `old`, whose connection dropped (D50): what the
+    /// user revoked or refused there stays so.
+    pub fn session_continues(&self, old: &str, new: &str) {
+        let mut hub = self.hub();
+        let Some((ask, denied)) = hub.sessions.get(old).map(|ss| (ss.ask_again.clone(), ss.denied.clone())) else { return };
+        if ask.is_empty() && denied.is_empty() {
+            return;
+        }
+        let ss = hub.sessions.entry(new.to_string()).or_default();
+        ss.ask_again.extend(ask);
+        ss.denied.extend(denied);
     }
 
     /// A tab was closed.
@@ -866,16 +907,20 @@ impl AiHub {
         self.changed();
     }
 
-    /// The state of every tab (sessions that ended are forgotten).
+    /// The state of every tab (of a session that ended, only what was revoked or refused is kept,
+    /// for the one that may go on in its place).
     pub fn status(&self, st: &AppState) -> Vec<TabStatus> {
         let mut hub = self.hub();
-        let alive = |id: &str| st.sessions.get(id).is_ok_and(|s| !s.is_closed());
         hub.sessions.retain(|id, ss| {
-            let keep = alive(id);
-            if !keep {
-                ss.cancel_asks(None, Consent::Withdrawn);
+            let s = st.sessions.get(id);
+            if s.as_ref().is_ok_and(|s| !s.is_closed()) {
+                return true;
             }
-            keep
+            ss.cancel_asks(None, Consent::Withdrawn);
+            ss.grants.clear();
+            ss.terms.clear();
+            ss.writing = None;
+            s.is_ok() && !(ss.ask_again.is_empty() && ss.denied.is_empty())
         });
         let clients = hub.clients.clone();
         let mut out = Vec::new();
@@ -1046,6 +1091,29 @@ mod tests {
         let g = Grant { access: AiAccess::Approve, tab: AiTab::None, since: 0 };
         let h = g.with_host(AiConfig { access: AiAccess::Free, tab: AiTab::ReadWrite, root: false });
         assert_eq!((h.access, h.tab), (AiAccess::Approve, AiTab::None));
+    }
+
+    #[test]
+    fn revoked_access_is_asked_again_after_a_lock_and_in_the_session_that_goes_on() {
+        let hub = AiHub::default();
+        let g = Grant { access: AiAccess::Free, tab: AiTab::None, since: 0 };
+        hub.with_sess("s1", |ss| {
+            ss.grant(1, "ai-a", g);
+            // Its program disconnected before the lock: still asked about.
+            ss.grant(2, "ai-b", g);
+            ss.grants.remove(&2);
+            ss.denied.insert(3);
+        });
+        hub.on_lock(false);
+        assert!(hub.with_sess("s1", |ss| ss.ask_again.is_empty() && ss.grants.len() == 1), "the setting is off");
+        hub.session_continues("s1", "s2");
+        assert!(hub.with_sess("s2", |ss| ss.ask_again.is_empty() && ss.grants.is_empty() && ss.denied.contains(&3)));
+        hub.on_lock(true);
+        assert!(hub.with_sess("s1", |ss| ss.grants.is_empty() && ss.ask_again.contains("ai-a") && ss.ask_again.contains("ai-b")));
+        hub.session_continues("s1", "s3");
+        assert!(hub.with_sess("s3", |ss| ss.ask_again.len() == 2 && ss.grants.is_empty()));
+        hub.session_continues("unknown", "s4");
+        assert!(!hub.hub().sessions.contains_key("s4"));
     }
 
     #[test]

@@ -150,11 +150,12 @@ pub async fn profile_save(w: WebviewWindow, st: S<'_>, input: ProfileInput) -> A
             },
             has_saved_password: false,
             save_offer_declined: old.as_ref().is_some_and(|x| x.save_offer_declined),
-            ai: match input.ai.clone() {
-                Some(m) => merged_ai(s, old.as_ref().map(|x| &x.ai).unwrap_or(&BTreeMap::new()), m),
-                None => old.as_ref().map(|x| x.ai.clone()).unwrap_or_default(),
-            },
+            ai: BTreeMap::new(),
         };
+        // What the assistants may do was decided for a server: on another one only what is
+        // forbidden stays, and what was chosen in this very edit.
+        let kept = old.as_ref().map(|x| if same_server(x, &p) { x.ai.clone() } else { only_forbidden(&x.ai) }).unwrap_or_default();
+        let p = Profile { ai: merged_ai(s, &kept, input.ai.clone().unwrap_or_default()), ..p };
         let id = p.id.clone();
         let changes = ai_changes(old.as_ref().map(|x| &x.ai).unwrap_or(&BTreeMap::new()), &p.ai);
         // A saved password belongs to one server account and to an auth that uses it: another
@@ -218,12 +219,25 @@ pub(super) fn remember_entry(s: &mut crate::model::State, profile_id: &str, r: C
     Ok(())
 }
 
+/// The same machine, as far as the connection says (an address in another context can be another
+/// machine).
+pub(super) fn same_server(a: &Profile, b: &Profile) -> bool {
+    a.address.eq_ignore_ascii_case(&b.address) && a.port == b.port && a.context_id == b.context_id
+}
+
+/// The assistants' settings that also hold for another server.
+pub(super) fn only_forbidden(m: &BTreeMap<String, AiConfig>) -> BTreeMap<String, AiConfig> {
+    m.iter().filter(|(_, c)| c.access == AiAccess::Forbidden).map(|(k, c)| (k.clone(), *c)).collect()
+}
+
 #[tauri::command]
 pub async fn profile_duplicate(w: WebviewWindow, st: S<'_>, id: String) -> AppResult<String> {
     main_only(&w)?;
     st.mutate(|s| {
         let mut p = s.profile(&id)?.clone();
         p.id = new_id();
+        // Usually the start of a connection to another server.
+        p.ai = only_forbidden(&p.ai);
         p.name = format!("{} (copy)", p.name).chars().take(120).collect();
         let nid = p.id.clone();
         s.profiles.push(p);

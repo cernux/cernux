@@ -29,6 +29,9 @@ export interface FlowSpec {
   aiRequest?: number;
   /** "Connect again" on a dropped tab: the new terminal takes its place, below its output (D50). */
   replaces?: string;
+  /** Started by itself (a lost connection whose server answers again), not by the user: it never
+   * takes the keyboard from what the user is typing in. */
+  auto?: boolean;
 }
 
 type Prompt = Extract<
@@ -72,6 +75,8 @@ export default function ConnectFlow(props: {
   const remembered = rememberedCredential(spec.mode, host, profile);
   const searchFirst = !remembered && (!!host || profile?.auth.type === "search" || spec.mode !== "auto");
   const subjectLabel = host ? (host.label ?? host.address) : (profile?.name ?? "");
+  const address = host?.address ?? profile?.address ?? "";
+  const serverLabel = subjectLabel === address ? address : `${subjectLabel} (${address})`;
   // "waiting": the chosen entry's manager needs something first; then it connects with that entry.
   // "unreachable": the server does not answer; it connects with the same choice once it does (D50).
   const [phase, setPhase] = useState<"searching" | "picking" | "connecting" | "waiting" | "unreachable" | "failed">(searchFirst ? "searching" : "connecting");
@@ -373,8 +378,29 @@ export default function ConnectFlow(props: {
     }
   };
 
+  // Started by itself: its dialogs ask for the keyboard as they appear, and what the user is typing
+  // in another terminal would go into them (and with Enter, to this server). The keyboard stays
+  // where it was, until the user answers one of them.
+  const shown = `${phase} ${prompt?.request_id ?? ""} ${!!changed}`;
+  const quiet = useRef(!!spec.auto);
+  const keyboard = useRef<{ shown: string; at: Element | null }>({ shown: "", at: null });
+  if (quiet.current && keyboard.current.shown !== shown) keyboard.current = { shown, at: document.activeElement };
+  useEffect(() => {
+    const back = () => {
+      const at = keyboard.current.at;
+      const now = document.activeElement;
+      if (!quiet.current || now === at) return;
+      if (at instanceof HTMLElement && at !== document.body && at.isConnected) at.focus();
+      else if (now instanceof HTMLElement) now.blur();
+    };
+    back();
+    // (Strict mode runs the dialog's own effects, which focus it, once more after this one.)
+    queueMicrotask(back);
+  }, [shown]);
+
   const respond = (r: Parameters<typeof api.connectRespond>[1]) => {
     if (!prompt) return;
+    quiet.current = false;
     const id = prompt.request_id;
     setPrompt(null);
     api.connectRespond(id, r).catch((e) => props.toast("error", errorMessage(e)));
@@ -394,7 +420,7 @@ export default function ConnectFlow(props: {
     <>
       {prompt?.type === "host_key_unknown" && <HostKeyPrompt ev={prompt} respond={respond} />}
       {prompt?.type === "input_required" && <InputPrompt ev={prompt} respond={respond} />}
-      {prompt?.type === "keyboard_interactive" && <KiPrompt ev={prompt} respond={respond} />}
+      {prompt?.type === "keyboard_interactive" && <KiPrompt ev={prompt} server={serverLabel} respond={respond} />}
       {prompt?.type === "choose_agent_identity" && (
         <Modal title="Choose SSH agent identity" onClose={() => respond({ type: "agent_identity", index: null })}>
           <p>Only the selected key is offered to the server.</p>
@@ -738,6 +764,8 @@ function InputPrompt(props: {
 }
 
 function KiPrompt(props: {
+  /** The server that asks, as Cernux knows it. */
+  server: string;
   ev: Extract<ConnectEvent, { type: "keyboard_interactive" }>;
   respond: (r: { type: "keyboard"; answers: { value: string; use_credential: boolean }[] | null }) => void;
 }) {
@@ -757,9 +785,16 @@ function KiPrompt(props: {
     send();
   };
   return (
-    <Modal title={ev.name || "Server authentication"} onClose={() => props.respond({ type: "keyboard", answers: null })}>
-      {ev.instructions && <p>{ev.instructions}</p>}
-      <p className="muted small">These questions come from the server.</p>
+    <Modal title={`Login to ${props.server}`} onClose={() => props.respond({ type: "keyboard", answers: null })}>
+      <p className="small">
+        <b>{props.server}</b> asks this, not Cernux. Your answers go to that server: never type your Cernux master password here.
+      </p>
+      {(ev.name || ev.instructions) && (
+        <blockquote className="server-says">
+          {ev.name && <b>{ev.name}</b>}
+          {ev.instructions && <p>{ev.instructions}</p>}
+        </blockquote>
+      )}
       {ev.prompts.map((p, i) => (
         <div key={i}>
           <SecretInput

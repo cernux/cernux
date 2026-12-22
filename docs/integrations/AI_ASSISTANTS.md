@@ -86,9 +86,9 @@ you to open it.
   them without asking. *Never for this host* forbids the host to that assistant only. Until you
   answer, the assistant is told it is waiting for your authorization in Cernux. An authorization
   lasts until the session closes, the assistant disconnects, you revoke it (then it is asked again
-  in that session), you change the host's settings for that assistant (its access is decided
+  in that session, and in the one that connects again by itself in its place), you change the host's settings for that assistant (its access is decided
   again from the new settings; back to *Ask me*, it is asked again), or Cernux locks if you chose
-  so (*Settings › AI assistants*, off by default: while Cernux is locked an assistant can do
+  so (then each assistant is asked again; *Settings › AI assistants*, off by default: while Cernux is locked an assistant can do
   nothing anyway). Each assistant is asked on its own.
 * **Opening connections:** an assistant can list the servers saved in Cernux (hosts and manual
   connections, except those forbidden to it; for those still *Ask me*, only their name and list,
@@ -108,7 +108,8 @@ you to open it.
   from the entry learned for the host or the login password fetched again from where the
   connection got it (password manager, or saved in Cernux); a password you typed at login is not
   kept, so you type it in that tab (the bar above it can also type an entry). The assistant never
-  sees a password. If the assistant already ran something in its terminal, Cernux first replaces
+  sees a password, and can send nothing to its terminal (not even Ctrl+C) until sudo is done with
+  it. If the assistant already ran something in its terminal, Cernux first replaces
   it with a new shell, where it ran nothing: a function or alias it defined there (a fake `sudo`)
   could otherwise read the password. In a host's settings, *Its tab opens as root* makes its
   terminal root from the start without asking. The bars show **as root** for commands in a root
@@ -118,7 +119,8 @@ you to open it.
   root), and its reason, which is only the assistant's description and not checked. *Cancel* is
   the default; the bar ignores clicks in its first instant (a double click meant for something
   else) and never takes the keyboard from the terminal. Keys sent by an assistant (Enter, arrows,
-  answers to a program) are approved the same way; Ctrl+C never needs approval. When a bar waits
+  answers to a program) are approved the same way; Ctrl+C never needs approval. If the terminal shows
+  something else by the time you approve, the keys are not sent. When a bar waits
   for you and Cernux's window is not in front, the window flashes in the taskbar.
 * **Nothing hidden in the bar:** what runs is exactly what the bar shows. Characters that do not
   show as they run are refused (invisible ones, spaces other than the plain space, blank symbols,

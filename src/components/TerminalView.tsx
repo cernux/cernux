@@ -58,6 +58,8 @@ type OscAsk = { text: string; preview: ReturnType<typeof clipboardPreview>; igno
 type Props = {
   sessionId: string;
   visible: boolean;
+  /** Opened by itself (connected again): the keyboard stays in the field or dialog in use. */
+  keepKeyboard?: boolean;
   /** The session ended (`lost`: see TermEvent "closed"; the window may then connect again by
    * itself, D50). */
   onClosed?: (reason: string, lost: boolean) => void;
@@ -534,13 +536,19 @@ function TerminalView(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.sessionId]);
 
+  const opened = useRef(false);
   useEffect(() => {
     if (props.visible) {
+      const first = !opened.current;
       requestAnimationFrame(() => {
+        opened.current = true;
         fitRef.current?.();
+        const at = document.activeElement;
+        if (first && props.keepKeyboard && at && at !== document.body && !at.closest(".xterm")) return;
         termRef.current?.focus();
       });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.visible]);
 
   // Below the line saying how it ended: it tries to connect again by itself (D50), or no longer

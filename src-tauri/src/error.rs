@@ -29,6 +29,9 @@ pub enum AppError {
     Io(String),
     #[error("Cancelled.")]
     Cancelled,
+    /// The user has to confirm it first (the message says why).
+    #[error("{0}")]
+    Confirm(String),
     #[error("{0}")]
     Other(String),
 }
@@ -46,6 +49,7 @@ impl AppError {
             AppError::Forbidden => "forbidden",
             AppError::Io(_) => "io",
             AppError::Cancelled => "cancelled",
+            AppError::Confirm(_) => "confirm",
             AppError::Other(_) => "other",
         }
     }

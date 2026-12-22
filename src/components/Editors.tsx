@@ -275,6 +275,8 @@ export function ProfileEditor(props: {
   // another context can be another machine), or a way of logging in that cannot use it.
   const serverChanged =
     !!p && (address.trim() !== p.address || Number(port) !== p.port || username.trim() !== p.username || context !== (p.context_id ?? null));
+  // So are the AI assistants' settings, except what is forbidden (another user is the same server).
+  const otherServer = !!p && (address.trim() !== p.address || Number(port) !== p.port || context !== (p.context_id ?? null));
   const forgetsPw = !!p && !authKeepsPassword(p.auth, ifChanged(was?.auth, auth) ?? p.auth, username);
 
   const save = async () => {
@@ -519,6 +521,9 @@ export function ProfileEditor(props: {
       )}
       <SudoEditor value={sudo} onChange={setSudo} providerName={(id) => props.state.providers.find((p) => p.id === id)?.name ?? "(removed)"} />
       <AiSettingsEditor clients={st.ai_clients} value={ai} onChange={setAi} />
+      {otherServer && Object.entries(ai).some(([k, v]) => v.access !== "forbidden" && was?.ai?.[k] === v) && (
+        <p className="warn-text small">Another server: AI assistants allowed on the old one go back to "Ask me" when you save.</p>
+      )}
       <div className="actions">
         <button
           className="primary"
