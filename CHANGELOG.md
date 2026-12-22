@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.14 — 2026-12-22
+
 **Security: AI assistants**
 * While Cernux becomes root in an assistant's terminal, or waits there for you to type sudo's
   password, the assistant can no longer press Ctrl+C or send anything: the password would have
