@@ -33,3 +33,5 @@ bash scripts/test-e2e.sh                   # the GUI tests, requires docker and 
 ```
 CI runs on Linux and Windows for every push and pull request, and on macOS every week (or when
 started by hand). Add tests for new behaviour.
+
+Maintainer: André Guerra ([@guerraffandre](https://github.com/guerraffandre))
