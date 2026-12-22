@@ -1,7 +1,43 @@
 # Ideas
 
 Features that could come next. Nothing here is promised or scheduled: each one is picked (or
-dropped) when its turn comes, and gets its line in `DECISIONS.md` then.
+dropped) when its turn comes, and gets its line in `DECISIONS.md` then. Some carry a priority
+(high, medium, low, later): the order they are likely to be looked at, not a date.
+
+## Host addresses (Proxmox VE, Zabbix and other sources)
+
+Today a source gives one address per machine: for Proxmox VE the first usable one (IPv4 first, in
+interface order, container bridges ignored), for Zabbix the host's main interface. A machine whose
+address changes becomes a new host, and the old one is only flagged.
+
+* **Persistent host identity** (high; the items below build on it): each source names its
+  machines by its own identifier, so a machine whose address changes keeps its port, user,
+  password-manager entry, key, sudo and AI settings.
+  * Proxmox VE: source + VMID + the VM's SMBIOS UUID (`smbios1`, which changes on a clone), so a
+    VMID given again after a deletion is told apart. Containers have no UUID: source + VMID +
+    name, and a name and an address that change together are asked about.
+  * Zabbix: source + `hostid` (never reused). A host deleted and created again gets a new one;
+    its technical name (`host`) only suggests the match.
+  * Files: context + address (the port is the host's own setting, not the file's). A file has no
+    stable identifier, so a changed address can only be noticed through the server key.
+  * A host listed by several sources keeps each one's identifier; sources that disagree on its
+    address are asked about.
+  * Server key: checked at the next connection, not during the sync. The same key as at the old
+    address is accepted; a different one blocks like any changed key. Clones of a template may
+    share a key, so the key alone never proves the identity: it only lets Cernux ask "is this
+    the same machine as X?" for a host flagged as gone in the same context.
+  * Confirmation is asked when the new address already belongs to another host, when the name
+    and the address change together, or when sources disagree. AI permissions never move to
+    another machine without it.
+  * Open question: password-manager entries are only given for an address they name. After a
+    change Cernux could say which entry to update (the current rule), or also accept the earlier
+    addresses of a host whose server key was confirmed.
+* **Choosing the address by hand** when a machine has several (high).
+* **Preferred networks by CIDR** (for example `10.20.0.0/16` before anything else) (high).
+* **Remembering the chosen address of each machine** across syncs, so a choice made by hand or by
+  a rule stays put (high).
+* **Excluded networks by CIDR** (storage, backup or cluster networks never used for SSH) (medium).
+* **Preferred network interfaces** (for example `ens18` before `ens19`) (medium).
 
 ## Terminal and connections
 
@@ -16,6 +52,7 @@ dropped) when its turn comes, and gets its line in `DECISIONS.md` then.
 * **Snippets**: saved commands, kept in the vault, pasted into the current tab with the usual
   safe-paste checks.
 * **Host names from inventories and `~/.ssh/config`**: shown next to the address (display only).
+* **RDP connections** to Windows machines (later).
 
 ## Cloud (AWS, Azure, Google Cloud)
 
@@ -40,7 +77,9 @@ cloud secret. Listing machines needs read-only permissions. AI assistants never 
   Linux keyring (the master password is still asked after a restart).
 * **SSH certificates**: host certificates checked against a CA, logging in with user
   certificates.
-* **Hardware keys** (FIDO, `sk-*` keys).
+* **Hardware security keys** (FIDO2, such as a YubiKey: `sk-*` keys) (medium).
+* **Server keys checked through DNS**: SSHFP records signed with DNSSEC, as a second check next
+  to the confirmation on first connection (low).
 * **Passbolt accounts with MFA.**
 * **More secret stores**: HashiCorp Vault, Azure Key Vault, AWS Secrets Manager, KeePassRPC.
 
@@ -51,7 +90,7 @@ cloud secret. Listing machines needs read-only permissions. AI assistants never 
 
 ## Out of scope
 
-* RDP, VNC, serial connections and X11 forwarding.
+* VNC, serial connections and X11 forwarding.
 * Typing the same commands on many servers at once (mass execution).
 * Accounts or cloud sync: everything stays on your computer (an encrypted backup moves it).
 * Agent forwarding and dynamic (SOCKS) forwarding: they let a server use your keys or reach your
