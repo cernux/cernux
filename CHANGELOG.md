@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.15 — 2026-12-26
+
 **Fixed**
 * When no password manager has an entry for the server, the connect dialog now has *Search again*:
   add or correct the entry in the manager, then search without starting over. A Bitwarden /
