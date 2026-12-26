@@ -4,8 +4,9 @@
 // Runs inside tests/demo/Dockerfile (scripts/record-demo.sh). Fictitious data only.
 //   DEMO_MODE=setup  set up and take screenshots of each step (to check the flows)
 //   DEMO_MODE=full   set up, then record the scenes (clips in /out/clips) and the screenshots
+//   DEMO_ONLY=<name> with full: record only that scene, and stop after it
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const OUT = process.env.DEMO_OUT ?? "/out";
 const APP = process.env.DEMO_APP ?? "/work/src-tauri/target/release/cernux";
@@ -13,6 +14,9 @@ const DRIVER = "http://127.0.0.1:4444";
 const ELEM = "element-6066-11e4-a52e-4f735466cecf";
 const MASTER = "correct horse battery staple";
 const MODE = process.env.DEMO_MODE ?? "full";
+const ONLY = process.env.DEMO_ONLY || null;
+/** Thrown after the only scene wanted: nothing failed. */
+class Done extends Error {}
 /** The app's interface scale (Settings › General, Ctrl +/-) in the video: bigger text on the website. */
 const ZOOM = parseFloat(process.env.DEMO_ZOOM || "1.8");
 const SCREEN = { w: 2880, h: 1800 };
@@ -185,14 +189,16 @@ async function recStop() {
 }
 const scene = async (name, fn) => {
   console.log(`scene ${name}`);
-  if (MODE === "full") await recStart(name);
+  const record = MODE === "full" && (!ONLY || ONLY === name);
+  if (record) await recStart(name);
   try {
     await fn();
     await rest(450);
     await sleep(400);
   } finally {
-    if (MODE === "full") await recStop();
+    if (record) await recStop();
   }
+  if (ONLY === name) throw new Done();
 };
 
 // --- app helpers -----------------------------------------------------------------------------------
@@ -603,6 +609,7 @@ try {
   // The assistant connects (as Claude Code would once set up), and asks to run a command on web01.
   const mcp = spawn(APP, ["mcp"], { env: { ...process.env, CERNUX_AI_KEY: aiKey }, stdio: ["pipe", "pipe", "inherit"] });
   const pending = new Map();
+  let chatWin = null;
   let mcpBuf = "", mcpNext = 1;
   mcp.stdout.on("data", (d) => {
     mcpBuf += d;
@@ -672,6 +679,62 @@ try {
       await rest(500);
       await sleep(2200);
     });
+    // Not recorded: my tab again, Cernux in the upper part of the screen and the conversation with
+    // the assistant below it (a plain terminal window that shows a file; its words are scripted
+    // here, what it reads is real).
+    await clickEl(await js(`return arguments[0].querySelector(".tab-title") ?? arguments[0]`, { [ELEM]: await myTab() }).then((e) => e[ELEM]), { ms: 80 });
+    await terminalType("clear", { fast: true });
+    await wd("POST", s("/window/rect"), { x: 0, y: 0, width: SCREEN.w / 2, height: 545 });
+    const CHAT = "/tmp/chat.txt";
+    writeFileSync(CHAT, "");
+    chatWin = spawn("xterm", ["-T", "AI assistant", "-fa", "DejaVu Sans Mono", "-fs", "17", "-bg", "#101915", "-fg", "#E4EFE6", "-xrm", "*color10: #97D8A7", "-xrm", "*color11: #DCC18D", "-xrm", "*color8: #8FA396", "-b", "14", "+sb", "-e", "sh", "-c", `printf '\\033[?25l'; stty -echo; exec tail -n +1 -s 0.05 -f ${CHAT}`], { stdio: "inherit" });
+    const chatId = await waitFor(() => {
+      try {
+        return xdo("search", "--onlyvisible", "--name", "^AI assistant$").split("\n")[0];
+      } catch {
+        return null;
+      }
+    }, "the conversation window");
+    const top = 1150; // below Cernux and its title bar
+    xdo("windowmove", chatId, 0, top);
+    xdo("windowsize", chatId, SCREEN.w - 4, SCREEN.h - top - 52);
+    const say = (t) => appendFileSync(CHAT, t);
+    const GREEN = "\x1b[1;32m", GOLD = "\x1b[1;33m", DIM = "\x1b[90m", OFF = "\x1b[0m";
+    await rest(80);
+    await sleep(800);
+    xdo("windowfocus", "--sync", xdo("search", "--onlyvisible", "--name", "^Cernux").split("\n")[0]);
+    await scene("ai-watch", async () => {
+      const t0 = Date.now();
+      await terminalType("./backup.sh");
+      await sleep(Math.max(0, 5200 - (Date.now() - t0))); // the caption is gone by then
+      say(`${GREEN}You${OFF}     `);
+      for (const ch of "Read my web01 terminal every 10 seconds until what is running there\n        finishes, and tell me if it went well.") {
+        say(ch);
+        await sleep(25 + Math.random() * 35);
+      }
+      await sleep(500);
+      say(`\n\n${GOLD}Claude${OFF}  I'll watch it and tell you when it ends.\n`);
+      let screen = "";
+      for (let n = 0; ; n++) {
+        if (n) await sleep(10000);
+        screen = await aiCall("read_screen", { session: sid01, terminal: "user" });
+        const lines = screen.split("\n").map((l) => l.trim());
+        const done = lines.find((l) => l.startsWith("Backup finished"));
+        const now = done ?? lines.filter((l) => /^\d\d:\d\d:\d\d /.test(l)).at(-1);
+        if (!now) throw new Error(`nothing to report in: ${screen}`);
+        say(`${DIM}        read web01  ${OFF}${now}\n`);
+        if (done) break;
+        if (n > 8) throw new Error("the job did not end");
+      }
+      if (!screen.includes("3 databases, 0 errors")) throw new Error(`unexpected end: ${screen}`);
+      await sleep(1100);
+      say(`\n${GOLD}Claude${OFF}  It finished and went well: 3 databases dumped and compressed, 0 errors.`);
+      await sleep(4200);
+      shot("ai-watch");
+    });
+    chatWin.kill();
+    await wd("POST", s("/window/maximize"), {}).catch(() => {});
+    await sleep(800);
     await scene("ai-stop", async () => {
       // Stop and Revoke sit on the tab, next to SFTP.
       const tab = await myTab();
@@ -686,6 +749,7 @@ try {
       await sleep(1800);
     });
   } finally {
+    chatWin?.kill();
     mcp.stdin.end();
   }
   // Its terminal tab is closed again (not recorded).
@@ -834,11 +898,13 @@ try {
     shot(`theme-${t}`);
   }
 } catch (e) {
-  console.log("FAILED:", e.message);
-  try {
-    shot("failure", "debug");
-  } catch {}
-  process.exitCode = 1;
+  if (!(e instanceof Done)) {
+    console.log("FAILED:", e.message);
+    try {
+      shot("failure", "debug");
+    } catch {}
+    process.exitCode = 1;
+  }
 } finally {
   await recStop().catch(() => {});
   if (sid) await wd("DELETE", `/session/${sid}`).catch(() => {});

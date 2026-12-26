@@ -13,7 +13,9 @@ set -euo pipefail
 IN=/out/clips OUT=/out/final TMP=/tmp/video
 mkdir -p "$OUT/clips" "$TMP"
 FONT=/usr/share/fonts/opentype/inter/Inter-SemiBold.otf
-NAMES=(zabbix pick tabs windows root sftp ai-add ai-host ai-ask ai-run ai-stop sources import themes lock)
+NAMES=(zabbix pick tabs windows root sftp ai-add ai-host ai-ask ai-run ai-watch ai-stop sources import themes lock)
+# DEMO_ONLY=<name>: only that clip (nothing is joined).
+[ -z "${DEMO_ONLY:-}" ] || NAMES=("$DEMO_ONLY")
 HERO=(zabbix pick tabs windows)
 AI=(ai-add ai-host ai-ask ai-run ai-stop)
 declare -A CAP=(
@@ -28,6 +30,7 @@ declare -A CAP=(
   [ai-host]="Per server: ask me, allowed, or hidden from it"
   [ai-ask]="Not decided yet? The first time, Cernux asks you"
   [ai-run]="Each command waits for your OK, in a tab of its own"
+  [ai-watch]="Ask your assistant to keep an eye on a terminal"
   [ai-stop]="Stop it or take the access back at any moment"
   [sources]="Proxmox VE or Zabbix: your list keeps itself up to date"
   [themes]="12 themes, and the logo follows them"
@@ -49,6 +52,7 @@ for n in "${NAMES[@]}"; do
   # High-quality intermediate for the tour and the GIF.
   ffmpeg -loglevel error -y -i "$IN/$n.mkv" -vf "$(caption 1920 1200 "$n" 40 24 160)" -c:v libx264 -preset medium -crf 14 -an "$TMP/$n.mp4"
 done
+[ -z "${DEMO_ONLY:-}" ] || exit 0
 # Join clips with cross-fades: join <output> <crf> <dir> <names...> (prints the duration).
 join() {
   local out="$1" crf="$2" dir="$3"; shift 3

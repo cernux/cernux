@@ -18,6 +18,16 @@ for u in deploy admin; do
   printf 'APP_ENV=production\nWORKERS=4\nLOG_LEVEL=info\n' > "/home/$u/app/app.env"
   printf '#!/bin/sh\necho "deploying release $1"\n' > "/home/$u/app/deploy.sh"
   for d in 2026-11-24 2026-11-27 2026-11-30; do mkdir -p "/home/$u/app/releases/$d"; done
+  # A job that takes about 40 s (the ai-watch clip).
+  cat > "/home/$u/backup.sh" <<'JOB'
+#!/bin/bash
+for db in shop:412 blog:58 auth:23; do
+  printf '%(%T)T  Dumping %-5s' -1 "${db%:*}"; sleep 10.5; echo " ok (${db#*:} MB)"
+done
+printf '%(%T)T  Compressing' -1; sleep 7; echo " ok"
+echo "Backup finished: 3 databases, 0 errors"
+JOB
+  chmod 755 "/home/$u/backup.sh"
   head -c 180000 /dev/urandom | base64 > "/home/$u/logs/access.log"
   printf 'nginx 1.26\npostgresql 16\nredis 7\n' > "/home/$u/README.txt"
   chown -R "$u:$u" "/home/$u"
