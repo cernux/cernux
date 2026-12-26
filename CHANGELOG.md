@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Fixed**
+* When no password manager has an entry for the server, the connect dialog now has *Search again*:
+  add or correct the entry in the manager, then search without starting over. A Bitwarden /
+  Vaultwarden entry added a moment ago is found too.
+
 ## 0.3.14 — 2026-12-22
 
 **Security: AI assistants**

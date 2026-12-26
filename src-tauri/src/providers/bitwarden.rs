@@ -668,6 +668,21 @@ impl BitwardenProvider {
         }
     }
 
+    /// The entries for `address` in the CLI's copy.
+    async fn list_for(&self, session: &str, address: &str) -> Result<Vec<Candidate>, BwErr> {
+        let out = self.run(&["list", "items", "--search", address], &[], Some(session)).await?;
+        if !out.ok {
+            return Err(Self::classify_failure(&out));
+        }
+        let mut v: Value = serde_json::from_slice(&out.stdout).map_err(|_| BwErr::Failed("invalid JSON from bw".into()))?;
+        let cands = v
+            .as_array()
+            .map(|items| items.iter().filter(|it| item_matches_host(it, address)).filter_map(candidate_from_item).collect())
+            .unwrap_or_default();
+        scrub_json(&mut v);
+        Ok(cands)
+    }
+
     fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -799,24 +814,16 @@ impl CredentialProvider for BitwardenProvider {
             Err((s, m, a)) => return SearchOutcome::not_ready(s, m, a),
         };
         let res: Result<(Vec<Candidate>, Option<String>), BwErr> = async {
+            let recent = inner.last_sync;
             let note = self.sync_if_needed(&mut inner, &session).await?;
-            let out = self.run(&["list", "items", "--search", &query.address], &[], Some(&session)).await?;
-            if !out.ok {
-                return Err(Self::classify_failure(&out));
+            let cands = self.list_for(&session, &query.address).await?;
+            if !cands.is_empty() || recent.is_none() || inner.last_sync != recent {
+                return Ok((cands, note));
             }
-            let mut v: Value = serde_json::from_slice(&out.stdout).map_err(|_| BwErr::Failed("invalid JSON from bw".into()))?;
-            let cands = v
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter(|it| item_matches_host(it, &query.address))
-                        .filter_map(candidate_from_item)
-                        .collect()
-                })
-                .unwrap_or_default();
-            scrub_json(&mut v);
-            Ok((cands, note))
+            // Nothing in the copy of a moment ago: the entry may have been added since ("Search again").
+            inner.last_sync = None;
+            let note = self.sync_if_needed(&mut inner, &session).await?;
+            Ok((self.list_for(&session, &query.address).await?, note))
         }
         .await;
         match res {
@@ -1073,6 +1080,29 @@ esac
         let ca = std::fs::read_to_string(d.path().join("rt").join("ca.log")).unwrap();
         assert!(ca.lines().all(|l| l.ends_with("extra-ca.pem 1")), "{ca}");
         assert!(p.validate_config().is_ok());
+    }
+
+    /// "Search again" right after adding the entry: a search that finds nothing does not settle for
+    /// the copy of a moment ago; one that finds something does.
+    #[tokio::test]
+    async fn a_search_that_finds_nothing_syncs_again() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("rt")).unwrap();
+        let p = provider(d.path());
+        let syncs = || {
+            let log = std::fs::read_to_string(d.path().join("rt").join("argv.log")).unwrap_or_default();
+            log.lines().filter(|l| l.starts_with("sync")).count()
+        };
+        assert_eq!(p.authenticate(AuthInput::MasterPassword(Sensitive::new("master-pw".into()))).await.state, ProviderState::Ready);
+        let known = HostQuery { address: "10.0.0.11".into(), port: 22 };
+        let unknown = HostQuery { address: "10.0.0.99".into(), port: 22 };
+        assert_eq!(p.search(&known).await.candidates.len(), 2);
+        let n = syncs();
+        assert_eq!(p.search(&known).await.candidates.len(), 2);
+        assert_eq!(syncs(), n, "a recent copy with the entry is enough");
+        let s = p.search(&unknown).await;
+        assert!(s.complete && s.candidates.is_empty());
+        assert_eq!(syncs(), n + 1);
     }
 
     /// D49: a server that does not answer is not waited for again; the copy of the last sync is

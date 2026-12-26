@@ -568,7 +568,7 @@ export default function ConnectFlow(props: {
             >
               Copy
             </button>
-            , then search again.
+            , save, then <b>Search again</b>.
           </p>
         )}
         <div className="row">
@@ -612,6 +612,10 @@ export default function ConnectFlow(props: {
           >
             Connect
           </button>
+          {total === 0 && search.results.length > 0 && (
+            // An entry added or corrected in the manager meanwhile. The same managers are asked.
+            <button onClick={() => runSearch()}>Search again</button>
+          )}
           {search.scope_used === "associated" && (
             <button
               onClick={() => {
