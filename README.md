@@ -36,41 +36,21 @@ and the head is Cernux, where they meet.
 
 ## What you get
 
-* **Hosts from what you already have:** text files of any kind (kept in sync when they change),
-  pasted text, Zabbix and Proxmox VE (synced on a schedule; Cernux only reads, so a read-only
-  API token is enough).
-* **Infrastructure as code stays the source of truth:** import the Ansible inventories, Terraform
-  files or `terraform output -json` from your IaC repository, and the host list follows them as
-  the code changes (new hosts appear; removed ones are marked for review, never deleted). Cernux
-  only reads the IP addresses; nothing in the files is ever run.
-* **Credentials from your password manager:** KeePassXC, KeePass 2 (through KeePassNatMsg),
-  Bitwarden and Vaultwarden, 1Password, Passbolt. Several at once, limited per context if you
-  like (only the client's vault for the client's servers).
-* **A terminal you can live in:** tabs you can drag and detach into their own windows (the session
-  keeps running), tabs that connect again by themselves when their server comes back from a
-  reboot, below their old output, a "separate windows" mode, search in the scrollback, 12 colour
-  themes and 5 bundled terminal fonts.
-* **SFTP on the same connection:** two panes, driven from the keyboard, with filters and a
-  transfer queue; double-click a file to open it with its usual application.
-* **AI assistants in your terminals, on your terms** (off by default): Claude Code, Cursor, Codex
-  or any MCP client you register runs commands in a tab of its own on the same connection; you
-  choose per host and per assistant whether it asks, runs freely or never sees the host, approve
-  its commands and when it becomes root (Cernux types the password, never the assistant), and it
-  can open the servers you saved ([how](docs/integrations/AI_ASSISTANTS.md)).
-* **Careful by default:** your own master password protects everything Cernux stores
-  (Argon2id + XChaCha20-Poly1305). Server keys are checked first, pasted text cannot carry hidden
-  commands, and the server cannot touch your clipboard without asking.
-* **Locks itself when you step away:** after the minutes you choose without using it (15 by
-  default, set in Settings › General), Cernux locks and asks for your master password again.
-  Your password managers are locked with it; your SSH sessions keep running in the background,
-  or close, if you prefer.
-* **Updates when you say so:** shortly after you unlock it, and then once a day, Cernux checks
-  GitHub for a new version and shows a notice. Updates are signed, and "Update and restart" waits
-  for your click.
-* **Private:** no account, no telemetry, no cloud. Apart from the servers you set up (SSH, your
-  password managers, Zabbix, Proxmox VE), the only thing Cernux asks the internet by itself is
-  whether there is a new version (nothing about you is sent; switch it off in Settings ›
-  General). Free and open source.
+* **Hosts from what you already have:** any text file or pasted text, Ansible and Terraform
+  included, plus Zabbix and Proxmox VE. Lists follow their source: new hosts appear, removed ones
+  are marked for review, never deleted.
+* **Credentials from your password manager:** KeePassXC, KeePass 2, Bitwarden and Vaultwarden,
+  1Password, Passbolt. Several at once, limited per context if you like.
+* **A terminal you can live in:** tabs that detach into windows and connect again by themselves,
+  search, 12 colour themes and 5 bundled fonts.
+* **SFTP on the same connection:** two panes, driven from the keyboard, with a transfer queue.
+* **AI assistants, on your terms** (off by default): Claude Code, Cursor, Codex or any MCP client
+  works in a tab of its own; you choose per host what it may do, and it never sees your passwords
+  ([how](docs/integrations/AI_ASSISTANTS.md)).
+* **Careful by default:** everything Cernux stores is encrypted with your master password, server
+  keys are checked first, and it locks itself when you step away.
+* **Private:** no account, no telemetry, no cloud. Cernux only asks GitHub whether there is a new
+  version (you can switch it off), and signed updates wait for your click.
 
 Windows and Linux are used every day. macOS builds are made by the CI but have not been tried on a
 real Mac yet.
