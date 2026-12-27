@@ -22,7 +22,7 @@ declare -A WEB=(
 )
 . "$ROOT/scripts/container-mounts.sh"
 NET=cernux-zbx-it
-cleanup() { docker rm -f "$NET-db" "$NET-server" "$NET-web" >/dev/null 2>&1 || true; }
+cleanup() { docker rm -f -v "$NET-db" "$NET-server" "$NET-web" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 rm -rf "$WORK" && mkdir -p "$WORK/ssl"
 # Self-signed certificate for the web interface (the test confirms its fingerprint).
