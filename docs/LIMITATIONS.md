@@ -59,8 +59,8 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   are let finish first, for at most 8 hours (Cernux stays unlocked meanwhile); then it locks.
 * Detecting that the computer went to sleep relies on the system clock (reliable on Linux and
   macOS, best effort on Windows). Cernux does not follow the system's screen lock yet.
-* The installers are **not code-signed yet**: Windows SmartScreen and macOS Gatekeeper warn the
-  first time.
+* The macOS app is **not code-signed yet**: Gatekeeper warns the first time. The Windows installers
+  are signed since 0.3.16, but SmartScreen may still warn until the certificate is well known.
 * Ctrl+Shift+P types a password into the prompt shown on the last terminal line. Cernux shows you
   which prompt it detected: check it (for example a nested `ssh` asking for another server's
   password).

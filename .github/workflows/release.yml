@@ -6,7 +6,12 @@
 #    cache could inject code into a release) and no install scripts (npm ci --ignore-scripts);
 #    Cargo.lock is enforced with --locked. The programs that make the AppImage are downloaded by
 #    checksum (scripts/appimage.sh). Each job uploads its installers and their SHA-256 list as a
-#    workflow artifact.
+#    workflow artifact. Windows: only the program (cernux.exe) is built here.
+#  * windows-installers: packages that program and code-signs it, the uninstaller, the NSIS plugins,
+#    setup.exe and the .msi with the Certum cloud certificate (secret CERTUM_STOREPASS of the
+#    "release" environment). It compiles nothing and never runs the program: only the locked Tauri
+#    CLI, the tools it checks, and Jsign, by checksum, run while the secret is present.
+#  * windows-check: installs both without any secret; Windows must accept every signature.
 #  * sign: the only job that sees the update signing key (secrets TAURI_SIGNING_PRIVATE_KEY and
 #    TAURI_SIGNING_PRIVATE_KEY_PASSWORD, DECISIONS D40), with a read-only token. Every job of a run
 #    can upload artifacts, so it accepts exactly the four build artifacts (any other installers-*
@@ -64,7 +69,7 @@ jobs:
           - name: linux-x64 # deb, rpm, AppImage
             platform: ubuntu-22.04
             target: ''
-          - name: windows-x64 # NSIS setup.exe, MSI
+          - name: windows-x64 # cernux.exe only: windows-installers packages and signs it
             platform: windows-latest
             target: ''
     runs-on: ${{ matrix.platform }}
@@ -122,19 +127,31 @@ jobs:
         run: |
           runtime="$(scripts/appimage.sh tools)"
           echo "LDAI_RUNTIME_FILE=$runtime" >> "$GITHUB_ENV"
+      - name: build the program (Windows)
+        if: runner.os == 'Windows'
+        run: npm run tauri build -- --no-bundle -- --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: app-windows-x64
+          path: src-tauri/target/release/cernux.exe
+          if-no-files-found: error
+          retention-days: 14
       - name: build the installers
+        if: runner.os != 'Windows'
         # npm consumes the first `--`; tauri passes what follows the second one to cargo build.
         run: npm run tauri build -- ${TARGET:+--target "$TARGET"} -- --locked
       - name: the AppImage was made with them only
         if: runner.os == 'Linux'
         run: scripts/appimage.sh check src-tauri/target/release/bundle/appimage/*.AppImage
       - name: collect the installers and their checksums
+        if: runner.os != 'Windows'
         run: |
           set -euo pipefail
           bundle="src-tauri/target/${TARGET:+$TARGET/}release/bundle"
           mkdir -p out/files out/sums
           find "$bundle" -mindepth 2 -maxdepth 2 -type f \( -name '*.deb' -o -name '*.rpm' \
-            -o -name '*.AppImage' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -exec cp {} out/files/ \;
+            -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp {} out/files/ \;
           # macOS: the .app as a tarball too, named as tauri-action published it before.
           # COPYFILE_DISABLE: no AppleDouble "._*" entries for extended attributes, which the
           # updater would extract into the bundle.
@@ -150,11 +167,125 @@ jobs:
           if command -v sha256sum >/dev/null; then sha256sum -- *; else shasum -a 256 -- *; fi > "../sums/${{ matrix.name }}.sha256"
           cat "../sums/${{ matrix.name }}.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os != 'Windows'
         with:
           name: installers-${{ matrix.name }}
           path: out/
           if-no-files-found: error
           retention-days: 14
+
+  windows-installers:
+    # Packages and code-signs the Windows app. The bundler rewrites cernux.exe for each kind of
+    # installer, so the program can only be signed while bundling, not before.
+    needs: build
+    # Only v* tags and main may use this environment.
+    environment: release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      JSIGN_VERSION: '7.7'
+      JSIGN_SHA256: 61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+      # The Tauri CLI at the locked version and integrity; no install script runs.
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-windows-x64
+          path: src-tauri/target/release
+      - name: Jsign, by checksum
+        run: |
+          set -euo pipefail
+          jar="$(cygpath -m "$RUNNER_TEMP")/jsign.jar"
+          curl -fsSL --retry 3 -o "$jar" "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
+          echo "$JSIGN_SHA256  $jar" | sha256sum --check --strict
+          echo "JSIGN_JAR=$jar" >> "$GITHUB_ENV"
+      - name: bundle and sign
+        env:
+          # "<SimplySign e-mail>|<secret of the otpauth:// link>". Jsign reads it from the
+          # environment (env:), so it is never on a command line nor in the installer's script.
+          CERTUM_STOREPASS: ${{ secrets.CERTUM_STOREPASS }}
+        run: |
+          set -euo pipefail
+          [ -n "$CERTUM_STOREPASS" ] || { echo "::error::the secret CERTUM_STOREPASS is not set (see docs/BUILDING.md)"; exit 1; }
+          conf="$(cygpath -m "$RUNNER_TEMP")/sign.conf.json"
+          # --replace: the bundler signs cernux.exe again after changing it for each installer.
+          node -e '
+            const args = ["-jar", process.env.JSIGN_JAR, "--storetype", "CERTUMCLOUD",
+              "--storepass", "env:CERTUM_STOREPASS", "--alg", "SHA-256", "--replace",
+              "--tsaurl", "http://time.certum.pl", "--tsmode", "RFC3161",
+              "--name", "Cernux", "--url", "https://cernux.github.io", "%1"];
+            process.stdout.write(JSON.stringify({ bundle: { windows: { signCommand: { cmd: "java", args } } } }));
+          ' > "$conf"
+          npm run tauri bundle -- --bundles nsis,msi --config "$conf"
+      - name: collect the installers and their checksums
+        run: |
+          set -euo pipefail
+          mkdir -p out/files out/sums
+          cp src-tauri/target/release/bundle/nsis/*.exe src-tauri/target/release/bundle/msi/*.msi out/files/
+          cd out/files
+          sha256sum -- * > ../sums/windows-x64.sha256
+          cat ../sums/windows-x64.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-windows-x64
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-check:
+    # Installs both packages, away from the signing secret, and asks Windows about every program.
+    needs: windows-installers
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers-windows-x64
+          path: dl
+      - name: Windows accepts every signature
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = @(Get-ChildItem dl/files -Filter *.exe)
+          $msi = @(Get-ChildItem dl/files -Filter *.msi)
+          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw 'expected one setup.exe and one .msi' }
+          $nsisDir = Join-Path $env:RUNNER_TEMP 'nsis'
+          $msiDir = Join-Path $env:RUNNER_TEMP 'msi'
+          # NSIS: /D= is last and unquoted. MSI: /a only extracts.
+          $p = Start-Process $setup[0].FullName -ArgumentList '/S', "/D=$nsisDir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup.exe failed: $($p.ExitCode)" }
+          $p = Start-Process msiexec -ArgumentList '/a', "`"$($msi[0].FullName)`"", '/qn', "TARGETDIR=`"$msiDir`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec failed: $($p.ExitCode)" }
+          $nsisFiles = @(Get-ChildItem $nsisDir -Recurse -Include *.exe, *.dll)
+          $msiFiles = @(Get-ChildItem $msiDir -Recurse -Include *.exe, *.dll)
+          foreach ($name in 'cernux.exe', 'uninstall.exe') {
+            if ($nsisFiles.Name -notcontains $name) { throw "setup.exe did not install $name" }
+          }
+          if ($msiFiles.Name -notcontains 'cernux.exe') { throw 'the .msi has no cernux.exe' }
+          $signers = @{}
+          foreach ($f in $setup + $msi + $nsisFiles + $msiFiles) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            Write-Output "$($s.Status)  $($f.FullName)"
+            if ($s.Status -ne 'Valid') { throw "$($f.Name): $($s.StatusMessage)" }
+            # Without a timestamp the signature would stop being valid with the certificate.
+            if (-not $s.TimeStamperCertificate) { throw "$($f.Name) has no timestamp" }
+            if ($s.SignerCertificate.Issuer -notmatch 'Certum') { throw "$($f.Name): unexpected issuer $($s.SignerCertificate.Issuer)" }
+            $signers[$s.SignerCertificate.Thumbprint] = $true
+          }
+          if ($signers.Count -ne 1) { throw 'the files are signed with different certificates' }
 
   sbom:
     # Third-party code: only once sign has fixed the files and their checksums.
@@ -183,7 +314,7 @@ jobs:
           retention-days: 14
 
   sign:
-    needs: build
+    needs: [build, windows-installers, windows-check]
     # Only v* tags and main may use this environment.
     environment: release
     runs-on: ubuntu-24.04
@@ -398,6 +529,6 @@ jobs:
           else
             if [ "$GITHUB_REF_TYPE" = tag ]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
             gh release create "$tag" "${where[@]}" --draft --title "Cernux $tag" \
-              --notes "See CHANGELOG.md. Verify downloads with SHA256SUMS.txt and \`gh attestation verify <file> --repo $GH_REPO\`. Installers are not code-signed yet; updates installed from the app are signed (latest.json)." \
+              --notes "See CHANGELOG.md. Verify downloads with SHA256SUMS.txt and \`gh attestation verify <file> --repo $GH_REPO\`. The Windows installers are code-signed; the macOS ones are not yet. Updates installed from the app are signed (latest.json)." \
               "${files[@]}"
           fi

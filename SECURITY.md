@@ -93,4 +93,6 @@ Check that it was built by this repository's release workflow, from its source:
 gh attestation verify Cernux_0.2.0_x64-setup.exe --repo cernux/cernux
 ```
 
-The installers are not code-signed yet, so Windows and macOS warn the first time you open them.
+The Windows installers are code-signed since 0.3.16 (file Properties › Digital Signatures);
+SmartScreen may still warn until the certificate is well known. The macOS app is not signed yet, so
+macOS warns the first time you open it.

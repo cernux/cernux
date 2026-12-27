@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Security**
+* The Windows installers, the app and its uninstaller are now code-signed, so Windows can show who
+  published them. SmartScreen may still warn at first, until the certificate is well known.
+
 ## 0.3.15 — 2026-12-26
 
 **Fixed**

@@ -85,8 +85,8 @@ cloud secret. Listing machines needs read-only permissions. AI assistants never 
 
 ## Distribution
 
-* **Code-signed installers** (a Windows certificate, an Apple Developer ID), so SmartScreen and
-  Gatekeeper stop warning; both cost money every year.
+* **Code-signed macOS app** (an Apple Developer ID), so Gatekeeper stops warning; it costs money
+  every year. (Windows is done, D51.)
 
 ## Out of scope
 

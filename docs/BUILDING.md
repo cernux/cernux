@@ -70,8 +70,8 @@ or build on a Mac with `npm run tauri build -- --target aarch64-apple-darwin`.
 ## Releases
 Push a tag `vX.Y.Z` → `.github/workflows/release.yml` builds Windows, Linux and macOS installers
 into a draft GitHub release, adds build-provenance attestations, `SHA256SUMS.txt` and a CycloneDX
-SBOM. Installers are **not code-signed yet** (Windows signing and Apple notarization have costs
-and requirements; see `docs/LIMITATIONS.md`). Never ask users to disable OS security globally.
+SBOM. The Windows installers are code-signed (below); the macOS ones are **not yet** (Apple
+notarization has costs and requirements; see `docs/LIMITATIONS.md`). Never ask users to disable OS security globally.
 
 **The AppImage.** Tauri's bundler downloads the programs that make it (and one of those, the runtime
 that starts every AppImage) without checking them. `scripts/appimage.sh tools` downloads them first,
@@ -85,6 +85,14 @@ Verify a download:
 sha256sum -c SHA256SUMS.txt --ignore-missing
 gh attestation verify <file> --repo cernux/cernux
 ```
+
+### Windows code signing (DECISIONS D51)
+The `windows-installers` job signs with a Certum certificate kept in their cloud (SimplySign), using
+[Jsign](https://ebourg.github.io/jsign/). It needs the secret `CERTUM_STOREPASS` in the `release`
+**environment** (not a repository secret): `<SimplySign e-mail>|<secret>`, where the secret is the
+one in the `otpauth://` link of the QR code that activates the SimplySign app. Whoever has it can
+sign as the project: keep a copy in a password manager only. The release stops when anything is
+unsigned, has no timestamp or is refused by Windows. Local builds are not signed.
 
 ### Update signing key (DECISIONS D40)
 The workflow's `sign` job signs every installer for the in-app updater and writes `latest.json`,
