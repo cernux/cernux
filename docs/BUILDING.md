@@ -1,7 +1,7 @@
 # Building
 
 ## Requirements (native build)
-* Rust stable ≥ 1.94 (`rustup`), Node.js LTS ≥ 22.12 (tested with 26.15.0)
+* Rust stable ≥ 1.94 (`rustup`), Node.js LTS ≥ 22.12 (tested with 26.15.1)
 * Linux: `libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
   (official list: https://v2.tauri.app/start/prerequisites/)
 * Windows: Microsoft C++ Build Tools + WebView2 (preinstalled on Windows 10/11)

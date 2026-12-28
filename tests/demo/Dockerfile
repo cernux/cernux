@@ -5,7 +5,7 @@
 # Fictitious data only (RFC 1918 test addresses inside the container's own network namespace,
 # demo users and passwords); the container runs without any outside network.
 # Base image pinned by digest; the tag is for readability (Dependabot proposes updates).
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update && apt-get install -y --no-install-recommends \
       webkit2gtk-driver xvfb xauth dbus-x11 nodejs ca-certificates imagemagick x11-utils xdotool \
       libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-2 adwaita-icon-theme \

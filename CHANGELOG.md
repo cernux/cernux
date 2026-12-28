@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**Security**
+* russh 0.66 → 0.67: a server whose host key changes while connected (when the encryption keys are renewed) is now refused (GHSA-2g9f-8rqf-xc75), and channels a server opens on its own are rejected (GHSA-m769-ww2m-fh88). The SSH algorithms offered are unchanged.
+* Linux: zbus 5.19.1 (fixes RUSTSEC-2026-0724, a message from another local program could cut Cernux off from D-Bus) and field-offset 0.3.8 (memory safety fix).
+* curve25519-dalek 4.1.4 for the KeePassXC protocol (fixes RUSTSEC-2026-0620, which did not affect Cernux builds).
+
+**Changed**
+* Dependencies updated: Tauri 2.13.0 → 2.13.1, tokio 1.54 → 1.55, trash 5.4.2, ssh-key 0.7.1.
+* Build: TypeScript 7.1, Vite 8.4.5, and Node.js 26.15.1 and cargo-xwin 0.25 in the build images.
+
 ## 0.3.16 — 2026-12-27
 
 **Security**

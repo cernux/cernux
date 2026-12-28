@@ -345,6 +345,15 @@ impl client::Handler for ClientHandler {
 /// "changed" (which would teach users to delete pins).
 fn host_key_preference(known: Option<&KnownHostKey>) -> russh::Preferred {
     let mut pref = russh::Preferred::DEFAULT.clone();
+    // The large fixed DH groups, in the place they had until russh 0.67 took them out of its
+    // defaults (they cost a server CPU, not this client): some hardened servers offer little else.
+    {
+        use russh::kex;
+        let mut order = pref.kex.to_vec();
+        let at = order.iter().position(|k| *k == kex::DH_G14_SHA256).unwrap_or(order.len());
+        order.splice(at..at, [kex::DH_G18_SHA512, kex::DH_G17_SHA512, kex::DH_G16_SHA512, kex::DH_G15_SHA512]);
+        pref.kex = std::borrow::Cow::Owned(order);
+    }
     if let Some(k) = known {
         let family = |a: &russh::keys::Algorithm| match a {
             russh::keys::Algorithm::Rsa { .. } => k.algorithm == "ssh-rsa" || k.algorithm.starts_with("rsa-sha2"),
@@ -1018,13 +1027,13 @@ async fn open_verified(ctx: &Arc<Ctx>, plan: &Plan) -> Result<(client::Handle<Cl
         .map_err(|_| unreachable("Connection timed out.".to_string()))?
         .map_err(|e| unreachable(format!("Could not connect: {}", connect_error(&e))))?;
     let _ = stream.set_nodelay(true);
-    let config = Arc::new(client::Config {
-        keepalive_interval: (plan.keepalive > 0).then(|| Duration::from_secs(plan.keepalive as u64)),
-        keepalive_max: 3,
-        inactivity_timeout: None,
-        preferred: host_key_preference(plan.known.as_ref()),
-        ..Default::default()
-    });
+    // Field by field: the struct is non-exhaustive since russh 0.67.
+    let mut config = client::Config::default();
+    config.keepalive_interval = (plan.keepalive > 0).then(|| Duration::from_secs(plan.keepalive as u64));
+    config.keepalive_max = 3;
+    config.inactivity_timeout = None;
+    config.preferred = host_key_preference(plan.known.as_ref());
+    let config = Arc::new(config);
     let outcome = Arc::new(std::sync::Mutex::new(HostKeyOutcome::Pending));
     let asking = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let handler = ClientHandler {
@@ -2285,6 +2294,25 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         assert_eq!(probe("127.0.0.1", port).await, Err("Could not connect: connection refused".into()));
+    }
+
+    /// russh 0.67 no longer offers the large fixed groups by default: servers that only have those
+    /// must still be reachable.
+    #[test]
+    fn large_dh_groups_are_still_offered() {
+        let pref = host_key_preference(None);
+        let kex: Vec<&str> = pref.kex.iter().map(|k| k.as_ref()).filter(|k| k.starts_with("diffie-hellman-")).collect();
+        assert_eq!(
+            kex,
+            [
+                "diffie-hellman-group-exchange-sha256",
+                "diffie-hellman-group18-sha512",
+                "diffie-hellman-group17-sha512",
+                "diffie-hellman-group16-sha512",
+                "diffie-hellman-group15-sha512",
+                "diffie-hellman-group14-sha256",
+            ]
+        );
     }
 
     #[test]

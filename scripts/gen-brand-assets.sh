@@ -26,7 +26,7 @@ echo "== installer bitmaps and social preview (librsvg + Liberation Sans)"
 mkdir -p "$ROOT/.cache/brand-preview"
 # Same pinned Debian image as tests/e2e and tests/sshd.
 docker run --rm --network host -v "$ROOT:/work" "${RO_MOUNTS[@]}" -e OWNER="$OWNER" \
-  debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e bash -c '
+  debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c bash -c '
   apt-get update -qq >/dev/null &&
   apt-get install -y -qq --no-install-recommends librsvg2-bin fonts-liberation2 imagemagick >/dev/null &&
   bash /work/scripts/brand-compose.sh'
