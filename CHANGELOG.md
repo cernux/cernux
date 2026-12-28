@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.17 — 2026-12-28
+
 **Security**
 * russh 0.66 → 0.67: a server whose host key changes while connected (when the encryption keys are renewed) is now refused (GHSA-2g9f-8rqf-xc75), and channels a server opens on its own are rejected (GHSA-m769-ww2m-fh88). The SSH algorithms offered are unchanged.
 * Linux: zbus 5.19.1 (fixes RUSTSEC-2026-0724, a message from another local program could cut Cernux off from D-Bus) and field-offset 0.3.8 (memory safety fix).
