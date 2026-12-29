@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.18 — 2026-12-29
+
 **Changed**
 * Dependencies updated: cipher 0.5.2 → 0.5.3, rustix 1.1.6 → 1.1.7, fearless_simd 1.3.0 → 1.4.0. No change in behaviour.
 
