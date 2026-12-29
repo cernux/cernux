@@ -243,7 +243,7 @@ chacha20poly1305 0.11.0 | Apache-2.0 OR MIT
 cipher 0.4.4 | MIT OR Apache-2.0
     https://github.com/RustCrypto/traits
     LICENSE-APACHE [T1], LICENSE-MIT [T152]
-cipher 0.5.2 | MIT OR Apache-2.0
+cipher 0.5.3 | MIT OR Apache-2.0
     https://github.com/RustCrypto/traits
     LICENSE-APACHE [T1], LICENSE-MIT [T43]
 clipboard-win 5.5.0 | BSL-1.0 | only on Windows
@@ -477,7 +477,7 @@ fax 0.2.7 | MIT
 fdeflate 0.3.7 | MIT OR Apache-2.0
     https://github.com/image-rs/fdeflate
     LICENSE-APACHE [T4], LICENSE-MIT [T215]
-fearless_simd 1.3.0 | Apache-2.0 OR MIT
+fearless_simd 1.4.0 | Apache-2.0 OR MIT
     https://github.com/linebender/fearless_simd
     LICENSE-APACHE [T4], LICENSE-MIT [T164]
 ff 0.14.0 | MIT/Apache-2.0
@@ -1132,7 +1132,7 @@ rustc-hash 2.1.5 | Apache-2.0 OR MIT
 rustc_version 0.4.1 | MIT OR Apache-2.0
     https://github.com/djc/rustc-version-rs
     LICENSE-APACHE [T1], LICENSE-MIT [T155]
-rustix 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | only on Linux, macOS
+rustix 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | only on Linux, macOS
     https://github.com/bytecodealliance/rustix
     COPYRIGHT [T222], LICENSE-APACHE [T1], LICENSE-Apache-2.0_WITH_LLVM-exception [T223], LICENSE-MIT [T5]
 rustls 0.23.49 | Apache-2.0 OR ISC OR MIT

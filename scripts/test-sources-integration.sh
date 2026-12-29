@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$ROOT/.cache/zbx-it"
 OWNER="$(stat -c %u "$ROOT"):$(stat -c %g "$ROOT")"
 # Official images, pinned by digest (tag for readability).
-PG="postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
+PG="postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
 declare -A SERVER=(
   [7.0]="zabbix/zabbix-server-pgsql:alpine-7.0-latest@sha256:c3a69de77c75bbcc39f9a4858c0a085c5876b5ba4a858187d531a84e686814ce"
   [6.0]="zabbix/zabbix-server-pgsql:alpine-6.0-latest@sha256:a9dbfed0badd944803d7de663ef03be554fa346b5d4a19a89b5463a2d7a82b9f"
