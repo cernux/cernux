@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.19 — 2026-12-30
+
 **Added**
 * **SSH tunnels** (local port forwarding, `ssh -L`): a window of their own lists them, to start, stop
   and edit. Each has its own connection (no terminal needed), listens on 127.0.0.1 only, connects
