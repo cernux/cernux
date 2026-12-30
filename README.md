@@ -44,6 +44,8 @@ and the head is Cernux, where they meet.
 * **A terminal you can live in:** tabs that detach into windows and connect again by themselves,
   search, 12 colour themes and 5 bundled fonts.
 * **SFTP on the same connection:** two panes, driven from the keyboard, with a transfer queue.
+* **Tunnels:** reach a database or web page behind a server through a port of your computer; they
+  connect again by themselves and can start with Cernux.
 * **AI assistants, on your terms** (off by default): Claude Code, Cursor, Codex or any MCP client
   works in a tab of its own; you choose per host what it may do, and it never sees your passwords
   ([how](docs/integrations/AI_ASSISTANTS.md)).

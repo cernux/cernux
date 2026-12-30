@@ -278,7 +278,31 @@ export interface StateView {
   ai_clients: AiClientView[];
 }
 
-/** What a dialog window shows: kind "settings" | "import" | "host" | "profile". */
+/** An SSH tunnel (local port forwarding, D52) as saved. */
+export interface TunnelInput {
+  /** null: a new one. */
+  id: string | null;
+  name: string;
+  /** Host id, or "p:" + manual connection id. */
+  target: string;
+  dest_host: string;
+  dest_port: number;
+  local_port: number;
+  autostart: boolean;
+}
+
+export interface TunnelView extends TunnelInput {
+  id: string;
+  /** Name of the server it goes through; null: removed from Cernux. */
+  server: string | null;
+  phase: "stopped" | "connecting" | "active" | "reconnecting" | "needs_you" | "failed";
+  message: string | null;
+  /** Why the last connection through it did not reach the destination. */
+  problem: string | null;
+  connections: number;
+}
+
+/** What a dialog window shows: kind "tunnels" | "settings" | "import" | "host" | "profile". */
 export interface DialogInit {
   kind: string;
   id: string | null;
@@ -373,7 +397,9 @@ export interface ConnectRequest {
   cols: number;
   rows: number;
   /** "sftp": open an SFTP session instead of a terminal (default "shell"). */
-  purpose?: "shell" | "sftp";
+  purpose?: "shell" | "sftp" | "tunnel";
+  /** Purpose "tunnel": the tunnel that gets the connection (D52). */
+  tunnel?: string | null;
   /** "Replace key": the saved key `old` is replaced only if the server presents exactly `new`. */
   replace_key?: { old: string; new: string } | null;
   /** "Connect again" in a dropped tab: that ended session's output comes first (D50). */
@@ -415,6 +441,7 @@ export type ConnectEvent =
   | { type: "save_offer"; token: string; title: string; providers: { id: string; name: string }[] }
   | { type: "connected"; session_id: string; title: string; summary: ConnSummary }
   | { type: "sftp_ready"; sftp_id: string; title: string }
+  | { type: "tunnel_ready"; tunnel_id: string }
   /** Sent before "failed": the manager of the chosen entry gives it after `action`, done here. */
   | { type: "manager_not_ready"; provider_id: string; state: ProviderState; message: string; action: ProviderAction }
   /** Sent before "failed": the server could not be reached; the UI may wait for it (D50). */

@@ -4,6 +4,7 @@
 //! The WebView only receives metadata, states and terminal data.
 
 mod arrange;
+mod autostart;
 mod brand;
 #[cfg(test)]
 mod brand_assets;
@@ -21,6 +22,7 @@ mod sftp;
 mod sources;
 mod ssh;
 mod state;
+mod tunnels;
 mod update;
 mod vault;
 mod windrag;
@@ -50,9 +52,10 @@ fn show_main(app: &AppHandle) {
 /// System tray / menu bar icon. Right click: menu; left click (Windows/macOS): open the window.
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Open Cernux", true, None::<&str>)?;
+    let tunnels = MenuItem::with_id(app, "tunnels", "Tunnels", true, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Lock now", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit (closes all sessions)", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &lock, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let quit = MenuItem::with_id(app, "quit", "Quit (closes all sessions and tunnels)", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &tunnels, &lock, &PredefinedMenuItem::separator(app)?, &quit])?;
     let mut b = TrayIconBuilder::with_id("main")
         .tooltip("Cernux - Where hosts meet credentials.")
         .menu(&menu)
@@ -62,6 +65,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "lock" => {
                 let st = app.state::<Arc<state::AppState>>().inner().clone();
                 tauri::async_runtime::spawn(async move { st.lock("manual").await });
+            }
+            "tunnels" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move { commands::open_tunnels(&app).await });
             }
             "quit" => app.exit(0),
             _ => {}
@@ -342,6 +349,15 @@ pub fn run() {
             commands::ai_client_setup,
             commands::ai_open_done,
             commands::ai_bundle_save,
+            commands::tunnels_list,
+            commands::tunnel_save,
+            commands::tunnel_remove,
+            commands::tunnel_start,
+            commands::tunnel_stop,
+            commands::tunnel_answer,
+            commands::tunnel_free_port,
+            commands::autostart_get,
+            commands::autostart_set,
             commands::sftp_from_session,
             commands::sftp_open_window,
             commands::sftp_discard,
@@ -395,6 +411,7 @@ pub fn run() {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(20), async {
                         st.lock("exit").await;
                         st.sessions.close_all().await;
+                        st.tunnels.close_all().await;
                     })
                     .await;
                 });

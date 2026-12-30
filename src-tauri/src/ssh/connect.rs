@@ -45,7 +45,7 @@ const SUDO_HANDOVER_WATCH: Duration = Duration::from_secs(300);
 const SUDO_AFTER_SEND: Duration = Duration::from_secs(30);
 const MAX_KEY_FILE: u64 = 64 * 1024;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Target {
     Host { host_id: String },
@@ -101,6 +101,9 @@ pub struct ConnectRequest {
     /// terminal goes on below it (D50). Only an ended session to the same host or connection.
     #[serde(default)]
     pub continues: Option<String>,
+    /// Purpose "tunnel": the tunnel that gets the connection (D52).
+    #[serde(default)]
+    pub tunnel: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -115,6 +118,8 @@ pub enum Purpose {
     #[default]
     Shell,
     Sftp,
+    /// A tunnel's own connection: no terminal, no sudo (D52).
+    Tunnel,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -155,6 +160,8 @@ pub enum ConnectEvent {
     Connected { session_id: String, title: String, summary: super::ConnSummary },
     /// SFTP connection ready (purpose "sftp").
     SftpReady { sftp_id: String, title: String },
+    /// The tunnel has its connection (purpose "tunnel").
+    TunnelReady { tunnel_id: String },
     /// The manager of the chosen entry gives it after `action`, done in Cernux (its master
     /// password, signing in, pairing). Sent before `Failed`: the UI asks for that and connects
     /// with the same entry, instead of searching for others.
@@ -198,10 +205,91 @@ pub struct Ctx {
     pub app: Arc<AppState>,
     pub events: Channel<ConnectEvent>,
     pub epoch: u64,
+    /// Nobody is there to answer (a tunnel started by itself): see `run_quiet`.
+    pub quiet: Option<Quiet>,
+}
+
+/// What a connection made without the user found.
+#[derive(Default)]
+pub struct Quiet {
+    /// The first thing it would have asked.
+    asked: std::sync::Mutex<Option<String>>,
+    unreachable: std::sync::atomic::AtomicBool,
+    handle: std::sync::Mutex<Option<client::Handle<ClientHandler>>>,
+}
+
+/// Why a connection was not made without the user.
+pub enum QuietFail {
+    /// The server does not answer: worth trying again later.
+    Unreachable(String),
+    /// Anything else needs the user. Never tried again by itself: a refused password repeated
+    /// would lock the account. True: its login does not work, another one has to be chosen.
+    Other(String, bool),
+}
+
+/// Connect to a saved host or connection as a click would, with its remembered entry, but asking
+/// nothing: the connection ends where a question would be. (Boxed: a tunnel's task starts these,
+/// and a connection for a tunnel starts that task.)
+pub fn run_quiet(app: Arc<AppState>, target: Target, epoch: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<client::Handle<ClientHandler>, QuietFail>> + Send>> {
+    Box::pin(async move {
+        // A host's remembered entry (a manual connection has its own way of logging in).
+        let credential = match &target {
+            Target::Host { host_id } => app
+                .read(|s| s.host(host_id).map(|h| h.preferred_reference.clone()))
+                .await
+                .and_then(|r| r)
+                .map_err(|e| QuietFail::Other(e.to_string(), false))?
+                .map(|r| CredentialChoice::ProviderRef { provider_id: r.provider_id, credential_ref: r.credential_ref }),
+            Target::Profile { .. } => None,
+        };
+        let req = ConnectRequest {
+            target,
+            credential,
+            username: None,
+            sudo: None,
+            sudo_method: SudoMethod::default(),
+            cols: 80,
+            rows: 24,
+            purpose: Purpose::Tunnel,
+            replace_key: None,
+            continues: None,
+            tunnel: None,
+        };
+        let ctx = Arc::new(Ctx { app, events: Channel::new(|_| Ok(())), epoch, quiet: Some(Quiet::default()) });
+        let result = run_inner(&ctx, &req).await;
+        let q = ctx.quiet.as_ref().expect("set above");
+        let handle = q.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match (result, handle) {
+            (Ok(()), Some(h)) => Ok(h),
+            (Ok(()), None) => Err(QuietFail::Other("The connection was not made.".into(), false)),
+            (Err((m, status)), _) => {
+                let asked = q.asked.lock().unwrap_or_else(|e| e.into_inner()).take();
+                Err(match asked {
+                    Some(a) => QuietFail::Other(a, false),
+                    None if q.unreachable.load(std::sync::atomic::Ordering::SeqCst) => QuietFail::Unreachable(m),
+                    None => QuietFail::Other(m, matches!(status.as_deref(), Some("rejected" | "gone" | "not_matching"))),
+                })
+            }
+        }
+    })
+}
+
+/// What a question is about, for a tunnel waiting for the user.
+fn question(e: &ConnectEvent) -> String {
+    match e {
+        ConnectEvent::HostKeyUnknown { .. } => "First connection: the server's key has to be confirmed.".into(),
+        ConnectEvent::InputRequired { label, .. } => label.clone(),
+        ConnectEvent::KeyboardInteractive { .. } => "The server asks a question to log in.".into(),
+        ConnectEvent::ChooseAgentIdentity { .. } | ConnectEvent::ChooseLoginKey { .. } => "Choose the SSH key to log in with.".into(),
+        _ => "It needs an answer from you.".into(),
+    }
 }
 
 impl Ctx {
     pub fn emit(&self, e: ConnectEvent) {
+        if let (Some(q), ConnectEvent::Unreachable) = (&self.quiet, &e) {
+            q.unreachable.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         let _ = self.events.send(e);
     }
 
@@ -215,6 +303,10 @@ impl Ctx {
 
     async fn ask(&self, make: impl FnOnce(String) -> ConnectEvent) -> AppResult<ConnectResponse> {
         self.alive()?;
+        if let Some(q) = &self.quiet {
+            q.asked.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(question(&make(String::new())));
+            return Err(AppError::Cancelled);
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.app.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), tx);
@@ -778,8 +870,10 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         (None, Some(p)) => format!("p:{p}"),
         _ => String::new(),
     };
-    // One write of the vault: the entry worked for this host, and the host is recent.
+    // One write of the vault: the entry worked for this host, and the host is recent (a tunnel's
+    // connection, made by itself, does not count).
     {
+        let tunnel = req.purpose == Purpose::Tunnel;
         let (subject, host_id) = (subject.clone(), plan.host_id.clone());
         let entry = match &plan.credential {
             CredentialChoice::ProviderRef { provider_id, credential_ref } => Some((provider_id.clone(), credential_ref.clone())),
@@ -792,7 +886,9 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
                         confirm_association(h, pid, cref);
                     }
                 }
-                s.mark_recent(&subject);
+                if !tunnel {
+                    s.mark_recent(&subject);
+                }
                 Ok(())
             })
             .await;
@@ -812,7 +908,19 @@ async fn run_inner(ctx: &Arc<Ctx>, req: &ConnectRequest) -> Result<(), Fail> {
         }
     }
 
-    // ---- 4a. SFTP only: no terminal, no sudo.
+    // ---- 4a. A tunnel's own connection: no channel yet (D52).
+    if req.purpose == Purpose::Tunnel {
+        if let Some(q) = &ctx.quiet {
+            *q.handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+            return Ok(());
+        }
+        let id = req.tunnel.clone().ok_or_else(|| ("No tunnel was given.".to_string(), None))?;
+        app.tunnels.adopt(&app, &id, &req.target, handle).await.map_err(|m| (m, None))?;
+        ctx.emit(ConnectEvent::TunnelReady { tunnel_id: id });
+        return Ok(());
+    }
+
+    // ---- 4b. SFTP only: no terminal, no sudo.
     if req.purpose == Purpose::Sftp {
         ctx.emit(ConnectEvent::Stage { stage: "opening_sftp".into() });
         let channel = handle.channel_open_session().await.map_err(|e| (format!("Could not open a channel: {}", super::channel_error(&e)), None))?;
@@ -1345,7 +1453,8 @@ async fn passphrase_from_vaults(
         }
     }
     for pid in &plan.allowed {
-        if ctx.alive().is_err() || tried.len() >= MAX_TRIES {
+        // By itself, no manager is searched: some ask on screen for every search.
+        if ctx.quiet.is_some() || ctx.alive().is_err() || tried.len() >= MAX_TRIES {
             break;
         }
         let Ok(p) = ctx.app.provider(pid).await else { continue };

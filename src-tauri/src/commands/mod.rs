@@ -92,6 +92,7 @@ mod dialogs;
 mod send_password;
 mod assistants;
 mod files;
+mod tunnels;
 
 pub use unlock::*;
 pub use view::*;
@@ -108,6 +109,7 @@ pub use dialogs::*;
 pub use send_password::*;
 pub use assistants::*;
 pub use files::*;
+pub use tunnels::*;
 
 #[cfg(test)]
 mod tests {

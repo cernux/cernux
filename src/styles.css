@@ -461,3 +461,12 @@ pre.licences {
   overflow: auto;
   overflow-wrap: anywhere;
 }
+
+/* Tunnels window (D52) */
+.tunnels { display: flex; flex-direction: column; gap: 8px; }
+.tunnels p { margin: 8px 0; }
+.tunnels-head { display: flex; gap: 10px; align-items: center; }
+.tunnel { display: flex; gap: 10px; align-items: center; border: 1px solid var(--border); border-radius: var(--r-lg); padding: 8px 10px; }
+.tunnel .grow { min-width: 0; overflow-wrap: anywhere; }
+.dot.failed { background: var(--bad); border-color: var(--bad); }
+.tunnel-form { display: flex; flex-direction: column; gap: 10px; }

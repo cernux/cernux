@@ -140,3 +140,10 @@ export const IconForward = (p: SVGProps<SVGSVGElement>) => (
     <path d="M5 12h14M12 5l7 7-7 7" />
   </svg>
 );
+
+/** A tunnel: an arch with a way through it. */
+export const IconTunnel = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M3 20v-7a9 9 0 0 1 18 0v7M8 20v-6a4 4 0 0 1 8 0v6M2 20h20" />
+  </svg>
+);

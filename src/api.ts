@@ -36,6 +36,8 @@ import type {
   SudoConfig,
   Target,
   TermEvent,
+  TunnelInput,
+  TunnelView,
   UpdateInfo,
   VaultStatus,
   AppErrorT,
@@ -75,7 +77,7 @@ export const api = {
   /** Download, verify, install and restart (returns only on failure). */
   updateInstall: () => invoke<void>("update_install"),
   /** What "Update and restart" closes (for its confirmation). */
-  updateOpenWork: () => invoke<{ sessions: number; transfers: number; windows: number; dialogs: number }>("update_open_work"),
+  updateOpenWork: () => invoke<{ sessions: number; transfers: number; tunnels: number; windows: number; dialogs: number }>("update_open_work"),
   /** Why the last installation could not start (Windows; once, after the restart). */
   updateTakeFailure: () => invoke<string | null>("update_take_failure"),
   uiSetCollapsed: (ids: string[]) => invoke<void>("ui_set_collapsed", { ids }),
@@ -272,7 +274,7 @@ export const api = {
   /** Detached windows can be re-attached by dragging their title bar (Windows, Linux/X11). */
   windowDragSupport: () => invoke<boolean>("window_drag_support"),
   /** Open (or focus) a dialog window: settings, import (with dropped files), host / profile editor. */
-  dialogOpen: (kind: "settings" | "import" | "host" | "profile", id: string | null = null, paths: string[] | null = null) =>
+  dialogOpen: (kind: "settings" | "import" | "tunnels" | "host" | "profile", id: string | null = null, paths: string[] | null = null) =>
     invoke<void>("dialog_open", { kind, id, paths }),
   dialogInit: () => invoke<DialogInit>("dialog_init"),
   windowCloseSelf: () => invoke<void>("window_close_self"),
@@ -303,6 +305,20 @@ export const api = {
   /** Setup instructions (they contain the assistant's key). */
   aiClientSetup: (id: string) => invoke<AiSetupView>("ai_client_setup", { id }),
   aiBundleSave: (id: string, path: string) => invoke<void>("ai_bundle_save", { id, path }),
+
+  /** Tunnels (D52): the Tunnels window. "tunnels-changed" says when to ask again. */
+  tunnelsList: () => invoke<TunnelView[]>("tunnels_list"),
+  tunnelSave: (input: TunnelInput) => invoke<string>("tunnel_save", { input }),
+  tunnelRemove: (id: string) => invoke<void>("tunnel_remove", { id }),
+  tunnelStart: (id: string) => invoke<void>("tunnel_start", { id }),
+  tunnelStop: (id: string) => invoke<void>("tunnel_stop", { id }),
+  /** The main window asks what a tunnel that "needs you" waits for. */
+  tunnelAnswer: (id: string) => invoke<void>("tunnel_answer", { id }),
+  /** `wanted` if it is free on this computer, else the next free port. */
+  tunnelFreePort: (wanted: number) => invoke<number | null>("tunnel_free_port", { wanted }),
+  /** Start Cernux when the user signs in to this computer (kept by the system, not the vault). */
+  autostartGet: () => invoke<boolean>("autostart_get"),
+  autostartSet: (on: boolean) => invoke<void>("autostart_set", { on }),
 
   sftpFromSession: (sessionId: string) => invoke<void>("sftp_from_session", { sessionId }),
   sftpOpenWindow: (sftpId: string) => invoke<void>("sftp_open_window", { sftpId }),

@@ -48,7 +48,6 @@ address changes becomes a new host, and the old one is only flagged.
   elevated window outside Cernux, never a helper running as administrator that Cernux drives.
 * **Jump host (ProxyJump)**: reach internal servers through a bastion; each hop's server key is
   checked and its credential chosen as for any other host.
-* **Local port forwarding (`-L`)** (high, next): on 127.0.0.1 only, shown on the tab with a Stop button.
 * **Snippets**: saved commands, kept in the vault, pasted into the current tab with the usual
   safe-paste checks.
 * **Host names from inventories and `~/.ssh/config`**: shown next to the address (display only).

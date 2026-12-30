@@ -14,7 +14,7 @@ pub struct DialogInit {
 pub(super) fn dialog_label(kind: &str, id: Option<&str>) -> AppResult<String> {
     let id_ok = |i: &str| !i.is_empty() && i.len() <= 64 && i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     match (kind, id) {
-        ("settings" | "import", None) => Ok(format!("{DLG}{kind}")),
+        ("settings" | "import" | "tunnels", None) => Ok(format!("{DLG}{kind}")),
         ("host" | "profile", Some(i)) if id_ok(i) => Ok(format!("{DLG}{kind}-{i}")),
         _ => Err(AppError::invalid("Invalid dialog.")),
     }
@@ -33,12 +33,25 @@ pub async fn dialog_open(
     paths: Option<Vec<String>>,
 ) -> AppResult<()> {
     main_only(&w)?;
+    open_dialog(&app, st.inner(), kind, id, paths).await
+}
+
+/// The Tunnels window from the tray icon's menu; locked, the main window asks for the password.
+pub async fn open_tunnels(app: &AppHandle) {
+    let st = app.state::<Arc<AppState>>().inner().clone();
+    if open_dialog(app, &st, "tunnels".into(), None, None).await.is_err() {
+        crate::show_main(app);
+    }
+}
+
+async fn open_dialog(app: &AppHandle, st: &Arc<AppState>, kind: String, id: Option<String>, paths: Option<Vec<String>>) -> AppResult<()> {
     st.require_unlocked()?;
     let label = dialog_label(&kind, id.as_deref())?;
     let paths: Vec<String> = paths.unwrap_or_default().into_iter().filter(|p| !p.is_empty() && p.len() <= 4096).take(1000).collect();
     let title = match (kind.as_str(), id.as_deref()) {
         ("settings", _) => "Settings".to_string(),
         ("import", _) => "Import hosts".to_string(),
+        ("tunnels", _) => "Tunnels".to_string(),
         ("profile", Some("new")) => "New manual connection".to_string(),
         ("host", Some(i)) => st
             .read(|s| s.hosts.iter().find(|h| h.id == i).map(|h| format!("Edit {}", h.address)))
@@ -65,6 +78,7 @@ pub async fn dialog_open(
     let (width, height) = match kind.as_str() {
         "settings" => (880.0, 680.0),
         "import" => (820.0, 640.0),
+        "tunnels" => (820.0, 480.0),
         "profile" => (780.0, 700.0),
         _ => (600.0, 560.0),
     };
@@ -72,17 +86,18 @@ pub async fn dialog_open(
     let keys = vec![format!("dlg:{kind}")];
     let geo = st.winstate.get(&keys);
     let make = || {
-        let b = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        let b = tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()))
             .title(format!("{title} - Cernux"))
             .inner_size(width, height)
             .min_inner_size(420.0, 320.0);
         match &geo {
-            Some(g) => crate::winstate::apply_to_builder(&app, b, g, 0.0),
+            Some(g) => crate::winstate::apply_to_builder(app, b, g, 0.0),
             None => b.center(),
         }
     };
-    // Belongs to the visible main window (stays above it, placed over it).
-    let b = match app.get_webview_window(MAIN).filter(|m| m.is_visible().unwrap_or(false)) {
+    // Belongs to the visible main window (stays above it, placed over it). The Tunnels window is
+    // on its own: it stays when the main one is minimised or closed to the tray.
+    let b = match app.get_webview_window(MAIN).filter(|m| kind != "tunnels" && m.is_visible().unwrap_or(false)) {
         Some(main) => make().parent(&main).unwrap_or_else(|_| make()),
         None => make(),
     };
@@ -96,7 +111,7 @@ pub async fn dialog_open(
             Err(AppError::Locked)
         }
         Ok(win) => {
-            crate::brand::decorate(&app, &win);
+            crate::brand::decorate(app, &win);
             st.winstate.register(&label, keys);
             Ok(())
         }

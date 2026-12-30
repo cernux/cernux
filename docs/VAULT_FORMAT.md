@@ -62,7 +62,8 @@ and the references of the entries seen in that database),
 live source API tokens (`source_secrets`, DECISIONS D38), registered AI assistants (`ai_clients`:
 name, kind, on/off) and their keys (`ai_secrets`, DECISIONS D43), each host's and manual
 connection's settings per assistant (`ai`: access, access to the user's tab, terminal opened as root), manual
-profiles (key file *path*, never key content), trusted host keys, settings, interface state
+profiles (key file *path*, never key content), trusted host keys, tunnels (`tunnels`: name, server,
+destination, local port, start with Cernux; DECISIONS D52), settings, interface state
 (recently connected items, collapsed sidebar groups, "separate windows" mode, last and recent SFTP folders
 per host). New fields are optional (`serde(default)`), so the schema version is unchanged.
 

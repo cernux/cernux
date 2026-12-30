@@ -242,15 +242,16 @@ export function General(props: { state: StateView; version: string; reload: () =
           <input {...num("max_import_mib")} />
         </Field>
       </div>
+      <StartWithSystem toast={props.toast} />
       <label className="check">
         <input type="checkbox" {...box("disconnect_on_lock")} />
-        Disconnect all sessions when Cernux locks
+        Disconnect all sessions and tunnels when Cernux locks
       </label>
       <label className="check">
         <input type="checkbox" {...box("reconnect_dropped")} />
         Connect again by itself when a connection is lost
       </label>
-      <small className="hint">Tries every 30 s until the server answers (after a reboot, for example), in the same tab.</small>
+      <small className="hint">Tries every 30 s until the server answers (after a reboot, for example), in the same tab. Tunnels too.</small>
       <label className="check">
         <input type="checkbox" {...box("check_updates")} />
         Check for updates once a day
@@ -285,6 +286,35 @@ function CheckNow(props: { version: string }) {
       </button>
       {result && <span className={result.ok ? "small" : "small error"}>{result.text}</span>}
     </div>
+  );
+}
+
+/** Kept by the system for this computer, not in the vault. */
+function StartWithSystem(props: { toast: ToastFn }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    api
+      .autostartGet()
+      .then(setOn)
+      .catch(() => {});
+  }, []);
+  return (
+    <>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={!!on}
+          disabled={on === null}
+          onChange={(e) => {
+            const want = e.target.checked;
+            setOn(want);
+            api.autostartSet(want).catch((err) => (props.toast("error", errorMessage(err)), setOn(!want)));
+          }}
+        />
+        Start Cernux when I sign in to this computer
+      </label>
+      <small className="hint">It opens asking for your master password; tunnels set to start with Cernux follow.</small>
+    </>
   );
 }
 

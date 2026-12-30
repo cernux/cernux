@@ -54,7 +54,7 @@ HashiCorp Vault, Azure Key Vault, AWS Secrets Manager — not started.
 
 ## Phase 4 — Optional evolution —
 SSH certificates/OTP via Vault. RDP/VNC/mass execution remain out of scope. (Added on the way at
-the owner's request: a simple SFTP window, D22, and an encrypted backup, D23.)
+the owner's request: a simple SFTP window, D22, an encrypted backup, D23, and tunnels, D52.)
 
 Features that could come next are listed in [`IDEAS.md`](IDEAS.md).
 

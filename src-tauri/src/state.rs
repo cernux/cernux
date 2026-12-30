@@ -76,6 +76,8 @@ pub struct AppState {
     pub legacy_imported: AtomicBool,
     /// AI assistants' access to the sessions (D43).
     pub ai: crate::ai::AiHub,
+    /// SSH tunnels (D52).
+    pub tunnels: crate::tunnels::TunnelManager,
 }
 
 /// A typed password the user may choose to save (D34).
@@ -137,6 +139,7 @@ impl AppState {
             app: OnceLock::new(),
             legacy_imported: AtomicBool::new(false),
             ai: crate::ai::AiHub::default(),
+            tunnels: Default::default(),
         }
     }
 
@@ -493,7 +496,7 @@ impl AppState {
         // auto-lock of 4 billion minutes).
         new.settings.validate()?;
         new.check_ids()?;
-        let ids: Vec<String> = {
+        let (ids, tunnels): (Vec<String>, Vec<crate::model::Tunnel>) = {
             let mut g = self.vault.lock().await;
             let u = g.as_mut().ok_or(AppError::Locked)?;
             if !includes_secrets {
@@ -510,8 +513,9 @@ impl AppState {
             // keys end (they authenticated once, at their start).
             self.ai.disconnect_all();
             self.ai.apply_settings(u.state.ai_wanted());
-            u.state.providers.iter().map(|p| p.id.clone()).collect()
+            (u.state.providers.iter().map(|p| p.id.clone()).collect(), u.state.tunnels.clone())
         };
+        self.tunnels.keep_only(&tunnels).await;
         // Rebuild every password-manager connector (old ones are locked first).
         let old: Vec<String> = self.providers.read().await.keys().cloned().collect();
         for id in old.iter().chain(ids.iter()) {
@@ -603,6 +607,7 @@ impl AppState {
         providers::bitwarden::cleanup_runtime(&self.runtime_dir());
         // Never hang the lock on a stalled SSH connection.
         let _ = tokio::time::timeout(Duration::from_secs(10), self.sessions.on_lock(disconnect)).await;
+        self.tunnels.on_lock(disconnect && was_unlocked).await;
     }
 
     /// The system is ending the user's session (Windows: shut down, restart, sign out) and the
@@ -624,6 +629,7 @@ impl AppState {
             // the connections end with the process anyway.
             self.sftp.close_all().await;
             self.sessions.close_all().await;
+            self.tunnels.close_all().await;
         })
         .await;
         // Again: a CLI call that was still running may have written its data meanwhile.
@@ -635,6 +641,7 @@ impl AppState {
         self.lock("reset").await;
         self.winstate.clear();
         self.sessions.close_all().await;
+        self.tunnels.reset().await;
         vault::destroy(&self.data_dir)?;
         let _ = std::fs::remove_dir_all(self.runtime_dir());
         Ok(())

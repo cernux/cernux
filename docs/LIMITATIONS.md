@@ -19,7 +19,7 @@ before relying on Cernux. If something here bothers you, please open an issue.
 | **SSH on Windows and macOS** | The automated SSH tests (against a real OpenSSH server) run on Linux; the CI runs the unit tests on Windows at every change and on macOS every week and before each release. Windows is used every day against real servers. |
 
 What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (daily use), Zabbix
-7.0 and 6.0 servers, OpenSSH servers, and the whole app through 35 automated GUI steps on Linux.
+7.0 and 6.0 servers, OpenSSH servers, and the whole app through 37 automated GUI steps on Linux.
 
 ## Finding the right password
 
@@ -71,7 +71,7 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
 
 ## SSH and the terminal
 
-* Not supported: agent forwarding, port forwarding, X11 forwarding, SSH certificates (host
+* Not supported: agent forwarding, remote and dynamic port forwarding (`-R`, `-D`), X11 forwarding, SSH certificates (host
   certificates are trusted by their key, not checked against a CA), hardware/FIDO keys (`sk-*`),
   and PKCS#8 keys encrypted with old schemes (PKCS#12 PBE, PBES1). Convert such keys with
   `ssh-keygen -p -f <key>`.
@@ -89,6 +89,12 @@ What *was* tested for real: KeePassXC 2.7 on Linux, Vaultwarden on Windows (dail
   (Ctrl+Shift+P types it from a password manager).
 * Ctrl+Shift+P only recognises prompts that end with `:`; anything else is refused (nothing is
   typed).
+* Tunnels (D52) are local ones only (`ssh -L`), over TCP. A local port is open to every program and
+  user of this computer while its tunnel runs, also while Cernux is locked (unless it disconnects on
+  lock). A tunnel that starts by itself uses the remembered entry, the saved password or the key; if
+  KeePassXC is set to ask for each access, it still asks in its own window.
+* "Start Cernux when I sign in" (D52) was tried on Linux only. If you move the program or the AppImage
+  afterwards, turn it off and on again.
 * An AI assistant's terminal (D43) needs a POSIX shell (bash, zsh, sh, dash, ksh) on the server,
   with nothing such as tmux or screen started at login; otherwise the assistant can only type keys
   and read the screen. Assistants read plain text, not a terminal emulator's screen: full-screen

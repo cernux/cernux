@@ -81,6 +81,67 @@ pub struct State {
     /// instructions; left out of backups without credentials.
     #[serde(default)]
     pub ai_secrets: BTreeMap<String, Sensitive>,
+    /// SSH tunnels (local port forwarding, D52).
+    #[serde(default)]
+    pub tunnels: Vec<Tunnel>,
+}
+
+pub const MAX_TUNNELS: usize = 200;
+
+/// A local port of this computer (127.0.0.1 only) that leads, through a server, to an address
+/// that server can reach (`ssh -L`, D52).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Tunnel {
+    pub id: String,
+    /// Empty: shown by its destination.
+    #[serde(default)]
+    pub name: String,
+    /// The server it goes through: a host id, or "p:" + manual connection id.
+    pub target: String,
+    /// As the server sees it (`localhost` is the server itself).
+    pub dest_host: String,
+    pub dest_port: u16,
+    pub local_port: u16,
+    /// Started when Cernux starts, once the vault is unlocked.
+    #[serde(default)]
+    pub autostart: bool,
+}
+
+impl Tunnel {
+    pub fn label(&self) -> String {
+        if self.name.is_empty() {
+            format!("{}:{}", self.dest_host, self.dest_port)
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// The same server and ports (a running one can go on).
+    pub fn same_route(&self, o: &Tunnel) -> bool {
+        self.target == o.target && self.dest_host == o.dest_host && self.dest_port == o.dest_port && self.local_port == o.local_port
+    }
+
+    pub fn validate(&self) -> AppResult<()> {
+        if self.dest_port == 0 || self.local_port == 0 {
+            return Err(AppError::invalid("The port must be a number from 1 to 65535."));
+        }
+        if clean_dest_host(&self.dest_host)? != self.dest_host {
+            return Err(AppError::invalid("Invalid destination address."));
+        }
+        Ok(())
+    }
+}
+
+/// The destination of a tunnel: a name or IP address the server resolves (names such as `db_1`
+/// included). An IPv6 address may come in brackets.
+pub fn clean_dest_host(h: &str) -> AppResult<String> {
+    let t = h.trim();
+    let t = t.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(t);
+    let named = t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if t.is_empty() || t.len() > 253 || t.starts_with('-') || !(named || t.parse::<std::net::Ipv6Addr>().is_ok()) {
+        return Err(AppError::invalid("Invalid destination address: a name or an IP address, without the port."));
+    }
+    Ok(t.to_string())
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -154,6 +215,7 @@ impl State {
             source_secrets: BTreeMap::new(),
             ai_clients: vec![],
             ai_secrets: BTreeMap::new(),
+            tunnels: vec![],
         }
     }
 
@@ -185,8 +247,11 @@ impl State {
             && unique(self.providers.iter().map(|x| &x.id))
             && unique(self.profiles.iter().map(|x| &x.id))
             && unique(self.ai_clients.iter().map(|x| &x.id))
+            && unique(self.tunnels.iter().map(|x| &x.id))
             // "p:" + id is how a manual connection is named where hosts are too.
             && !self.hosts.iter().any(|h| h.id.starts_with("p:"));
+        // A backup must not bring a tunnel the editor would refuse.
+        self.tunnels.iter().try_for_each(Tunnel::validate)?;
         if ok {
             Ok(())
         } else {
@@ -205,6 +270,16 @@ impl State {
     }
     pub fn profile(&self, id: &str) -> AppResult<&Profile> {
         self.profiles.iter().find(|p| p.id == id).ok_or_else(|| AppError::NotFound("profile".into()))
+    }
+    pub fn tunnel(&self, id: &str) -> AppResult<&Tunnel> {
+        self.tunnels.iter().find(|t| t.id == id).ok_or_else(crate::tunnels::not_found)
+    }
+    /// The name shown for a host (id) or manual connection ("p:" + id); None: it does not exist.
+    pub fn subject_name(&self, subject: &str) -> Option<String> {
+        match subject.strip_prefix("p:") {
+            Some(id) => self.profile(id).ok().map(|p| p.name.clone()),
+            None => self.host(subject).ok().map(|h| h.label.clone().or(h.hostname.clone()).unwrap_or_else(|| h.address.clone())),
+        }
     }
     /// The "Become root" settings of a session's subject: a host id, or "p:" + manual
     /// connection id.

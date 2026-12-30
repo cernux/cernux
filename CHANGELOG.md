@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Added**
+* **SSH tunnels** (local port forwarding, `ssh -L`): a window of their own lists them, to start, stop
+  and edit. Each has its own connection (no terminal needed), listens on 127.0.0.1 only, connects
+  again by itself when the connection is lost, and can start with Cernux once you unlock it. One that
+  needs an answer from you waits in the list instead of opening dialogs.
+* Settings › General: start Cernux when you sign in to this computer (off by default).
+
 ## 0.3.18 — 2026-12-29
 
 **Changed**

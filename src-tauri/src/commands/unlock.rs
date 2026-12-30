@@ -27,13 +27,17 @@ pub async fn vault_status(st: S<'_>) -> AppResult<VaultStatus> {
 #[tauri::command]
 pub async fn vault_create(w: WebviewWindow, st: S<'_>, password: String) -> AppResult<()> {
     main_only(&w)?;
-    st.create(password).await
+    st.create(password).await?;
+    crate::tunnels::after_unlock(st.inner()).await;
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn vault_unlock(w: WebviewWindow, st: S<'_>, password: String) -> AppResult<()> {
     main_only(&w)?;
-    st.unlock(password).await
+    st.unlock(password).await?;
+    crate::tunnels::after_unlock(st.inner()).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -148,6 +152,15 @@ pub(super) fn backup_review(cur: &crate::model::State, new: &crate::model::State
         if !known || n > 0 {
             out.push(format!("AI assistant \u{201c}{}\u{201d}{}: allowed more than now on {n} hosts and connections", c(&a.name), if a.enabled { "" } else { " (off)" }));
         }
+    }
+    for t in new.tunnels.iter().filter(|t| t.autostart && !cur.tunnels.contains(t)) {
+        out.push(format!(
+            "Tunnel started with Cernux: 127.0.0.1:{} to {}:{} through {}",
+            t.local_port,
+            c(&t.dest_host),
+            t.dest_port,
+            new.subject_name(&t.target).map(|n| c(&n)).unwrap_or_else(|| "a server that no longer exists".into())
+        ));
     }
     let (o, n) = (&cur.settings, &new.settings);
     if n.auto_lock_minutes > o.auto_lock_minutes {

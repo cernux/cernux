@@ -69,7 +69,7 @@ async fn harness(addr: &str, port: u16, user: &str) -> H {
 /// Drive a connection, answering prompts like a user would. Returns all events.
 async fn drive(h: &H, req: ConnectRequest, answers: Vec<(&'static str, Option<String>)>, accept_key: bool) -> Vec<Value> {
     let (ch, mut rx) = json_channel();
-    let ctx = Arc::new(Ctx { app: h.app.clone(), events: ch, epoch: h.app.epoch() });
+    let ctx = Arc::new(Ctx { app: h.app.clone(), events: ch, epoch: h.app.epoch(), quiet: None });
     tokio::spawn(connect::run(ctx, req));
     let mut out = Vec::new();
     let mut answers = answers.into_iter();
@@ -131,6 +131,7 @@ fn req_m(cred: CredentialChoice, sudo: Option<SudoSource>, sudo_method: SudoMeth
         purpose: Default::default(),
         replace_key: None,
         continues: None,
+        tunnel: None,
     }
 }
 
@@ -1233,6 +1234,7 @@ async fn ssh_it_key_then_password_and_saved_password() {
         purpose: Default::default(),
         replace_key: None,
         continues: None,
+        tunnel: None,
     };
     let evs = drive(&h, preq("p-dave"), vec![("key_passphrase", Some("key-pass-123".into()))], false).await;
     assert!(has(&evs, "connected"), "saved password used after the key: {evs:?}");
@@ -1895,4 +1897,154 @@ async fn ssh_it_a_tab_on_another_server_is_noticed() {
         assert_eq!(check(&s).await, Foreground::LoginShell, "back from {want}");
     }
     h.app.sessions.close_all().await;
+}
+
+/// Wait (max 15 s) until the tunnel is as wanted.
+async fn wait_tunnel(h: &H, id: &str, what: &str, ok: impl Fn(&crate::tunnels::Status) -> bool) -> crate::tunnels::Status {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let s = h.app.tunnels.status(id);
+        if ok(&s) {
+            return s;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{what}: still {s:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// What the destination says first through a local port (None: closed without a word).
+async fn first_bytes(port: u16) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+    let mut b = [0u8; 4];
+    match tokio::time::timeout(Duration::from_secs(10), c.read_exact(&mut b)).await {
+        Ok(Ok(_)) => Some(b.to_vec()),
+        _ => None,
+    }
+}
+
+/// A tunnel (D52): asks nothing by itself, gets the connection the user made, carries data, says
+/// why a destination fails, frees its port, survives a lock and comes back by itself.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn ssh_it_tunnel() {
+    use crate::model::{Profile, ProfileAuth, ProfileSecret, Tunnel};
+    use crate::tunnels::{after_unlock, free_port, Phase};
+    let Some((addr, port, _)) = env() else { return };
+    let h = harness(&addr, port, "alice").await;
+    let local = free_port(42000, &[]).await.unwrap();
+    let profile = |id: &str, user: &str| Profile {
+        id: id.into(),
+        name: id.into(),
+        context_id: None,
+        address: addr.clone(),
+        port,
+        username: user.into(),
+        auth: ProfileAuth::SavedPassword,
+        sudo: SudoConfig::default(),
+        login_key: None,
+        list_id: None,
+        has_saved_password: false,
+        save_offer_declined: false,
+        ai: Default::default(),
+    };
+    let tunnel = |id: &str, target: &str, dest_port: u16| Tunnel {
+        id: id.into(),
+        name: String::new(),
+        target: target.into(),
+        dest_host: "localhost".into(),
+        dest_port,
+        local_port: local,
+        autostart: id == "t",
+    };
+    let (a, i) = (profile("a", "alice"), profile("i", "ivan"));
+    let list = vec![tunnel("t", "p:a", port), tunnel("closed", "p:a", 9), tunnel("no", "p:i", port), tunnel("gone", "p:x", port)];
+    h.app
+        .mutate(move |s| {
+            s.profiles.extend([a, i]);
+            for (p, w) in [("a", "alice-pass-123"), ("i", "ivan-pass-123")] {
+                s.profile_secrets.insert(p.into(), ProfileSecret { password: w.into() });
+            }
+            s.tunnels = list;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let t = &h.app.tunnels;
+
+    // The server's key is not known: nothing is accepted by itself, and the port is free again.
+    after_unlock(&h.app).await;
+    let s = wait_tunnel(&h, "t", "asks", |s| s.phase == Phase::NeedsYou).await;
+    assert!(s.message.unwrap().contains("key"), "says what it needs");
+    assert!(!s.choose);
+    assert!(h.app.read(|s| s.known_hosts.is_empty()).await.unwrap());
+    assert_eq!(first_bytes(local).await, None);
+
+    // The user confirms the key in the normal dialogs: the tunnel gets that connection.
+    let r = ConnectRequest {
+        target: Target::Profile { profile_id: "a".into() },
+        credential: None,
+        purpose: connect::Purpose::Tunnel,
+        tunnel: Some("t".into()),
+        ..req(CredentialChoice::AskPassword, None)
+    };
+    let evs = drive(&h, r, vec![], true).await;
+    assert!(has(&evs, "tunnel_ready"), "{evs:?}");
+    assert_eq!(t.status("t").phase, Phase::Active);
+    assert_eq!(first_bytes(local).await.as_deref(), Some(&b"SSH-"[..]), "the server's own sshd, through it");
+    assert!(h.app.sessions.list().is_empty(), "no terminal");
+    assert!(h.app.read(|s| s.recent.is_empty()).await.unwrap());
+    wait_tunnel(&h, "t", "counted down", |s| s.connections == 0).await;
+
+    // Another tunnel cannot have its port meanwhile, and says whose it is.
+    t.start(&h.app, "closed", false).await.unwrap();
+    let s = wait_tunnel(&h, "closed", "port taken", |s| s.phase == Phase::Failed).await;
+    assert!(s.message.unwrap().contains("is using port"));
+
+    // Locked: it goes on. The connection lost while locked: back after the unlock.
+    h.app.lock("manual").await;
+    assert_eq!(first_bytes(local).await.as_deref(), Some(&b"SSH-"[..]), "works while locked");
+    t.drop_connection("t").await;
+    wait_tunnel(&h, "t", "waits for the unlock", |s| s.phase == Phase::Reconnecting && s.message.as_deref().is_some_and(|m| m.contains("unlocked"))).await;
+    assert_eq!(first_bytes(local).await, None, "refused, and the port still its own");
+    h.app.unlock("integration test master pw".into()).await.unwrap();
+    after_unlock(&h.app).await;
+    wait_tunnel(&h, "t", "connected again", |s| s.phase == Phase::Active).await;
+    assert!(first_bytes(local).await.is_some());
+
+    // "Disconnect on lock": it ends, and starts again after the unlock.
+    h.app.mutate(|s| Ok(s.settings.disconnect_on_lock = true)).await.unwrap();
+    h.app.lock("manual").await;
+    assert_eq!(t.live_count(), 0);
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", local)).await.is_err(), "port free");
+    h.app.unlock("integration test master pw".into()).await.unwrap();
+    after_unlock(&h.app).await;
+    wait_tunnel(&h, "t", "started again", |s| s.phase == Phase::Active).await;
+
+    // Stopped: the port is free at once, and it stays stopped after another unlock.
+    t.stop("t").await;
+    assert_eq!(t.status("t").phase, Phase::Stopped);
+    h.app.lock("manual").await;
+    h.app.unlock("integration test master pw".into()).await.unwrap();
+    after_unlock(&h.app).await;
+    assert_eq!(t.live_count(), 0);
+
+    // Nothing listens at the destination; the server allows no tunnels.
+    for (id, why) in [("closed", "could not connect"), ("no", "does not allow")] {
+        t.start(&h.app, id, false).await.unwrap();
+        wait_tunnel(&h, id, "active", |s| s.phase == Phase::Active).await;
+        assert_eq!(first_bytes(local).await, None);
+        let s = wait_tunnel(&h, id, "problem", |s| s.problem.is_some()).await;
+        assert!(s.problem.as_deref().unwrap().contains(why), "{s:?}");
+        t.stop(id).await;
+    }
+    t.start(&h.app, "gone", false).await.unwrap();
+    wait_tunnel(&h, "gone", "no server", |s| s.phase == Phase::NeedsYou).await;
+
+    // A refused password is not sent again by itself: the user chooses another login.
+    h.app.mutate(|s| Ok(s.profile_secrets.get_mut("a").unwrap().password = "wrong".into())).await.unwrap();
+    t.start(&h.app, "t", false).await.unwrap();
+    let s = wait_tunnel(&h, "t", "refused", |s| s.phase == Phase::NeedsYou).await;
+    assert!(s.choose, "{s:?}");
+    t.close_all().await;
 }

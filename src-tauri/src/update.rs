@@ -124,6 +124,8 @@ pub struct UpdateInfo {
 pub struct OpenWork {
     pub sessions: usize,
     pub transfers: usize,
+    /// Tunnels connected or trying to.
+    pub tunnels: usize,
     /// Detached terminal and SFTP windows.
     pub windows: usize,
     /// Dialog windows (Settings, Import, editors): unsaved changes there are lost.
@@ -302,7 +304,7 @@ pub async fn update_open_work(app: AppHandle, w: WebviewWindow, st: State<'_, Ar
     st.require_unlocked()?;
     let labels = app.webview_windows();
     let (windows, dialogs) = other_windows(labels.keys().map(String::as_str));
-    Ok(OpenWork { sessions: st.sessions.list().len(), transfers: st.sftp.transfer_count(), windows, dialogs })
+    Ok(OpenWork { sessions: st.sessions.list().len(), transfers: st.sftp.transfer_count(), tunnels: st.tunnels.live_count(), windows, dialogs })
 }
 
 /// The note left by an installation that could not start (shown once after the restart).
@@ -399,6 +401,7 @@ async fn shutdown(st: &AppState) {
     let _ = tokio::time::timeout(Duration::from_secs(20), async {
         st.lock("update").await;
         st.sessions.close_all().await;
+        st.tunnels.close_all().await;
     })
     .await;
 }

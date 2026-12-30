@@ -24,7 +24,9 @@ export interface FlowSpec {
   asRoot: boolean;
   size: { cols: number; rows: number };
   /** "sftp": open an SFTP window instead of a terminal tab. */
-  purpose?: "shell" | "sftp";
+  purpose?: "shell" | "sftp" | "tunnel";
+  /** Purpose "tunnel": the tunnel that gets the connection (D52). */
+  tunnel?: string;
   /** Asked by an AI assistant (D43): told to the backend when the flow ends. */
   aiRequest?: number;
   /** "Connect again" on a dropped tab: the new terminal takes its place, below its output (D50). */
@@ -88,8 +90,11 @@ export default function ConnectFlow(props: {
   const [otherWays, setOtherWays] = useState(false);
   const [username, setUsername] = useState(host?.username ?? profile?.username ?? "");
   const isSftp = spec.purpose === "sftp";
+  const isTunnel = spec.purpose === "tunnel";
+  // No terminal: nothing to become root in.
+  const noShell = isSftp || isTunnel;
   const [asRoot, setAsRoot] = useState(
-    !isSftp && (spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot)),
+    !noShell && (spec.asRoot || !!host?.sudo.enabled || (!!spec.profile?.sudo.enabled && spec.asRoot)),
   );
   // Kept as saved (no choice in the interface, D41).
   const [sudoSrc] = useState<SudoSource>(host?.sudo.source ?? spec.profile?.sudo.source ?? { type: "same_password" });
@@ -216,7 +221,8 @@ export default function ConnectFlow(props: {
       sudo_method: sudoMethod,
       cols: spec.size.cols,
       rows: spec.size.rows,
-      purpose: isSftp ? "sftp" : "shell",
+      purpose: spec.purpose ?? "shell",
+      tunnel: spec.tunnel ?? null,
       replace_key: replaceKey,
       continues: spec.replaces ?? null,
     };
@@ -239,6 +245,7 @@ export default function ConnectFlow(props: {
       // Cancelled by the user: a session that still opened is closed again (no tab for it).
       if (ev.type === "connected") api.sessionClose(ev.session_id).catch(() => {});
       else if (ev.type === "sftp_ready") api.sftpDiscard(ev.sftp_id).catch(() => {});
+      else if (ev.type === "tunnel_ready") api.tunnelStop(ev.tunnel_id).catch(() => {});
       return;
     }
     if (!mounted.current) return;
@@ -260,10 +267,11 @@ export default function ConnectFlow(props: {
         props.onSaveOffer?.({ token: ev.token, title: ev.title, providers: ev.providers });
         break;
       case "sftp_ready":
+      case "tunnel_ready":
       case "connected":
         setConnected(true);
         if (ev.type === "connected") props.onConnected(ev.session_id, ev.title);
-        else api.sftpOpenWindow(ev.sftp_id).catch((e) => props.toast("error", errorMessage(e)));
+        else if (ev.type === "sftp_ready") api.sftpOpenWindow(ev.sftp_id).catch((e) => props.toast("error", errorMessage(e)));
         props.reload(); // "Recent" and associations changed in the backend
         // Remember the explicit sudo choice made in this dialog for the host.
         if (ev.type === "connected" && host && rememberSudoRef.current && pickedRef.current && (asRootRef.current !== host.sudo.enabled || asRootRef.current)) {
@@ -490,7 +498,7 @@ export default function ConnectFlow(props: {
 
   if (phase === "waiting" && waiting) {
     return (
-      <Modal title={`${isSftp ? "SFTP to" : "Connect to"} ${subjectLabel}`} onClose={close}>
+      <Modal title={`${isSftp ? "SFTP to" : isTunnel ? "Tunnel through" : "Connect to"} ${subjectLabel}`} onClose={close}>
         <p>
           This {host ? "host" : "connection"} logs in with {chosenTitle.current ? <b>{chosenTitle.current}</b> : "an entry"} from {waiting.name}.
         </p>
@@ -530,7 +538,7 @@ export default function ConnectFlow(props: {
     const total = search.results.reduce((n, r) => n + r.candidates.length, 0);
     const notReady = search.results.filter((r) => !r.complete && !skipped.includes(r.provider_id));
     return (
-      <Modal title={`${isSftp ? "SFTP to" : "Connect to"} ${subjectLabel}`} onClose={close} wide>
+      <Modal title={`${isSftp ? "SFTP to" : isTunnel ? "Tunnel through" : "Connect to"} ${subjectLabel}`} onClose={close} wide>
         <p className="muted small">
           {search.scope_used === "associated"
             ? "Searched only where this host was found before."
@@ -583,7 +591,7 @@ export default function ConnectFlow(props: {
           {host ? " for this host" : " for this connection"}
         </label>
         )}
-        {!isSftp && (
+        {!noShell && (
         <div className="row">
           <label className="check">
             <input type="checkbox" checked={asRoot} onChange={(e) => setAsRoot(e.target.checked)} /> Become root
@@ -664,7 +672,7 @@ export default function ConnectFlow(props: {
 
   if (phase === "unreachable")
     return (
-      <Modal title={`${isSftp ? "SFTP to" : "Connect to"} ${subjectLabel}`} onClose={close}>
+      <Modal title={`${isSftp ? "SFTP to" : isTunnel ? "Tunnel through" : "Connect to"} ${subjectLabel}`} onClose={close}>
         <p className="error">{unreached}</p>
         <p className="muted">Trying to connect every {RETRY_MS / 1000} s.</p>
         <div className="actions">
@@ -700,7 +708,7 @@ export default function ConnectFlow(props: {
   return (
     <>
       {!connected && !prompt && (
-        <Modal title={`${isSftp ? "SFTP: connecting" : "Connecting"} to ${host?.label ?? host?.address ?? spec.profile?.name ?? ""}`} onClose={close}>
+        <Modal title={`${isSftp ? "SFTP: connecting" : isTunnel ? "Tunnel: connecting" : "Connecting"} to ${host?.label ?? host?.address ?? spec.profile?.name ?? ""}`} onClose={close}>
           <p className="muted">{STAGES[stage] ?? stage}</p>
           <button onClick={close}>Cancel</button>
         </Modal>

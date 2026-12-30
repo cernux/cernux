@@ -1925,6 +1925,118 @@ try {
     await waitFor(async () => (await termText()).includes("WHO=alice"), "logged in with the chosen entry");
     await click((await find('.tabs .tab.active button[title^="Disconnect and close"]'))[0]);
   });
+
+  await step("tunnels (D52): asks what it needs, carries data, starts with Cernux; Cernux starts with the computer", async () => {
+    const net = await import("node:net");
+    /** What the destination says first through a local port; null: refused or closed without a word. */
+    const greeting = (port) =>
+      new Promise((done) => {
+        const c = net.connect(port, "127.0.0.1");
+        c.setTimeout(8000, () => (c.destroy(), done(null)));
+        c.once("data", (d) => (c.destroy(), done(String(d).slice(0, 4))));
+        c.once("error", () => done(null));
+        c.once("close", () => done(null));
+      });
+    const openTunnels = async () => click((await find('.side-actions button[aria-label="Tunnels"]'))[0]);
+    const row = (name, phase) => waitFor(() => js(`return [...document.querySelectorAll(".tunnel")].some((t) => t.textContent.includes(arguments[0]) && t.dataset.phase === arguments[1])`, name, phase), `${name} ${phase}`);
+    const press = (name, button) => js(`[...[...document.querySelectorAll(".tunnel")].find((t) => t.textContent.includes(arguments[0])).querySelectorAll("button")].find((b) => b.textContent.trim() === arguments[1]).click()`, name, button);
+    const add = async (name, server, auto) => {
+      await clickText(`${DLG} button`, "Add tunnel");
+      await js(
+        `const o = [...arguments[0].options].find((o) => o.textContent.includes(arguments[1])); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(arguments[0], o.value); arguments[0].dispatchEvent(new Event("change", { bubbles: true }));`,
+        { [ELEM]: await inputByLabel("Through server") },
+        server,
+      );
+      await type(await inputByLabel("Destination port"), "2222");
+      const local = await inputByLabel("Local port");
+      // 2222 is the test server's own port on this computer: the next free one is offered.
+      const port = await waitFor(async () => {
+        const v = Number(await js("return arguments[0].value", { [ELEM]: local }));
+        return v > 2222 ? v : null;
+      }, "a free local port");
+      await type(await inputByLabel("Name (optional)"), name);
+      if (auto) await click(await inputByLabel("Start when Cernux starts"));
+      if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/tunnel-form.png`]);
+      await clickText(".tunnel-form button", "Save");
+      await row(name, "stopped");
+      return port;
+    };
+
+    await openTunnels();
+    const [saved, asks] = await inDialog("Tunnels", async () => {
+      const a = await add("by itself", "saved-srv", true);
+      const b = await add("asks first", "test-srv", false);
+      assert.notEqual(a, b, "each its own port");
+      assert.equal(await greeting(a), null, "not started yet");
+      await press("by itself", "Start");
+      await row("by itself", "active");
+      assert.equal(await greeting(a), "SSH-", "the destination answers through it");
+      await press("asks first", "Start");
+      return [a, b];
+    });
+    // Its password is not saved: the main window asks, and the tunnel gets the connection.
+    const tabs = (await find(".tabs .tab")).length;
+    await type(await waitFor(async () => (await find('.modal input[type="password"]'))[0], "password asked for the tunnel"), "alice-pass-123" + ENTER);
+    await inDialog("Tunnels", async () => {
+      await row("asks first", "active");
+      if (process.env.E2E_SHOTS) execFileSync("import", ["-window", "root", `${OUT}/tunnels.png`]);
+    });
+    assert.equal(await greeting(asks), "SSH-");
+    assert.equal((await find(".tabs .tab")).length, tabs, "no terminal opened");
+    await waitFor(async () => (await find(".modal")).length === 0, "nothing left open");
+    // Locked, both go on; the window closes.
+    await click((await find('.side-actions button[aria-label="Lock"]'))[0]);
+    const pw = await waitFor(async () => (await find('input[type="password"]'))[0], "lock screen");
+    assert.equal(await greeting(saved), "SSH-", "goes on while locked");
+    await type(pw, MASTER + ENTER);
+    await waitFor(() => find(".sidebar").then((x) => x[0]), "unlocked");
+    await windowGone("Tunnels");
+    await openTunnels();
+    await inDialog("Tunnels", async () => {
+      await press("asks first", "Stop");
+      await row("asks first", "stopped");
+      assert.equal(await greeting(asks), null, "stopped");
+      await escClose();
+    });
+    await windowGone("Tunnels");
+
+    // Start with the computer: the desktop's own list.
+    const entry = `${process.env.XDG_CONFIG_HOME ?? `${process.env.HOME}/.config`}/autostart/io.github.cernux.desktop.desktop`;
+    const box = () => inputByLabel("Start Cernux when I sign in");
+    await openSettings();
+    await inDialog("Settings", async () => {
+      await clickText(`${DLG} .settings-tabs button`, "General");
+      await click(await box());
+      await waitFor(() => existsSync(entry), "autostart entry");
+      assert.match(readFileSync(entry, "utf8"), new RegExp(`^Exec="${APP}"$`, "m"));
+      await click(await box());
+      await waitFor(() => !existsSync(entry), "autostart entry removed");
+      await escClose();
+    });
+    await windowGone("Settings");
+
+    // Started again: nothing before the unlock, then only the one that starts with Cernux.
+    await wd("DELETE", `/session/${sid}`);
+    sid = null;
+    await waitFor(async () => (await greeting(saved)) === null, "ended with Cernux");
+    sid = (await wd("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: APP } } } })).sessionId;
+    mainHandle = await wd("GET", s("/window"));
+    const pw2 = await waitFor(async () => (await find('input[type="password"]'))[0], "lock screen after restart");
+    assert.equal(await greeting(saved), null, "not before the unlock");
+    await type(pw2, MASTER + ENTER);
+    await waitFor(async () => (await greeting(saved)) === "SSH-", "started after the unlock");
+    assert.equal(await greeting(asks), null, "the other one waits for the user");
+    await openTunnels();
+    await inDialog("Tunnels", async () => {
+      await row("by itself", "active");
+      await js(`[...document.querySelectorAll(".tunnel")].find((t) => t.textContent.includes("by itself")).querySelector('button[aria-label^="More"]').click()`);
+      await clickText(".context-menu button", "Remove");
+      await clickText(".modal button", "Remove");
+      await waitFor(async () => (await find(".tunnel")).length === 1, "removed");
+      assert.equal(await greeting(saved), null, "removed: its port is closed");
+      await escClose();
+    });
+  });
 } finally {
   if (sid) await wd("DELETE", `/session/${sid}`).catch(() => {});
   const failed = results.filter((r) => r[0] !== "ok").length;

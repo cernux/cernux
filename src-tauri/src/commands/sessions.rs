@@ -8,7 +8,7 @@ pub async fn connect_start(w: WebviewWindow, st: S<'_>, request: ConnectRequest,
     main_only(&w)?;
     st.require_unlocked()?;
     let id = new_id();
-    let ctx = Arc::new(Ctx { app: st.inner().clone(), events: on_event, epoch: st.epoch() });
+    let ctx = Arc::new(Ctx { app: st.inner().clone(), events: on_event, epoch: st.epoch(), quiet: None });
     let app = st.inner().clone();
     let cid = id.clone();
     // Registered before the task can finish (its own removal waits for this lock), so a fast

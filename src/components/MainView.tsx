@@ -13,7 +13,7 @@ import SavePasswordDialog from "./SavePasswordDialog";
 import TerminalView from "./LazyTerminal";
 import { Modal, Toasts, useMenuKeys, useToasts } from "./ui";
 import { AiTabButtons, useAiStatus } from "./Ai";
-import { IconClose, IconDetach, IconFolder, IconGrid, IconImport, IconInfo, IconLock, IconPlus, IconSettings, IconWindows } from "./icons";
+import { IconClose, IconDetach, IconFolder, IconGrid, IconImport, IconInfo, IconLock, IconPlus, IconSettings, IconTunnel, IconWindows } from "./icons";
 import { CernuxMark } from "./Brand";
 import UpdateCard from "./UpdateCard";
 import { clearLegacyCollapsed, getSidebarWidth, getZoom, setSidebarWidth, SIDEBAR_MAX, SIDEBAR_MIN, takeLegacyCollapsed, terminalTheme } from "../prefs";
@@ -272,7 +272,7 @@ export default function MainView() {
     return w ? { name: w.terminal_of!, sessionId: w.session_id, show: () => setActive(w.session_id) } : undefined;
   };
 
-  const openDialog = (kind: "settings" | "import" | "host" | "profile", id: string | null = null, paths: string[] | null = null) =>
+  const openDialog = (kind: "settings" | "import" | "tunnels" | "host" | "profile", id: string | null = null, paths: string[] | null = null) =>
     api.dialogOpen(kind, id, paths).catch((e) => toast("error", errorMessage(e)));
 
   // Sessions open in any window (detached windows too), for the sidebar dots.
@@ -348,13 +348,41 @@ export default function MainView() {
   /** False when one to the same server is being connected already. */
   const startFlow = (spec: Omit<FlowSpec, "key" | "subject" | "size">): boolean => {
     const subject =
-      (spec.target.type === "host" ? `h:${spec.target.host_id}` : `p:${spec.target.profile_id}`) + (spec.purpose === "sftp" ? ":sftp" : "");
+      (spec.target.type === "host" ? `h:${spec.target.host_id}` : `p:${spec.target.profile_id}`) + (spec.purpose === "sftp" ? ":sftp" : spec.tunnel ? `:tunnel:${spec.tunnel}` : "");
     // One at a time (a double-click). A connection already open that is still becoming root does
     // not stop another one to the same server.
     if (flows.some((f) => f.subject === subject && !f.connected)) return false;
     setFlows((f) => [...f, { ...spec, subject, key: `${subject}#${++flowSeq.current}`, size: termSize() }]);
     return true;
   };
+
+  // A tunnel needs an answer from the user (D52): the normal dialogs, and it gets the connection.
+  // `choose`: its login was refused, so another one is chosen (the same is not sent again).
+  const tunnelConnect = async ({ tunnel_id, choose }: { tunnel_id: string; choose: boolean }) => {
+    try {
+      const [state, list] = await Promise.all([api.stateGet(), api.tunnelsList()]);
+      const tunnel = list.find((x) => x.id === tunnel_id);
+      if (!tunnel) return;
+      const p = tunnel.target.startsWith("p:") ? state.profiles.find((x) => `p:${x.id}` === tunnel.target) : undefined;
+      const h = p ? undefined : state.hosts.find((x) => x.id === tunnel.target);
+      const spec = { mode: choose ? ("pick" as const) : ("auto" as const), asRoot: false, purpose: "tunnel" as const, tunnel: tunnel_id };
+      if (p) startFlowRef.current({ ...spec, target: { type: "profile", profile_id: p.id }, profile: p });
+      else if (h) startFlowRef.current({ ...spec, target: { type: "host", host_id: h.id }, host: h });
+      else toast("error", "The server of this tunnel no longer exists.");
+    } catch (e) {
+      toast("error", errorMessage(e));
+    }
+  };
+  const startFlowRef = useRef(startFlow);
+  startFlowRef.current = startFlow;
+  const tunnelConnectRef = useRef(tunnelConnect);
+  tunnelConnectRef.current = tunnelConnect;
+  useEffect(() => {
+    const un = listen<{ tunnel_id: string; choose: boolean }>("tunnel-connect", (e) => void tunnelConnectRef.current(e.payload));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
 
   const connectHost = (h: Host, mode: FlowSpec["mode"] = "auto", asRoot = false) =>
     startFlow({ target: { type: "host", host_id: h.id }, host: h, mode, asRoot });
@@ -937,6 +965,9 @@ export default function MainView() {
               <IconGrid />
             </button>
           )}
+          <button className="icon-btn" title="Tunnels" aria-label="Tunnels" onClick={() => openDialog("tunnels")}>
+            <IconTunnel />
+          </button>
           <button className="icon-btn" title="Settings" aria-label={t("main.settings")} onClick={() => openDialog("settings")}>
             <IconSettings />
           </button>

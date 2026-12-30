@@ -7,10 +7,11 @@ import type { DialogInit, StateView } from "../types";
 import { HostEditor, ProfileEditor } from "./Editors";
 import ImportDialog from "./ImportDialog";
 import SettingsDialog from "./SettingsDialog";
+import TunnelsWindow from "./TunnelsWindow";
 import { InWindow, Toasts, useToasts } from "./ui";
 
 /**
- * A dialog window (label `dlg-*`): Settings, Import hosts, or the editor of a host / manual
+ * A dialog window (label `dlg-*`): Settings, Import hosts, Tunnels, or the editor of a host / manual
  * connection, as a normal window instead of an overlay in the main window. It reads the app
  * state itself and refreshes when it changes ("state-changed", also from other windows); the
  * main window refreshes the same way. Closed on lock by the backend.
@@ -86,6 +87,8 @@ export default function DialogApp() {
       ? "Settings"
       : init.kind === "import"
         ? "Import hosts"
+        : init.kind === "tunnels"
+        ? "Tunnels"
         : init.kind === "host"
           ? host && `Edit ${host.address}`
           : init.id === "new"
@@ -101,6 +104,7 @@ export default function DialogApp() {
   if (init.kind === "settings") body = <SettingsDialog state={st} version={version} reload={reload} toast={toast} onClose={close} />;
   else if (init.kind === "import")
     body = <ImportDialog state={st} paths={paths} setPaths={setPaths} onClose={close} toast={toast} />;
+  else if (init.kind === "tunnels") body = <TunnelsWindow state={st} onClose={close} toast={toast} />;
   else if (init.kind === "host")
     body = host ? <HostEditor host={host} state={st} onClose={close} toast={toast} /> : <div className="center muted">This host no longer exists.</div>;
   else if (init.kind === "profile")

@@ -16,10 +16,11 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
 
 /** What the restart closes, as the start of the confirmation ("Cernux closes 2 SSH sessions, …"). */
 export function closingText(w: OpenWork | null): string {
-  if (!w) return "Cernux closes its SSH sessions, SFTP transfers and other windows (unsaved changes in open dialogs are lost),";
+  if (!w) return "Cernux closes its SSH sessions, tunnels, SFTP transfers and other windows (unsaved changes in open dialogs are lost),";
   const parts = [
     w.sessions ? `closes ${count(w.sessions, "SSH session")}` : "",
     w.transfers ? `stops ${count(w.transfers, "running SFTP transfer")}` : "",
+    w.tunnels ? `stops ${count(w.tunnels, "tunnel")}` : "",
     w.windows ? `closes ${count(w.windows, "terminal or SFTP window")}` : "",
     w.dialogs ? `closes ${count(w.dialogs, "open dialog")} (unsaved changes there are lost)` : "",
   ].filter(Boolean);
