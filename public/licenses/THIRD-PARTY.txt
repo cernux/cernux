@@ -1696,10 +1696,10 @@ yoke 0.8.4 | Unicode-3.0
 yoke-derive 0.8.4 | Unicode-3.0
     https://github.com/unicode-org/icu4x
     LICENSE [T266]
-zbus 5.19.1 | MIT | only on Linux
+zbus 5.19.2 | MIT | only on Linux
     https://github.com/z-galaxy/zbus/
     LICENSE [T134]
-zbus_macros 5.19.1 | MIT | only on Linux
+zbus_macros 5.19.2 | MIT | only on Linux
     https://github.com/z-galaxy/zbus/
     LICENSE [T134]
 zbus_names 4.3.5 | MIT | only on Linux
@@ -1750,13 +1750,13 @@ zune-core 0.5.5 | MIT OR Apache-2.0 OR Zlib
 zune-jpeg 0.5.17 | MIT OR Apache-2.0 OR Zlib
     https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
     LICENSE-APACHE [T1], LICENSE-MIT [T292], LICENSE-ZLIB [T293]
-zvariant 5.15.1 | MIT | only on Linux
+zvariant 5.15.2 | MIT | only on Linux
     https://github.com/z-galaxy/zbus/
     LICENSE [T134]
 zvariant_derive 5.15.1 | MIT | only on Linux
     https://github.com/z-galaxy/zbus/
     LICENSE [T134]
-zvariant_utils 4.2.0 | MIT | only on Linux
+zvariant_utils 4.2.1 | MIT | only on Linux
     https://github.com/z-galaxy/zbus/
     LICENSE [T5]
 

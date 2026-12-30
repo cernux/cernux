@@ -11,6 +11,10 @@
   needs an answer from you waits in the list instead of opening dialogs.
 * Settings › General: start Cernux when you sign in to this computer (off by default).
 
+**Security**
+* Linux: zbus 5.19.2 and zvariant 5.15.2 (fix RUSTSEC-2026-0740 and RUSTSEC-2026-0741: a message from
+  another local program could cut Cernux off from D-Bus or use up its memory).
+
 ## 0.3.18 — 2026-12-29
 
 **Changed**
