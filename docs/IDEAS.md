@@ -41,14 +41,14 @@ address changes becomes a new host, and the old one is only flagged.
 
 ## Terminal and connections
 
-* **Local terminal**: a tab with a shell on this computer (PowerShell on Windows, the account's
+* **Local terminal** (low): a tab with a shell on this computer (PowerShell on Windows, the account's
   shell elsewhere), with the same themes, search and separate windows; AI assistants get no access
   to it. As root or administrator: `sudo -i` on Linux and macOS (you type your password in the
   tab); on Windows only through Windows' own `sudo` (Windows 11 24H2 or later, "inline" mode) or an
   elevated window outside Cernux, never a helper running as administrator that Cernux drives.
 * **Jump host (ProxyJump)**: reach internal servers through a bastion; each hop's server key is
   checked and its credential chosen as for any other host.
-* **Local port forwarding (`-L`)**: on 127.0.0.1 only, shown on the tab with a Stop button.
+* **Local port forwarding (`-L`)** (high, next): on 127.0.0.1 only, shown on the tab with a Stop button.
 * **Snippets**: saved commands, kept in the vault, pasted into the current tab with the usual
   safe-paste checks.
 * **Host names from inventories and `~/.ssh/config`**: shown next to the address (display only).
