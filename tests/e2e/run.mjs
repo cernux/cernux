@@ -1851,12 +1851,10 @@ try {
     };
     const bar = () => byText(".sudo-bar", "");
     await connectAsRoot();
-    // The typed login password worked: the save offer (D34) comes first; not for this one.
-    const offer = await waitFor(async () => (await byText(".modal button", "Never for this connection")) || (await bar()), "save offer or sudo bar");
-    if (await byText(".modal button", "Never for this connection")) {
-      await click(offer);
-      await waitFor(async () => (await find(".modal")).length === 0, "save offer closed");
-    }
+    // The typed login password worked: it is offered to be saved (D34); not for this one. The offer
+    // and the sudo bar come in any order, and the offer covers the bar until it is answered.
+    await click(await waitFor(() => byText(".modal button", "Never for this connection"), "save offer", 20000));
+    await waitFor(async () => (await find(".modal")).length === 0, "save offer closed");
     const ask = await waitFor(bar, "sudo bar", 20000);
     assert.match(await text(ask), /sudo -i asks for root's password/);
     // Above the terminal: never under the toasts (bottom right) nor over the prompt (last lines).
